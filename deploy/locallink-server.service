@@ -1,0 +1,26 @@
+# 复制到 ~/.config/systemd/user/locallink-server.service
+# 建议服务端部署路径：~/primary/projects/locallink
+# 启用命令（无需 sudo）：
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now locallink-server
+#   loginctl enable-linger $USER
+# 查看日志：
+#   journalctl --user -u locallink-server -f
+
+[Unit]
+Description=LocalLink Outbound Device Channel Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/primary/projects/locallink/server
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,39 @@
+{
+  "host": "0.0.0.0",
+  "port": 8100,
+  "publicBaseUrl": "https://192.168.11.15:8100",
+  "tls": {
+    "certPath": "./certs/server.crt",
+    "keyPath": "./certs/server.key"
+  },
+  "storage": {
+    "stagingDir": "./data/staging",
+    "logsDir": "./logs",
+    "historyFile": "./data/transfers.jsonl",
+    "maxFileSizeBytes": 2147483648,
+    "stagingRetentionHours": 24
+  },
+  "heartbeatSec": 15,
+  "rpcTimeoutMs": 15000,
+  "transferTokenTtlSec": 1800,
+  "admin": {
+    "username": "admin",
+    "passwordSalt": "REPLACE_WITH_INIT_CONFIG",
+    "passwordHash": "REPLACE_WITH_INIT_CONFIG",
+    "sessionTtlHours": 12
+  },
+  "apiTokens": [
+    {
+      "name": "automation-example",
+      "tokenSha256": "REPLACE_WITH_SHA256_HEX",
+      "scopes": ["read", "transfer"]
+    }
+  ],
+  "devices": [
+    {
+      "deviceId": "REPLACE_WITH_DEVICE_UUID",
+      "label": "DESKTOP-S09MO6O",
+      "tokenSha256": "REPLACE_WITH_SHA256_HEX"
+    }
+  ]
+}

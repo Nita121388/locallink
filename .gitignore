@@ -1,0 +1,11 @@
+node_modules/
+server/config.json
+server/certs/
+server/data/
+server/logs/
+agent/config.json
+agent/bin/
+dist/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalLink 设备自连通道</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 登录 / 注册 / 忘记密码 -->
+  <div id="login-overlay" class="overlay hidden">
+    <div class="login-card">
+      <h1>LocalLink</h1>
+      <p class="muted small-text" style="margin:0 0 4px;">内网设备自连传输通道</p>
+
+      <div class="segmented small" id="auth-tabs">
+        <button type="button" data-panel="login" class="active">登录</button>
+        <button type="button" data-panel="register">注册</button>
+        <button type="button" data-panel="forgot">忘记密码</button>
+      </div>
+
+      <form id="auth-login" class="auth-panel">
+        <label><span>用户名</span><input id="login-user" type="text" value="admin" autocomplete="username" required /></label>
+        <label><span>密码</span><input id="login-pass" type="password" autocomplete="current-password" required /></label>
+        <label class="remember-row"><input id="login-remember" type="checkbox" checked /><span id="remember-label">记住我（一年免登录）</span></label>
+        <div id="login-error" class="error-msg hidden"></div>
+        <button type="submit" class="btn primary full">登录</button>
+      </form>
+
+      <form id="auth-register" class="auth-panel hidden">
+        <label><span>用户名</span><input id="reg-user" type="text" placeholder="3-32 位字母/数字/._-" autocomplete="username" /></label>
+        <label><span>密码</span><input id="reg-pass" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
+        <label><span>邀请码</span><input id="reg-invite" type="text" placeholder="向管理员索取（首个账号留空）" /></label>
+        <div id="reg-error" class="error-msg hidden"></div>
+        <button type="submit" class="btn primary full">注册并登录</button>
+        <p class="muted small-text" id="reg-hint" style="margin:0;">注册成功后会显示一次性恢复码，请务必保存（忘记密码时要用）。</p>
+      </form>
+
+      <form id="auth-forgot" class="auth-panel hidden">
+        <label><span>用户名</span><input id="forgot-user" type="text" autocomplete="username" /></label>
+        <label><span>新密码</span><input id="forgot-pass" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
+        <div id="forgot-error" class="error-msg hidden"></div>
+        <button type="submit" class="btn primary full">一键重设（本机免密）</button>
+        <p class="muted small-text" id="forgot-device-hint" style="margin:0;">只要这台电脑以前登录过，就不需要任何码。</p>
+        <details class="advanced">
+          <summary>换电脑了 / 本机没有登录记录？用恢复码</summary>
+          <label class="field"><span>恢复码（XXXX-XXXX-XXXX-XXXX）</span><input id="forgot-code" type="text" placeholder="可能已自动保存在本机" /></label>
+          <div class="row-2">
+            <button type="button" id="btn-use-saved-recovery" class="btn ghost small">用本机保存的码</button>
+            <button type="button" id="btn-forgot-recovery" class="btn ghost small">用恢复码重设</button>
+          </div>
+          <p class="muted small-text" style="margin:8px 0 0;">都没有？在服务器执行 <code>cd server &amp;&amp; npm run passwd -- --user &lt;用户名&gt;</code>。</p>
+        </details>
+      </form>
+    </div>
+  </div>
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>LocalLink</strong>
+      <span class="tag">内网自连通道</span>
+    </div>
+    <div class="topbar-actions">
+      <span id="sse-status" class="pill offline">未连接</span>
+      <span id="actor-label" class="muted small-text"></span>
+      <button id="btn-toggle-guide" class="btn ghost small" title="AI Skill 安装引导">🧩 Skill</button>
+      <button id="btn-account" class="btn ghost small" title="账号设置">👤 账号</button>
+      <button id="btn-logout" class="btn ghost small">退出</button>
+    </div>
+  </header>
+
+  <main class="layout" id="layout">
+    <!-- 左：设备栏 -->
+    <aside class="sidebar" id="left-sidebar">
+      <div class="sidebar-head">
+        <h2>设备</h2>
+        <div class="btn-group">
+          <button id="btn-provision" class="btn primary small">+ 新增</button>
+          <button id="btn-refresh-devices" class="btn ghost small" title="刷新设备列表">↻</button>
+        </div>
+      </div>
+      <div id="device-list" class="device-list"></div>
+      <div class="sidebar-foot muted small-text" id="client-ip"></div>
+    </aside>
+
+    <!-- 中：工作区 -->
+    <section class="workspace" id="workspace">
+      <div id="no-device-hint" class="empty-state">
+        <h3>还没有设备</h3>
+        <p class="muted small-text">点左上「+ 新增」生成安装引导，在被控机上双击安装即可上线。</p>
+      </div>
+
+      <div id="device-view" class="device-view hidden">
+        <div class="workspace-head">
+          <div class="ws-title">
+            <h2 id="cur-device-name">—</h2>
+            <span id="badge-local" class="pill local hidden">本机</span>
+            <span id="cur-device-badge" class="pill offline">离线</span>
+          </div>
+          <div class="ws-actions">
+            <div id="view-switch"></div>
+            <button id="btn-mark-local" class="btn ghost small" title="标记/取消本机">设为本机</button>
+            <button id="btn-remove-device" class="btn danger small hidden">移除</button>
+          </div>
+        </div>
+        <div id="cur-device-meta" class="device-meta muted small-text"></div>
+
+        <!-- 聊天视图 -->
+        <div id="chat-view" class="view chat-view">
+          <div id="timeline" class="timeline"></div>
+          <div class="composer">
+            <div class="composer-top">
+              <div id="mode-switch"></div>
+              <input id="composer-timeout" type="number" value="30000" class="short-input hidden" title="执行超时（毫秒）" />
+              <span id="composer-hint" class="muted small-text grow">Enter 发送 · Shift+Enter 换行 · 拖拽 / Ctrl+V 粘贴文件</span>
+              <button id="btn-composer-file" class="icon-btn" title="发送文件">📎</button>
+              <button id="btn-composer-settings" class="icon-btn" title="发送选项">⚙</button>
+            </div>
+            <div class="composer-input">
+              <textarea id="composer-text" rows="2" placeholder="给这台机器发一条文本…"></textarea>
+              <button id="btn-composer-send" class="btn primary">发送</button>
+            </div>
+            <div id="composer-settings" class="composer-settings hidden">
+              <label>目标目录 <input id="send-dest" type="text" placeholder="留空=Inbox" /></label>
+              <label>同名策略
+                <select id="send-conflict">
+                  <option value="rename">自动重命名</option>
+                  <option value="overwrite">覆盖</option>
+                  <option value="reject">拒绝</option>
+                </select>
+              </label>
+              <label>工作目录 <input id="send-workdir" type="text" placeholder="留空=安装目录" /></label>
+            </div>
+            <input id="composer-file" type="file" multiple hidden />
+          </div>
+        </div>
+
+        <!-- 列表视图 -->
+        <div id="list-view" class="view list-view hidden">
+          <div class="list-grid">
+            <div class="card">
+              <div class="card-head">
+                <h3>远程文件</h3>
+                <div class="form-inline">
+                  <input id="browse-pattern" class="short-input" placeholder="*.log" />
+                  <button id="btn-browse" class="btn primary small">查看</button>
+                </div>
+              </div>
+              <div class="crumbs" id="browse-crumbs"></div>
+              <div class="table-wrap drop-target" id="browse-drop">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th style="width:90px">大小</th>
+                      <th style="width:150px">修改时间</th>
+                      <th style="width:110px">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="file-list-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>命令历史</h3>
+                <span class="muted small-text" id="exec-count"></span>
+              </div>
+              <div id="exec-history" class="exec-history"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>传输记录</h3>
+                <span class="muted small-text" id="transfer-count"></span>
+              </div>
+              <div id="transfer-list" class="transfer-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：AI Skill 安装引导 -->
+    <aside class="guide-sidebar" id="guide-sidebar">
+      <div class="sidebar-head">
+        <h2>AI Skill 引导</h2>
+        <button id="btn-guide-collapse" class="icon-btn" title="折叠侧栏">›</button>
+      </div>
+      <div id="install-guide" class="install-guide"></div>
+    </aside>
+  </main>
+
+  <!-- 新增设备弹窗 -->
+  <div id="provision-overlay" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>新增设备</h2>
+        <button id="btn-prov-close" class="btn ghost small">关闭</button>
+      </div>
+
+      <div id="prov-step-input">
+        <label class="field">
+          <span>设备名称</span>
+          <input id="prov-label" type="text" value="DESKTOP-S09MO6O" />
+        </label>
+        <label class="switch-row">
+          <input id="prov-exec-enabled" type="checkbox" />
+          <span>允许远程执行脚本</span>
+          <span class="muted small-text">execEnabled · 默认关闭</span>
+        </label>
+        <details class="advanced">
+          <summary>高级设置</summary>
+          <label class="field">
+            <span>安装目录</span>
+            <input id="prov-base-dir" type="text" value="C:\primary\project\locallink" />
+          </label>
+        </details>
+        <button id="btn-prov-generate" class="btn primary full">生成安装引导</button>
+      </div>
+
+      <div id="prov-step-ready" class="hidden">
+        <ol class="stepbar" id="prov-stepbar">
+          <li data-step="download">① 下载</li>
+          <li data-step="run">② 双击运行</li>
+          <li data-step="online">③ 自动上线</li>
+        </ol>
+        <div id="prov-live-status" class="status-box waiting">⏳ 等待设备上线…</div>
+        <a id="prov-cmd-link" class="btn primary full" href="#">⬇ 下载一键安装 (.cmd)</a>
+        <div class="row-2">
+          <button id="btn-copy-page-url" class="btn ghost small">🔗 复制免登录安装页</button>
+          <a id="prov-zip-link" class="btn ghost small" href="#">离线 ZIP</a>
+        </div>
+        <details class="advanced">
+          <summary>其他安装方式</summary>
+          <textarea id="prov-ps-cmd" rows="3" readonly class="mono-text"></textarea>
+          <button id="btn-copy-ps" class="btn ghost small">复制 PowerShell 命令</button>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- 恢复码展示（只显示一次） -->
+  <div id="recovery-overlay" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🔑 请保存恢复码</h2>
+      </div>
+      <p class="muted small-text" style="margin-top:-6px;">忘记密码时用它自助重设。只显示这一次，请存在密码管理器或截图保存。</p>
+      <pre id="recovery-code" class="recovery-code"></pre>
+      <div class="row-2">
+        <button id="btn-copy-recovery" class="btn ghost small" type="button">复制恢复码</button>
+        <button id="btn-close-recovery" class="btn primary small" type="button">我已保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 账号设置 -->
+  <div id="account-overlay" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>账号设置</h2>
+        <button id="btn-account-close" class="btn ghost small">关闭</button>
+      </div>
+      <div class="segmented small" id="account-tabs">
+        <button type="button" data-panel="password" class="active">修改密码</button>
+        <button type="button" data-panel="users" class="admin-only">用户管理</button>
+        <button type="button" data-panel="invite" class="admin-only">邀请码</button>
+      </div>
+
+      <div id="acc-password" class="auth-panel">
+        <label class="field"><span>当前密码</span><input id="acc-old-pass" type="password" /></label>
+        <label class="field"><span>新密码（至少 8 位）</span><input id="acc-new-pass" type="password" /></label>
+        <div id="acc-pass-error" class="error-msg hidden"></div>
+        <button id="btn-acc-change-pass" class="btn primary full" type="button">修改密码</button>
+        <p class="muted small-text" style="margin-bottom:0;">修改后旧密码与所有旧会话立即失效，并会显示新的恢复码。</p>
+      </div>
+
+      <div id="acc-users" class="auth-panel hidden">
+        <div id="acc-user-list" class="token-list"></div>
+        <p class="muted small-text" style="margin-bottom:0;">重置密码会生成新密码并显示新恢复码。</p>
+      </div>
+
+      <div id="acc-invite" class="auth-panel hidden">
+        <label class="switch-row">
+          <input id="acc-open-registration" type="checkbox" />
+          <span>开放自助注册</span>
+          <span class="muted small-text">任何人打开网页即可注册（权限：读 + 传文件）</span>
+        </label>
+        <p class="muted small-text">关闭时用下面的邀请码控制谁能注册。</p>
+        <pre id="acc-invite-code" class="recovery-code">—</pre>
+        <div class="row-2">
+          <button id="btn-invite-rotate" class="btn ghost small" type="button">生成/轮换邀请码</button>
+          <button id="btn-invite-copy" class="btn ghost small" type="button">复制邀请码</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

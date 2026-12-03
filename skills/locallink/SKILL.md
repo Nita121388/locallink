@@ -1,0 +1,117 @@
+---
+name: locallink
+description: 通过公司内网 LocalLink 通道操作实验室 Windows 被控机（文本收发、文件上传下载、受控执行命令）。当用户要求"给某台实验室内网机器发文件/取日志/看收件箱/在上面跑个命令"时使用；被控机入站端口全封、不能 SSH/RDP，只能走本 Skill。
+---
+
+# LocalLink Skill
+
+公司内网**禁止 SSH**、被控机**入站端口不可用**，LocalLink 是被控端主动出站到中心服务器（`https://192.168.11.15:8100`）的自建通道。
+本 Skill 用零依赖 CLI `scripts/ll.mjs` 通过内网 HTTPS 操作这些机器。
+
+## 前置检查（必做，别跳）
+
+```bash
+node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
+```
+
+`doctor` 会校验：配置文件、证书指纹固定校验、Token scope、服务端健康、设备列表。
+失败就如实告知用户，**不要尝试** `NODE_TLS_REJECT_UNAUTHORIZED=0`、不要跳过指纹校验、不要换用其他端口。
+
+## 命令速查
+
+| 目的 | 命令 |
+|---|---|
+| 列设备（含 online / capabilities） | `ll.mjs devices --json` |
+| 发文本到收件箱 | `ll.mjs send-text <设备> '文本'` 或 `@本地文件` |
+| 读收件箱最新文本 | `ll.mjs get-text <设备>` |
+| 列白名单目录 | `ll.mjs ls <设备> [路径] -p '*.log'` |
+| 上传文件（走 HTTPS 数据面） | `ll.mjs push <设备> <本地文件> [目标名] [--overwrite]` |
+| 下载文件（校验 sha256） | `ll.mjs pull <设备> <远端路径> [本地目录]` |
+| 执行命令 | `ll.mjs exec <设备> '<脚本>' --shell cmd --timeout 30000` |
+
+`<设备>` 可以写 deviceId，也可以写 label（如 `DESKTOP-S09MO6O`，唯一模糊匹配生效）。
+
+## 操作纪律（安全红线）
+
+1. **先探测再动手**：任何多步操作前先 `devices --json` 看 `online` 与 `capabilities`。
+   - `capabilities` 不含 `exec` = 该机没开执行器。直接告诉用户"需要在安装时勾选允许远程执行并重装"，**严禁**尝试绕过。
+   - 遇到 `E_DENY` / `E_OFFLINE` / `E_TIMEOUT`：原样报告错误码，不做"重试到成功"的骚操作。
+2. **shell 选型**：简单探测、文件检查、`dir`/`type`/`findstr` 一律用 `--shell cmd`（实测 70–130ms）；
+   `powershell` 冷启动 4–11s（火绒扫描 `powershell.exe`），只在需要复杂逻辑/对象管道时用。
+3. **通道边界**：
+   - 传文件一律 `push` / `pull`（HTTPS 数据面，支持 2GB），**绝不能**把文件内容塞进 `exec` 脚本或 `send-text`；
+   - 单个脚本 ≤ 256KB；单条文本 ≤ 1MB；
+   - 执行超时上限 600000ms，默认 30000ms。
+4. **执行上下文**：命令跑在**被控机的 Windows 服务（Session 0 / `nt authority\system`）**里。
+   - 能读文件、跑命令行、查服务、取日志；
+   - **不能**操作 GUI（点击界面、驱动桌面软件），需要 GUI 时必须告知用户走人工或桌面助手方案。
+5. **输出编码**：被控端已做「严格 UTF-8 → 回落 GBK(CP936)」转码，中文输出可直接使用；
+   若看到 `?` 串，说明源程序输出的不是 GBK/UTF-8，改用 `--json` 并报告。
+6. **不内嵌 Token**：凭证只存在 `~/.locallink/config.json`（600）。**禁止**把 token 写进脚本、SKILL.md、命令行历史或提交到仓库。
+
+## 路径白名单
+
+被控端只允许访问安装目录下的 `inbox\` 与 `scripts\`：
+
+```text
+C:\primary\project\locallink\inbox
+C:\primary\project\locallink\scripts
+```
+
+越界路径会返回 `E_DENY`（服务端已做 5 步校验：UNC / 前缀绕过 / ADS / 保留设备名 / `..`）。
+需要读其他目录 → 让用户先把文件放进 `inbox`，或在该机上用 `exec` 自身把文件复制进 `inbox` 再 `ls`。
+
+## 远程截图（Session 0 必读）
+
+Agent 跑在 **Session 0 / SYSTEM**，直接 `CopyFromScreen` 只会得到黑图。正确做法是用
+`scripts/screenshot.ps1`（已内置投递逻辑）：
+
+```bash
+node ll.mjs exec <设备> @scripts/screenshot.ps1 --shell powershell --timeout 60000
+node ll.mjs pull <设备> 'C:\primary\project\locallink\inbox\screenshot-<时间戳>.png' ./
+```
+
+原理：`WTSQueryUserToken(活动控制台会话)` → `DuplicateTokenEx` → `CreateProcessAsUser`
+（`lpDesktop=winsta0\default`）把自己投递到交互式桌面再截图，输出到收件箱后用 `pull` 拉回。
+
+限制（如实告知用户，别硬猜）：
+- 目标机**没有用户登录**或**锁屏**时截不到真实桌面（锁屏会得到锁屏界面/黑图）；
+- 需要在 `exec` 里跑，因此设备必须开启执行器（`capabilities` 含 `exec`）；
+- 4K 多屏机器图片会比较大（一次约 200KB–1MB），`pull` 走数据面没问题。
+
+## 典型工作流
+
+**A. 取被控机日志**
+
+```bash
+ll.mjs exec LAB-PC-01 'copy "C:\ProgramData\AppX\logs\*.log" "C:\primary\project\locallink\inbox\"' --shell cmd
+ll.mjs ls LAB-PC-01
+ll.mjs pull LAB-PC-01 'C:\primary\project\locallink\inbox\app.log' ./logs
+```
+
+**B. 给被控机送配置文件**
+
+```bash
+ll.mjs push LAB-PC-01 ./config-override.json 'C:\primary\project\locallink\inbox\config-override.json'
+ll.mjs exec LAB-PC-01 'dir C:\primary\project\locallink\inbox' --shell cmd
+```
+
+**C. 环境探针（优先 cmd，快）**
+
+```bash
+ll.mjs exec LAB-PC-01 'hostname & whoami & echo --- & ipconfig | findstr IPv4' --shell cmd
+```
+
+## 错误码
+
+| code | 含义 | 处理 |
+|---|---|---|
+| `E_TLS_PIN` | 服务端证书指纹不匹配 | 立即停止，报告用户（可能换证或中间人） |
+| `E_AUTH` | Token 无效/过期 | 回网页右侧「AI Skill 安装引导」重新生成 |
+| `E_DENY` | 执行器未开启 / 路径越界 | 如实报告，不绕过 |
+| `E_OFFLINE` | 设备离线 | 报告并提示用户检查被控机电源/网络/服务 |
+| `E_TIMEOUT` | 设备或传输超时 | 报告；必要时调大 `--timeout` 重试一次 |
+| `E_LIMIT` | 超出大小/频率限制 | 切分或改走 `push`/`pull` |
+| `E_EXISTS` | 目标文件已存在且策略为 reject | 让用户选覆盖或改名 |
+
+更多细节见 `references/api.md`。

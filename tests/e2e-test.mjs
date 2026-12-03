@@ -1,0 +1,829 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { createServerApp } from '../server/src/server.js';
+import { hashPasswordScrypt, sha256Hex } from '../server/src/auth.js';
+import WebSocket from '../server/node_modules/ws/wrapper.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, '..');
+const agentExe = path.join(projectRoot, 'agent', 'bin', 'LocalLinkAgent.exe');
+const execFileAsync = promisify(execFile);
+
+assert.ok(fs.existsSync(agentExe), `缺少编译产物: ${agentExe}`);
+
+// 临时目录统一放在项目根 tmp/ 下（不写系统临时目录），结束时清理
+const tmpDir = path.join(projectRoot, 'tmp', `e2e-${process.pid}`);
+fs.rmSync(tmpDir, { recursive: true, force: true });
+fs.mkdirSync(tmpDir, { recursive: true });
+const certDir = path.join(tmpDir, 'certs');
+const inboxDir = path.join(tmpDir, 'ChannelInbox');
+const logsDir = path.join(tmpDir, 'logs');
+const stagingDir = path.join(tmpDir, 'staging');
+fs.mkdirSync(certDir, { recursive: true });
+fs.mkdirSync(inboxDir, { recursive: true });
+fs.mkdirSync(logsDir, { recursive: true });
+fs.mkdirSync(stagingDir, { recursive: true });
+
+// 1. 生成临时自签证书并提取 SHA-256 指纹（显式传 -config 兼容 Windows 无默认 openssl.cnf 环境）
+const certPath = path.join(certDir, 'server.crt');
+const keyPath = path.join(certDir, 'server.key');
+const cnfPath = path.join(certDir, 'openssl.cnf');
+fs.writeFileSync(
+  cnfPath,
+  `[req]
+distinguished_name = req_dn
+x509_extensions = v3_req
+prompt = no
+
+[req_dn]
+CN = 127.0.0.1
+
+[v3_req]
+subjectAltName = IP:127.0.0.1
+`,
+  'ascii'
+);
+execFileSync('openssl', [
+  'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+  '-keyout', keyPath, '-out', certPath,
+  '-days', '1', '-config', cnfPath,
+], { stdio: 'pipe' });
+
+const fpRaw = execFileSync('openssl', ['x509', '-in', certPath, '-noout', '-fingerprint', '-sha256'], { encoding: 'utf8' });
+const certFingerprint = fpRaw.replace(/^.*=/, '').replace(/:/g, '').trim().toLowerCase();
+
+const deviceId = crypto.randomUUID();
+const deviceToken = crypto.randomBytes(32).toString('hex');
+const apiToken = crypto.randomBytes(32).toString('hex');
+const adminPassword = 'TestPassword!2026';
+const { salt, hash } = hashPasswordScrypt(adminPassword);
+
+const serverCfgPath = path.join(tmpDir, 'server-config.json');
+const agentCfgPath = path.join(tmpDir, 'agent-config.json');
+
+// 先写临时配置（端口先用 0 动态分配，启动后写回 publicBaseUrl）
+const serverCfg = {
+  host: '127.0.0.1',
+  port: 0,
+  publicBaseUrl: 'https://127.0.0.1:0',
+  tls: { certPath, keyPath },
+  storage: {
+    stagingDir,
+    logsDir,
+    historyFile: path.join(tmpDir, 'transfers.jsonl'),
+    maxFileSizeBytes: 100 * 1024 * 1024,
+    stagingRetentionHours: 24,
+  },
+  heartbeatSec: 5,
+  rpcTimeoutMs: 10000,
+  transferTokenTtlSec: 300,
+  admin: { username: 'admin', passwordSalt: salt, passwordHash: hash, sessionTtlHours: 1 },
+  apiTokens: [{ name: 'e2e-cli', tokenSha256: sha256Hex(apiToken), scopes: ['read', 'transfer', 'exec'] }],
+  devices: [{ deviceId, label: 'E2E-WIN-HOST', tokenSha256: sha256Hex(deviceToken) }],
+};
+fs.writeFileSync(serverCfgPath, JSON.stringify(serverCfg, null, 2));
+
+const srv = createServerApp(serverCfgPath);
+await new Promise((resolve) => srv.httpsServer.listen(0, '127.0.0.1', resolve));
+const port = srv.httpsServer.address().port;
+srv.config.publicBaseUrl = `https://127.0.0.1:${port}`;
+console.log(`[e2e] 服务端已启动: ${srv.config.publicBaseUrl} (cert sha256=${certFingerprint.slice(0, 16)}...)`);
+
+const agentCfg = {
+  serverWssUrl: `wss://127.0.0.1:${port}/agent`,
+  deviceId,
+  deviceToken,
+  pinnedCertSha256: [certFingerprint],
+  inboxDir,
+  allowedRoots: [inboxDir],
+  logsDir,
+  maxConcurrentTransfers: 3,
+  execEnabled: true,
+};
+fs.writeFileSync(agentCfgPath, JSON.stringify(agentCfg, null, 2));
+
+const agentProc = spawn(
+  agentExe,
+  ['--console', '--config', agentCfgPath, '--mutex', `LocalLinkE2E-${process.pid}`],
+  { stdio: ['ignore', 'pipe', 'pipe'] }
+);
+const agentLogs = [];
+agentProc.stdout.on('data', (d) => agentLogs.push(d.toString('utf8')));
+agentProc.stderr.on('data', (d) => agentLogs.push(d.toString('utf8')));
+
+function httpsReq(method, urlPath, { headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: urlPath,
+        method,
+        headers,
+        agent: false,
+        rejectUnauthorized: false,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          let json = null;
+          try { json = JSON.parse(buf.toString('utf8')); } catch {}
+          resolve({ status: res.statusCode, headers: res.headers, body: buf, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = await fn();
+    if (res) return res;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`等待超时: ${label}\nAgent 日志:\n${agentLogs.join('')}`);
+}
+
+const bearerHeaders = { Authorization: `Bearer ${apiToken}` };
+
+try {
+  // 测试 1：等待真实 LocalLinkAgent.exe 通过 TLS 指纹校验并上线
+  await waitFor(async () => {
+    const r = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
+    const dev = r.json?.devices?.find((d) => d.deviceId === deviceId);
+    return dev?.online ? dev : null;
+  }, 15000, 'Agent 上线');
+  console.log('[PASS 1/17] 真实 Agent 通过 TLS 指纹校验并成功上线');
+
+  // 测试 2：Web 登录 Cookie + 错误密码限流（先测正确登录，再测试另一个会话/限流留到末尾避免锁住本测试）
+  const loginOk = await httpsReq('POST', '/api/auth/login', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: adminPassword }),
+  });
+  assert.equal(loginOk.status, 200);
+  const cookieHeader = (loginOk.headers['set-cookie'] || [])[0].split(';')[0];
+  const meRes = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: cookieHeader } });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.authenticated, true);
+  console.log('[PASS 2/17] Web 管理员 scrypt 登录与 HttpOnly Cookie 鉴权通过');
+
+  // 测试 3：文本收件箱 UTF-8 收发 + GBK 落盘自动探测转码（ADR-006）
+  const sampleText = '你好 LocalLink！中文 UTF-8 测试 🚀 第1行\n第2行';
+  const setRes = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+    headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: sampleText, target: 'inbox' }),
+  });
+  assert.equal(setRes.status, 200);
+  const getRes = await httpsReq('GET', `/api/devices/${deviceId}/text?target=inbox`, { headers: bearerHeaders });
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.json.data.text, sampleText);
+
+  // 写入真实 GBK 字节（"中文GBK测试" 的 GBK 编码）验证 Agent 不触发 1007 且正确解码
+  const gbkBytes = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x47, 0x42, 0x4b, 0xb2, 0xe2, 0xca, 0xd4]);
+  fs.writeFileSync(path.join(inboxDir, '.inbox-latest.txt'), gbkBytes);
+  const gbkReadRes = await httpsReq('GET', `/api/devices/${deviceId}/text?target=inbox`, { headers: bearerHeaders });
+  assert.equal(gbkReadRes.status, 200);
+  assert.equal(gbkReadRes.json.data.text, '中文GBK测试');
+  console.log('[PASS 3/17] 文本收件箱 UTF-8 收发 + GBK 字节自动转 UTF-8 零乱码通过');
+
+  // 测试 4：Session 0 剪贴板显式报错 E_NO_SESSION（不静默失败）
+  const clipRes = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+    headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'hi', target: 'clipboard' }),
+  });
+  assert.equal(clipRes.json.code, 'E_NO_SESSION');
+  console.log('[PASS 4/17] 剪贴板在无桌面助手时显式返回 E_NO_SESSION');
+
+  // 测试 5：1.5MB 二进制中文名文件上传 + SHA-256 逐字节校验
+  const payload = crypto.randomBytes(1536 * 1024);
+  const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
+  const fileName = '测试报告_2026.bin';
+
+  const upRes = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+    headers: {
+      ...bearerHeaders,
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(fileName),
+      'X-Dest-Path': encodeURIComponent(fileName),
+      'X-Conflict': 'rename',
+    },
+    body: payload,
+  });
+  assert.equal(upRes.status, 202);
+  const uploadId = upRes.json.transfer.transferId;
+
+  const doneUpload = await waitFor(async () => {
+    const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+    const t = r.json.transfers.find((x) => x.transferId === uploadId);
+    if (t && (t.status === 'completed' || t.status === 'failed')) return t;
+    return null;
+  }, 15000, '文件上传完成');
+  assert.equal(doneUpload.status, 'completed', `上传失败: ${doneUpload.errorCode} ${doneUpload.errorMsg}`);
+  const landedPath = path.join(inboxDir, fileName);
+  assert.ok(fs.existsSync(landedPath), '上传文件未落盘');
+  const landedSha = crypto.createHash('sha256').update(fs.readFileSync(landedPath)).digest('hex');
+  assert.equal(landedSha, expectedSha);
+  console.log('[PASS 5/17] 1.5MB 中文名文件通过 HTTPS 数据面流式上传 + SHA-256 校验一致');
+
+  // 测试 6：同名冲突策略 rename 与 reject
+  const upRename = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+    headers: {
+      ...bearerHeaders,
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(fileName),
+      'X-Dest-Path': encodeURIComponent(fileName),
+      'X-Conflict': 'rename',
+    },
+    body: Buffer.from('second-copy'),
+  });
+  assert.equal(upRename.status, 202);
+  const renameDone = await waitFor(async () => {
+    const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+    const t = r.json.transfers.find((x) => x.transferId === upRename.json.transfer.transferId);
+    return t && (t.status === 'completed' || t.status === 'failed') ? t : null;
+  }, 10000, 'rename 上传完成');
+  assert.equal(renameDone.status, 'completed');
+  assert.ok(renameDone.finalPath.endsWith('测试报告_2026 (1).bin'), `实际路径: ${renameDone.finalPath}`);
+
+  const upReject = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+    headers: {
+      ...bearerHeaders,
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(fileName),
+      'X-Dest-Path': encodeURIComponent(fileName),
+      'X-Conflict': 'reject',
+    },
+    body: Buffer.from('third-copy'),
+  });
+  assert.equal(upReject.json.code, 'E_EXISTS');
+  console.log('[PASS 6/17] 文件冲突策略（rename 自动重命名 + reject 拒绝）通过');
+
+  // 测试 7：file.list + glob 过滤 + limit 上限
+  const listRes = await httpsReq('GET', `/api/devices/${deviceId}/files?pattern=*.bin&limit=1`, { headers: bearerHeaders });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.data.entries.length, 1);
+  assert.equal(listRes.json.data.truncated, true);
+  console.log('[PASS 7/17] file.list 通配符过滤与 limit 截断通过');
+
+  // 测试 8：从被控端流式下载文件 + SHA-256 校验
+  const dlStart = await httpsReq('POST', `/api/devices/${deviceId}/download`, {
+    headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ srcPath: landedPath }),
+  });
+  assert.equal(dlStart.status, 202);
+  const dlId = dlStart.json.transfer.transferId;
+  const dlReady = await waitFor(async () => {
+    const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+    const t = r.json.transfers.find((x) => x.transferId === dlId);
+    return t && (t.status === 'ready' || t.status === 'failed') ? t : null;
+  }, 15000, '下载就绪');
+  assert.equal(dlReady.status, 'ready', `下载失败: ${dlReady.errorCode} ${dlReady.errorMsg}`);
+
+  const dlFile = await httpsReq('GET', `/api/transfers/${dlId}/file`, { headers: bearerHeaders });
+  assert.equal(dlFile.status, 200);
+  const downloadedSha = crypto.createHash('sha256').update(dlFile.body).digest('hex');
+  assert.equal(downloadedSha, expectedSha);
+  console.log('[PASS 8/17] 1.5MB 文件从被控端流式回传 + 浏览器下载 + SHA-256 校验一致');
+
+  // 测试 9：Windows 5 步路径白名单防护（越界 / 前缀绕过 / ADS / 保留设备名）
+  const badPaths = [
+    '..\\outside.txt',
+    `${inboxDir}_secret\\escape.txt`,
+    `${inboxDir}\\evil.txt:ads`,
+    `${inboxDir}\\CON.txt`,
+    '\\\\127.0.0.1\\c$\\Windows\\win.ini',
+  ];
+  for (const bp of badPaths) {
+    const r = await httpsReq('GET', `/api/devices/${deviceId}/files?path=${encodeURIComponent(bp)}`, {
+      headers: bearerHeaders,
+    });
+    assert.equal(r.status, 403, `路径未被拦截: ${bp} -> status=${r.status}`);
+    assert.equal(r.json.code, 'E_DENY', `路径错误码非 E_DENY: ${bp}`);
+  }
+  console.log('[PASS 9/17] Windows 5 步路径安全校验（越界/前缀绕过/ADS/保留名/UNC）全部拦截');
+
+  // 测试 10：重连顶号竞态保护 + 登录防爆破限流
+  const ws2 = new WebSocket(`wss://127.0.0.1:${port}/agent`, { rejectUnauthorized: false });
+  ws2.on('error', () => {});
+  await new Promise((resolve, reject) => {
+    ws2.once('open', () => {
+      ws2.send(JSON.stringify({
+        v: 1,
+        id: 'hello-race',
+        type: 'hello',
+        ts: Date.now(),
+        data: { deviceId, hostname: 'RACE-HOST', os: 'Win', arch: 'x64', agentVer: '0.1.0', token: deviceToken },
+      }));
+    });
+    ws2.on('message', (d) => {
+      const m = JSON.parse(d.toString('utf8'));
+      if (m.type === 'hello.ok') resolve();
+    });
+    ws2.once('error', reject);
+  });
+  // 等待旧连接 close 处理完毕，确认设备仍保持在线（未被旧 close 误杀）
+  await new Promise((r) => setTimeout(r, 400));
+  const afterRace = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
+  assert.equal(afterRace.json.devices[0].online, true);
+  ws2.close();
+  console.log('[PASS 10/17] 重连顶号竞态保护通过（登录限流已移到测试 17，避免锁住后续登录）');
+
+  // 测试 11：网页直装全流程（生成 15 分钟安装会话 → 免登录落地页 / 单文件 .cmd / .ps1 / .zip → 上线自动作废链接）
+  const oneClickBase = path.join(tmpDir, 'primary', 'project', 'locallink');
+  const provRes = await httpsReq('POST', '/api/devices/provision', {
+    headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Lab-OneClick', installBaseDir: oneClickBase }),
+  });
+  assert.equal(provRes.status, 200, `一键生成失败: ${provRes.body.toString('utf8')}`);
+  const provJson = provRes.json;
+  const provDeviceId = provJson.deviceId;
+  assert.ok(provDeviceId && provJson.installPageUrl && provJson.cmdDownloadUrl && provJson.zipDownloadUrl && provJson.psOneLiner);
+
+  // 验证免登录安装页面、单文件 .cmd、在线 .ps1 均无需登录即可访问
+  const installPagePath = new URL(provJson.installPageUrl).pathname;
+  const pageRes = await httpsReq('GET', installPagePath);
+  assert.equal(pageRes.status, 200);
+  assert.ok(pageRes.body.toString('utf8').includes('一键下载安装程序'));
+
+  const cmdRes = await httpsReq('GET', provJson.cmdDownloadUrl);
+  assert.equal(cmdRes.status, 200);
+  assert.ok(cmdRes.body.toString('utf8').includes(certFingerprint));
+
+  const ps1Path = provJson.cmdDownloadUrl.replace('/install.cmd', '.ps1');
+  const ps1Res = await httpsReq('GET', ps1Path);
+  assert.equal(ps1Res.status, 200);
+  assert.ok(ps1Res.body.toString('utf8').includes(certFingerprint));
+  // 校验生成的在线安装脚本 PowerShell 语法合法，且不包含导致 $tmp 提前删除的无 -Wait Start-Process
+  const ps1Text = ps1Res.body.toString('utf8');
+  assert.ok(ps1Text.includes('-Wait'), '在线安装脚本 UAC 提权必须带 -Wait');
+  const psCheckFile = path.join(tmpDir, 'check-syntax.ps1');
+  fs.writeFileSync(psCheckFile, ps1Res.body);
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `$err=$null; [System.Management.Automation.Language.Parser]::ParseFile('${psCheckFile}', [ref]$null, [ref]$err) | Out-Null; if($err.Count -gt 0){ throw ($err[0].Message) }`,
+  ], { stdio: 'pipe' });
+
+  const zipRes = await httpsReq('GET', provJson.zipDownloadUrl);
+  assert.equal(zipRes.status, 200);
+  const zipPath = path.join(tmpDir, 'oneclick.zip');
+  const extractDir = path.join(tmpDir, 'oneclick-extracted');
+  fs.writeFileSync(zipPath, zipRes.body);
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force`,
+  ], { stdio: 'pipe' });
+
+  const pkgDir = path.join(extractDir, 'LocalLink-Lab-OneClick');
+  for (const required of ['LocalLinkAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat']) {
+    assert.ok(fs.existsSync(path.join(pkgDir, required)), `一键包缺少文件: ${required}`);
+  }
+  const provCfg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'config.json'), 'utf8'));
+  assert.equal(provCfg.inboxDir, `${oneClickBase}\\inbox`);
+  assert.equal(provCfg.pinnedCertSha256[0], certFingerprint);
+
+  // 零修改直接用解压出的 exe + config.json 启动，验证热上线 + 上线后安装链接自动返回 410 作废
+  const agent2 = spawn(
+    path.join(pkgDir, 'LocalLinkAgent.exe'),
+    ['--console', '--config', path.join(pkgDir, 'config.json'), '--mutex', `LocalLinkE2E2-${process.pid}`],
+    { stdio: 'ignore' }
+  );
+  try {
+    await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
+      const dev = r.json?.devices?.find((d) => d.deviceId === provDeviceId);
+      return dev?.online ? dev : null;
+    }, 15000, '一键包新设备热上线');
+
+    const revokedRes = await httpsReq('GET', installPagePath);
+    assert.equal(revokedRes.status, 410, `上线后安装链接应自动作废为 410，实际 ${revokedRes.status}`);
+  } finally {
+    try { agent2.kill(); } catch {}
+  }
+
+  // 等待 agent2 离线后测试移除离线设备接口
+  await waitFor(async () => {
+    const r = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
+    const dev = r.json?.devices?.find((d) => d.deviceId === provDeviceId);
+    return dev && !dev.online ? true : false;
+  }, 15000, 'agent2 离线');
+  const delRes = await httpsReq('DELETE', `/api/devices/${provDeviceId}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(delRes.status, 200);
+  console.log('[PASS 11/17] 网页直装（语法/提权防竞态/单文件.cmd/.ps1/zip/上线作废/移除设备）全部通过');
+
+  // ========== 测试 12：API Token 动态 CRUD + Skill 分发包 ==========
+  const tokenCreate = await httpsReq('POST', '/api/tokens', {
+    headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'e2e-skill', scopes: ['read', 'transfer', 'exec'] }),
+  });
+  assert.equal(tokenCreate.status, 200, tokenCreate.body.toString('utf8'));
+  const skillInfo = tokenCreate.json;
+  const cliToken = skillInfo.tokenPlaintext;
+  assert.equal(typeof cliToken, 'string');
+  assert.equal(cliToken.length, 64, 'Token 明文应为 32 字节 hex');
+  assert.ok(skillInfo.skillSetupToken && skillInfo.psOneLiner && skillInfo.shOneLiner && skillInfo.zipDownloadUrl);
+  assert.ok(!/EncodedCommand/i.test(skillInfo.psOneLiner), 'Skill 一行命令不得使用 EncodedCommand');
+
+  const tokenList = await httpsReq('GET', '/api/tokens', { headers: { Cookie: cookieHeader } });
+  assert.equal(tokenList.status, 200);
+  assert.ok(tokenList.json.tokens.some((t) => t.name === 'e2e-skill'), 'Token 列表应包含新建项');
+  assert.ok(!JSON.stringify(tokenList.json).includes(cliToken), 'Token 列表不得回传明文');
+  assert.ok(!JSON.stringify(tokenList.json).includes('tokenSha256'), 'Token 列表不得回传哈希');
+
+  const skillBase = `/skill-setup/${skillInfo.skillSetupToken}`;
+  const instPs = await httpsReq('GET', `${skillBase}/install.ps1`);
+  assert.equal(instPs.status, 200);
+  const instPsText = instPs.body.toString('utf8');
+  assert.ok(instPsText.includes(certFingerprint), 'install.ps1 应内嵌证书指纹');
+  assert.ok(!/EncodedCommand/.test(instPsText), 'install.ps1 不得出现 EncodedCommand');
+  const skillPsCheck = path.join(tmpDir, 'skill-install-check.ps1');
+  fs.writeFileSync(skillPsCheck, instPs.body);
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `$err=$null; [System.Management.Automation.Language.Parser]::ParseFile('${skillPsCheck}', [ref]$null, [ref]$err) | Out-Null; if($err.Count -gt 0){ throw ($err[0].Message) }`,
+  ], { stdio: 'pipe' });
+
+  const instSh = await httpsReq('GET', `${skillBase}/install.sh`);
+  assert.equal(instSh.status, 200);
+  const skillShCheck = path.join(tmpDir, 'skill-install-check.sh');
+  fs.writeFileSync(skillShCheck, instSh.body);
+  execFileSync('bash', ['-n', skillShCheck], { stdio: 'pipe' });
+
+  for (const rel of ['SKILL.md', 'scripts/ll.mjs', 'references/api.md']) {
+    const r = await httpsReq('GET', `${skillBase}/raw/${rel}`);
+    assert.equal(r.status, 200, `raw/${rel} 应可下载`);
+    assert.ok(r.body.length > 100, `raw/${rel} 内容过短`);
+  }
+  const traversalRes = await httpsReq('GET', `${skillBase}/raw/..%2f..%2fserver%2fsrc%2fserver.js`);
+  assert.equal(traversalRes.status, 404, 'raw 路径穿越必须被拒');
+
+  const skillZip = await httpsReq('GET', `${skillBase}/package.zip`);
+  assert.equal(skillZip.status, 200);
+  const skillZipPath = path.join(tmpDir, 'skill.zip');
+  const skillExtract = path.join(tmpDir, 'skill-extracted');
+  fs.writeFileSync(skillZipPath, skillZip.body);
+  execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `Expand-Archive -Path '${skillZipPath}' -DestinationPath '${skillExtract}' -Force`,
+  ], { stdio: 'pipe' });
+  for (const rel of ['locallink/SKILL.md', 'locallink/scripts/ll.mjs', 'locallink/references/api.md', 'locallink/config.json', 'install.ps1', 'install.sh']) {
+    assert.ok(fs.existsSync(path.join(skillExtract, rel)), `Skill 包缺少 ${rel}`);
+  }
+  const skillCfg = JSON.parse(fs.readFileSync(path.join(skillExtract, 'locallink/config.json'), 'utf8'));
+  assert.equal(skillCfg.token, cliToken);
+  assert.equal(skillCfg.certSha256, certFingerprint);
+  console.log('[PASS 12/17] Token CRUD + Skill 分发包（ps1/sh 语法、raw 白名单、ZIP 结构、无 EncodedCommand）通过');
+
+  // ========== 测试 13：零依赖 CLI ll.mjs 全子命令 ==========
+  const llPath = path.join(projectRoot, 'skills', 'locallink', 'scripts', 'll.mjs');
+  assert.ok(fs.existsSync(llPath), `缺少 CLI: ${llPath}`);
+  const llCfgPath = path.join(tmpDir, 'll-config.json');
+  fs.writeFileSync(
+    llCfgPath,
+    JSON.stringify(
+      { baseUrl: `https://127.0.0.1:${port}`, certSha256: certFingerprint, token: cliToken, defaultDevice: 'E2E-WIN-HOST' },
+      null,
+      2
+    )
+  );
+  const cli = async (...args) => {
+    // 必须用异步 execFile：服务端跑在本进程里，同步阻塞会把 API 请求卡死（踩过的坑）
+    const { stdout } = await execFileAsync(process.execPath, [llPath, ...args, '--config', llCfgPath, '--json'], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 120000,
+    });
+    return JSON.parse(stdout);
+  };
+
+  const doctorOut = await cli('doctor');
+  assert.equal(doctorOut.ok, true, `doctor 失败: ${JSON.stringify(doctorOut.checks)}`);
+  const cliDevices = await cli('devices');
+  assert.ok(cliDevices.devices.some((d) => d.deviceId === deviceId), 'devices 应包含被测设备');
+
+  const cliText = `CLI 中文文本 ${Date.now()}`;
+  await cli('send-text', 'E2E-WIN-HOST', cliText);
+  const cliGot = await cli('get-text', 'E2E-WIN-HOST');
+  assert.equal(cliGot.text, cliText, 'CLI 发文本 -> 读回收件箱应一致');
+
+  const cliLs = await cli('ls', 'E2E-WIN-HOST');
+  assert.ok(Array.isArray(cliLs.entries), 'ls 应返回 entries');
+
+  const pushSrc = path.join(tmpDir, 'cli-push.txt');
+  const pushContent = `CLI push 内容 ${Date.now()}`;
+  fs.writeFileSync(pushSrc, pushContent, 'utf8');
+  const pushOut = await cli('push', 'E2E-WIN-HOST', pushSrc, 'cli-push.txt', '--overwrite');
+  assert.equal(pushOut.ok, true);
+  assert.ok(pushOut.transfer.finalPath, 'push 应返回 finalPath');
+  assert.equal(fs.readFileSync(pushOut.transfer.finalPath, 'utf8'), pushContent, 'push 落盘内容应一致');
+
+  const pullDir = path.join(tmpDir, 'pulled');
+  const pullOut = await cli('pull', 'E2E-WIN-HOST', pushOut.transfer.finalPath, pullDir);
+  assert.equal(fs.readFileSync(pullOut.path, 'utf8'), pushContent, 'pull 回传内容应与远端一致');
+  assert.ok(pullOut.sha256 && pullOut.sha256.length === 64, 'pull 应返回 sha256');
+
+  const cliExec = await cli('exec', 'E2E-WIN-HOST', 'echo cli-exec-ok', '--shell', 'cmd');
+  assert.equal(cliExec.exitCode, 0, `CLI exec 失败: ${JSON.stringify(cliExec)}`);
+  assert.ok(cliExec.stdout.includes('cli-exec-ok'), 'CLI exec 应回传 stdout');
+  console.log('[PASS 13/17] ll.mjs 全子命令（doctor/devices/send-text/get-text/ls/push/pull/exec）通过');
+
+  // ========== 测试 14：统一消息流持久化 + SSE 实时推送 ==========
+  const sseBlocks = [];
+  const sseReq = https.request(
+    {
+      hostname: '127.0.0.1',
+      port,
+      path: '/api/events',
+      method: 'GET',
+      headers: bearerHeaders,
+      agent: false,
+      rejectUnauthorized: false,
+    },
+    (res) => {
+      let buf = '';
+      res.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          sseBlocks.push(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+      });
+    }
+  );
+  sseReq.on('error', () => {});
+  sseReq.end();
+  await new Promise((r) => setTimeout(r, 400));
+
+  const sseText = `SSE 推送验证 ${Date.now()}`;
+  const sseTextRes = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+    headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: sseText, target: 'inbox' }),
+  });
+  assert.equal(sseTextRes.status, 200);
+  await waitFor(
+    () => sseBlocks.some((b) => b.includes('event: device.message') && b.includes(sseText)),
+    6000,
+    'SSE device.message 推送'
+  );
+  sseReq.destroy();
+
+  const msgRes = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=100`, { headers: bearerHeaders });
+  assert.equal(msgRes.status, 200);
+  const msgs = msgRes.json.messages;
+  assert.ok(Array.isArray(msgs) && msgs.length > 0, '消息流应非空');
+  const textMsg = [...msgs].reverse().find((m) => m.kind === 'text' && m.data?.text === sseText);
+  assert.ok(textMsg, '消息流应包含刚发送的文本');
+  assert.equal(textMsg.direction, 'outbound');
+  assert.ok(textMsg.actor && textMsg.ts, '消息应含 actor / ts');
+
+  // 持久化：messages.jsonl 落盘且含同一条记录
+  const messagesFile = path.join(tmpDir, 'data', 'messages.jsonl');
+  assert.ok(fs.existsSync(messagesFile), 'messages.jsonl 应落盘');
+  const jsonlLines = fs.readFileSync(messagesFile, 'utf8').split(/\r?\n/).filter(Boolean);
+  assert.ok(jsonlLines.length >= 1, 'messages.jsonl 应有记录');
+  assert.ok(jsonlLines.some((l) => l.includes(sseText)), 'messages.jsonl 应包含该文本记录');
+  console.log('[PASS 14/17] 统一消息流（SSE 实时推送 + messages.jsonl 持久化 + 查询接口）通过');
+
+  // ========== 测试 15：exec 多条独立记录（不互相覆盖）+ 状态流转 ==========
+  const execPayloads = ['echo exec-first', 'echo exec-second'];
+  for (const script of execPayloads) {
+    const r = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
+      headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shell: 'cmd', script, timeoutMs: 20000 }),
+    });
+    assert.equal(r.status, 200, `exec 失败: ${r.body.toString('utf8')}`);
+  }
+  const afterExec = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=100`, { headers: bearerHeaders });
+  const execMsgs = afterExec.json.messages.filter((m) => m.kind === 'exec');
+  assert.ok(execMsgs.length >= 2, `exec 记录应有 >=2 条，实际 ${execMsgs.length}`);
+  const msgIds = new Set(execMsgs.map((m) => m.msgId));
+  assert.equal(msgIds.size, execMsgs.length, '每条 exec 必须是独立 msgId（不互相覆盖）');
+  for (const m of execMsgs.slice(-2)) {
+    assert.equal(m.status, 'done', `exec 状态应为 done，实际 ${m.status}`);
+    assert.equal(typeof m.data?.exitCode, 'number');
+    assert.ok(typeof m.data?.durationMs === 'number');
+    assert.ok(m.data?.scriptPath, 'exec 记录应含脚本落盘路径');
+  }
+  const hasStdout = execMsgs.slice(-2).some((m) => (m.data?.stdout || '').includes('exec-'));
+  assert.ok(hasStdout, 'exec 记录应含 stdout');
+  console.log('[PASS 15/17] exec 多条独立记录 + 状态/退出码/耗时/stdout 回传通过');
+
+  // ========== 测试 16：被控端 inbox 主动上行（FileSystemWatcher -> inbox.inbound） ==========
+  const inboundName = `inbound-from-agent-${Date.now()}.txt`;
+  const inboundPath = path.join(inboxDir, inboundName);
+  fs.writeFileSync(inboundPath, 'agent side written file', 'utf8');
+  const inboundMsg = await waitFor(async () => {
+    const r = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=50`, { headers: bearerHeaders });
+    return (r.json?.messages || []).find(
+      (m) => m.kind === 'file' && m.data?.inboundLocal && m.data?.filename === inboundName
+    );
+  }, 20000, 'inbox.inbound 消息');
+  assert.equal(inboundMsg.direction, 'inbound');
+  assert.equal(inboundMsg.status, 'done');
+  assert.equal(inboundMsg.data.size, Buffer.byteLength('agent side written file'));
+  assert.ok(inboundMsg.data.finalPath && inboundMsg.data.finalPath.endsWith(inboundName));
+  // HandleTextSet 写入的 .inbox-latest.txt / text-*.txt 不应被当作「收到文件」
+  const afterInbox = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+  const noisy = afterInbox.json.messages.filter(
+    (m) => m.data?.inboundLocal && ['.inbox-latest.txt'].includes(m.data?.filename || '')
+  );
+  assert.equal(noisy.length, 0, '.inbox-latest.txt 不应上报为收到文件');
+  console.log('[PASS 16/17] 被控端 inbox 变更主动上行（inbox.inbound，忽略内部临时文件）通过');
+
+  // ========== 测试 17：账号体系（自助注册 / 改密 / 恢复码重置 / 邀请码 / 限流） ==========
+  const jsonHeaders = { 'Content-Type': 'application/json' };
+
+  // 管理员生成邀请码
+  const inviteRes = await httpsReq('POST', '/api/auth/invite', {
+    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    body: JSON.stringify({ action: 'rotate' }),
+  });
+  assert.equal(inviteRes.status, 200);
+  const inviteCode = inviteRes.json.inviteCode;
+  assert.ok(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(inviteCode), `邀请码格式异常: ${inviteCode}`);
+
+  // 错误邀请码 -> 403
+  const badInvite = await httpsReq('POST', '/api/auth/register', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'mallory', password: 'MalloryPass1', inviteCode: 'AAAA-BBBB' }),
+  });
+  assert.equal(badInvite.status, 403);
+  assert.equal(badInvite.json.code, 'E_DENY');
+
+  // 自助注册
+  const regRes = await httpsReq('POST', '/api/auth/register', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', inviteCode }),
+  });
+  assert.equal(regRes.status, 200, regRes.body.toString('utf8'));
+  const aliceRecovery = regRes.json.recoveryCode;
+  assert.ok(/^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(aliceRecovery), `恢复码格式异常: ${aliceRecovery}`);
+  assert.deepEqual(regRes.json.scopes, ['read', 'transfer']);
+
+  // 重复用户名 -> 409
+  const dupUser = await httpsReq('POST', '/api/auth/register', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', inviteCode }),
+  });
+  assert.equal(dupUser.status, 409);
+
+  // 新用户登录 + 权限边界
+  const aliceLogin = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', remember: true }),
+  });
+  assert.equal(aliceLogin.status, 200);
+  assert.equal(aliceLogin.json.username, 'alice');
+  const aliceCookie = (aliceLogin.headers['set-cookie'] || [])[0].split(';')[0];
+  assert.ok(Number(aliceLogin.json.maxAgeSec) > 24 * 3600, 'remember=true 应为长会话');
+  const aliceMe = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: aliceCookie } });
+  assert.equal(aliceMe.json.username, 'alice');
+  const aliceAdminApi = await httpsReq('GET', '/api/tokens', { headers: { Cookie: aliceCookie } });
+  assert.equal(aliceAdminApi.status, 403, '普通账号不得访问 admin 接口');
+
+  // 改密码 -> 旧会话失效 + 返回新恢复码
+  const chg = await httpsReq('POST', '/api/auth/password', {
+    headers: { Cookie: aliceCookie, ...jsonHeaders },
+    body: JSON.stringify({ oldPassword: 'AlicePass123', newPassword: 'AlicePass456' }),
+  });
+  assert.equal(chg.status, 200, chg.body.toString('utf8'));
+  const staleSession = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: aliceCookie } });
+  assert.equal(staleSession.status, 401, '改密后旧会话必须失效');
+  const oldPwdLogin = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AlicePass123' }),
+  });
+  assert.equal(oldPwdLogin.status, 401, '旧密码必须失效');
+
+  // 忘记密码：用恢复码重设（被控端无关）
+  const resetRes = await httpsReq('POST', '/api/auth/reset', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', recoveryCode: chg.json.recoveryCode, newPassword: 'AlicePass789' }),
+  });
+  assert.equal(resetRes.status, 200, resetRes.body.toString('utf8'));
+  assert.notEqual(resetRes.json.recoveryCode, chg.json.recoveryCode, '重置后应是新的恢复码');
+  const reLogin = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AlicePass789' }),
+  });
+  assert.equal(reLogin.status, 200, '重置后新密码应可登录');
+
+  // 旧恢复码不能再用
+  const replayReset = await httpsReq('POST', '/api/auth/reset', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', recoveryCode: chg.json.recoveryCode, newPassword: 'Hacked12345' }),
+  });
+  assert.equal(replayReset.status, 401, '旧恢复码必须一次有效');
+
+  // 管理员看用户列表 + 直接重置他人密码
+  const usersRes = await httpsReq('GET', '/api/auth/users', { headers: { Cookie: cookieHeader } });
+  assert.ok(usersRes.json.users.some((u) => u.username === 'alice'));
+  assert.ok(!JSON.stringify(usersRes.json).includes('hash'), '用户列表不得返回哈希');
+  const adminReset = await httpsReq('POST', '/api/auth/users/alice/reset', {
+    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    body: JSON.stringify({ newPassword: 'AdminSet1234' }),
+  });
+  assert.equal(adminReset.status, 200);
+  const adminResetLogin = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'alice', password: 'AdminSet1234' }),
+  });
+  assert.equal(adminResetLogin.status, 200);
+
+  // 删除普通账号；最后一个管理员不可删
+  const delUser = await httpsReq('DELETE', '/api/auth/users/alice', { headers: { Cookie: cookieHeader } });
+  assert.equal(delUser.status, 200);
+  const delSelf = await httpsReq('DELETE', '/api/auth/users/admin', { headers: { Cookie: cookieHeader } });
+  assert.equal(delSelf.status, 400, '不能删除最后一个管理员/自己');
+
+  // 开放注册开关（无需邀请码）+ 关闭后恢复拦截
+  const openRes = await httpsReq('POST', '/api/auth/invite', {
+    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    body: JSON.stringify({ action: 'open' }),
+  });
+  assert.equal(openRes.json.openRegistration, true);
+  const openReg = await httpsReq('POST', '/api/auth/register', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'bob', password: 'BobPass1234' }),
+  });
+  assert.equal(openReg.status, 200, '开放注册后无需邀请码: ' + openReg.body.toString('utf8'));
+  const closeRes = await httpsReq('POST', '/api/auth/invite', {
+    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    body: JSON.stringify({ action: 'close' }),
+  });
+  assert.equal(closeRes.json.openRegistration, false);
+  const closedReg = await httpsReq('POST', '/api/auth/register', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'carol', password: 'CarolPass123' }),
+  });
+  assert.equal(closedReg.status, 403, '关闭开放注册后应重新拦截');
+
+  // 本机免密重置（trusted device，不用任何码）
+  const devId = `e2e-device-${Date.now()}`;
+  const devLogin = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'bob', password: 'BobPass1234', deviceId: devId, remember: true }),
+  });
+  assert.equal(devLogin.status, 200);
+  assert.equal(devLogin.json.trustedDevice, true);
+  const devReset = await httpsReq('POST', '/api/auth/reset', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'bob', newPassword: 'BobPass5678', mode: 'device', deviceId: devId }),
+  });
+  assert.equal(devReset.status, 200, '本机免密重置失败: ' + devReset.body.toString('utf8'));
+  const afterDevReset = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'bob', password: 'BobPass5678', deviceId: devId }),
+  });
+  assert.equal(afterDevReset.status, 200, '重置后新密码应可登录');
+  const strangerReset = await httpsReq('POST', '/api/auth/reset', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'bob', newPassword: 'Hack123456', mode: 'device', deviceId: 'dev-never-seen' }),
+  });
+  assert.equal(strangerReset.status, 403, '陌生设备不得免密重置');
+  const delBob = await httpsReq('DELETE', '/api/auth/users/bob', { headers: { Cookie: cookieHeader } });
+  assert.equal(delBob.status, 200);
+
+  // 最后再测发破限流（会锁本机 IP 5 分钟，故放在全部登录用例之后）
+  for (let i = 0; i < 5; i++) {
+    const fail = await httpsReq('POST', '/api/auth/login', {
+      headers: jsonHeaders,
+      body: JSON.stringify({ username: 'admin', password: 'wrong' }),
+    });
+    assert.equal(fail.status, 401);
+  }
+  const locked = await httpsReq('POST', '/api/auth/login', {
+    headers: jsonHeaders,
+    body: JSON.stringify({ username: 'admin', password: adminPassword }),
+  });
+  assert.equal(locked.status, 429);
+  assert.equal(locked.json.code, 'E_LIMIT');
+  console.log('[PASS 17/17] 账号体系（注册/邀请码/开放注册/改密/恢复码重置/本机免密重置/用户管理/限流）通过');
+
+  const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: cookieHeader } });
+  assert.equal(tokenDel.status, 200);
+  const revokedSkill = await httpsReq('GET', `${skillBase}/install.ps1`);
+  assert.equal(revokedSkill.status, 410, '删除 Token 后 Skill 安装会话应作废');
+
+  console.log('\n🎉 全部 17 项端到端联调测试通过！');
+} finally {
+  try { agentProc.kill(); } catch {}
+  srv.shutdown();
+  await new Promise((r) => setTimeout(r, 300));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}

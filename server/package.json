@@ -1,0 +1,17 @@
+{
+  "name": "locallink-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LocalLink outbound device channel server (WSS control plane + HTTPS file data plane)",
+  "scripts": {
+    "start": "node src/server.js",
+    "init-config": "node scripts/init-config.js",
+    "pack-agent": "node scripts/pack-agent.js",
+    "passwd": "node scripts/passwd.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}

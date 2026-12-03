@@ -1,0 +1,16 @@
+{
+  "serverWssUrl": "wss://192.168.11.15:8100/agent",
+  "deviceId": "REPLACE_WITH_DEVICE_UUID",
+  "deviceToken": "REPLACE_WITH_DEVICE_TOKEN",
+  "pinnedCertSha256": [
+    "REPLACE_WITH_SERVER_CERT_SHA256_HEX"
+  ],
+  "inboxDir": "C:\\primary\\project\\locallink\\inbox",
+  "allowedRoots": [
+    "C:\\primary\\project\\locallink\\inbox",
+    "C:\\primary\\project\\locallink\\scripts"
+  ],
+  "logsDir": "C:\\primary\\project\\locallink\\logs",
+  "maxConcurrentTransfers": 3,
+  "execEnabled": false
+}
