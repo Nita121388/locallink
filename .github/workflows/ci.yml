@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # 静态检查：所有 JS 语法 + 引导脚本硬约束（禁止 -EncodedCommand、.cmd 纯 ASCII）
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: node --check 全量 JS
+        run: |
+          set -e
+          for f in server/src/*.js server/scripts/*.js web/*.js web/components/*.js skills/locallink/scripts/*.mjs skills/locallink/scripts/*.js tests/*.mjs; do
+            [ -f "$f" ] || continue
+            node --check "$f"
+          done
+          echo "all js ok"
+      - name: 硬约束扫描
+        run: |
+          set -e
+          if grep -rn "EncodedCommand" server/src web skills agent/src --include=*.js --include=*.mjs --include=*.cs; then
+            echo "::error::引导脚本禁止使用 -EncodedCommand（会被杀软查杀）"
+            exit 1
+          fi
+          echo "no EncodedCommand"
+
+  # 真机链路：Windows 上编译 Agent + 跑 20 项端到端
+  e2e-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 准备 openssl / Git Bash（e2e 需要）
+        shell: pwsh
+        run: |
+          "C:\Program Files\Git\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          openssl version
+          bash --version | Select-Object -First 1
+
+      - name: 安装服务端依赖
+        working-directory: server
+        run: npm install --no-audit --no-fund
+
+      - name: 编译被控端 Agent
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\agent\build.ps1
+
+      - name: 端到端联调（20 项）
+        shell: pwsh
+        run: node .\tests\e2e-test.mjs
+
+      - name: 失败时收集 agent 日志
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path tmp) {
+            Get-ChildItem -Recurse tmp -Filter *.log -ErrorAction SilentlyContinue |
+              ForEach-Object { "===== $($_.FullName) ====="; Get-Content $_.FullName -Tail 60 }
+          }
