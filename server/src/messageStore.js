@@ -71,13 +71,15 @@ export class MessageStore {
     for (const d of dropped) this.byId.delete(d.msgId);
   }
 
-  add({ deviceId, kind, direction = 'outbound', actor = 'system', status = 'done', data = {}, ts }) {
+  add({ deviceId, kind, direction = 'outbound', actor = 'system', status = 'done', data = {}, ts, sender = null, visibility = 'public' }) {
     const rec = {
       msgId: `msg-${crypto.randomBytes(8).toString('hex')}`,
       deviceId,
       kind,
       direction,
       actor,
+      sender: sender || { id: `actor:${actor}`, kind: 'system', name: 'system', avatar: { emoji: '⚙️', bg: '#e2e8f0' }, trust: 'system' },
+      visibility,
       ts: ts || Date.now(),
       status,
       data,
@@ -107,10 +109,13 @@ export class MessageStore {
     return null;
   }
 
-  list(deviceId, limit = 100) {
+  list(deviceId, limit = 100, viewerFilter = null) {
     const out = [];
     for (let i = this.messages.length - 1; i >= 0 && out.length < limit; i--) {
-      if (this.messages[i].deviceId === deviceId) out.push(this.messages[i]);
+      const m = this.messages[i];
+      if (m.deviceId !== deviceId) continue;
+      if (viewerFilter && !viewerFilter(m)) continue;
+      out.push(m);
     }
     return out.reverse();
   }

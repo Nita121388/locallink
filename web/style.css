@@ -170,6 +170,7 @@ body {
 .tl-row.left { justify-content: flex-start; }
 .tl-row.right { justify-content: flex-end; }
 .tl-row.center { justify-content: center; }
+.tl-row.exec-row { flex-direction: column; align-items: stretch; }
 
 .bubble {
   max-width: min(78%, 620px);
@@ -228,7 +229,8 @@ body {
 
 /* ---------------- ExecCard（Codex/AGY 风格） ---------------- */
 .exec-card {
-  width: min(100%, 760px);
+  width: 100%;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-left: 3px solid var(--muted);
   border-radius: 10px;
@@ -573,3 +575,79 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ===== 接单状态（presence） ===== */
+.pill.presence-available { background: #dcfce7; color: #166534; border-color: #86efac; }
+.pill.presence-receive { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+.pill.presence-offline { background: #f1f5f9; color: #64748b; }
+.btn:disabled { opacity: .5; }
+
+/* ===== 本机接入横幅 ===== */
+.enroll-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  font-size: 13px;
+  color: #1e3a8a;
+}
+.enroll-avatar {
+  width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; background: #dbeafe; flex: 0 0 auto;
+}
+.enroll-text { font-weight: 500; }
+
+/* ===== 头像 ===== */
+.avatar {
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: #fff;
+  font-size: 14px;
+  width: 30px;
+  height: 30px;
+  line-height: 1;
+  user-select: none;
+}
+.avatar.sm { width: 24px; height: 24px; font-size: 12px; }
+.avatar.lg { width: 40px; height: 40px; font-size: 18px; }
+.avatar.clickable { cursor: pointer; }
+.avatar.clickable:hover { filter: brightness(1.08); }
+.bubble-sender { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11px; color: var(--muted); }
+.bubble-sender .name { font-weight: 600; color: var(--text); }
+.bubble-wrap { display: flex; gap: 8px; align-items: flex-end; max-width: 86%; }
+.tl-row.right .bubble-wrap { flex-direction: row-reverse; }
+
+/* 参与者条 */
+.participants { display: flex; align-items: center; gap: 6px; padding: 6px 16px 0; flex-wrap: wrap; }
+.participants .muted { font-size: 11px; }
+
+/* 名片浮层 */
+.name-card {
+  position: fixed;
+  z-index: 200;
+  min-width: 220px;
+  max-width: 280px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  padding: 12px;
+  font-size: 12px;
+}
+.name-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.name-card-title { font-weight: 600; font-size: 13px; }
+.name-card-row { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); padding: 2px 0; }
+.name-card-actions { display: flex; gap: 6px; margin-top: 10px; }
+.trust-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+.trust-badge.verified { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+.trust-badge.device { background: #e0e7ff; color: #3730a3; border-color: #c7d2fe; }
+.participant-chip { display: inline-flex; align-items: center; gap: 4px; }
+
+/* 命令卡片上方的主人标识 */
+.exec-owner { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; }

@@ -43,6 +43,10 @@ export const state = {
   devices: [],
   selectedDeviceId: null,
   localDeviceId: localStorage.getItem(LS_SELF_DEVICE) || '',
+  loopbackDeviceId: '', // 同机 agent 自证（免登录来源），最高可信度
+  deviceLogin: false,
+  registrationOpen: false,
+  bootstrap: false,
   viewMode: localStorage.getItem(LS_VIEW_MODE) || 'chat',
   guideOpen: localStorage.getItem(LS_GUIDE_OPEN) !== '0',
   messages: new Map(), // deviceId -> message[]
@@ -107,24 +111,28 @@ export function removeDevice(deviceId) {
 /** 是否判定为「本机」：手动标记优先，其次 remoteIp / localIps 与当前浏览器出口 IP 匹配 */
 export function isLocalDevice(dev) {
   if (!dev) return false;
+  // ① 手动标记优先
   if (state.localDeviceId) return dev.deviceId === state.localDeviceId;
+  // ② 同机 agent 自证（127.0.0.1 探测，NAT 免疫）——最可靠
+  if (state.loopbackDeviceId) return dev.deviceId === state.loopbackDeviceId;
+  // ③ 仅当浏览器出口 IP 命中该设备的「本机网卡 IP」才算
+  //    注意：绝不能用 dev.remoteIp === clientIp —— 内网有 SNAT 时所有客户端 IP 相同，必然误判
   if (!state.clientIp || !dev.online) return false;
-  if (dev.remoteIp && dev.remoteIp === state.clientIp) return true;
   return Array.isArray(dev.localIps) && dev.localIps.includes(state.clientIp);
 }
 
 /** 本机识别：手动标记优先，其次 remoteIp / localIps 与当前浏览器出口 IP 匹配 */
 export function detectLocalDevice() {
+  // 与 isLocalDevice 保持同一套规则；绝不用 remoteIp（内网 SNAT 下所有客户端同 IP，必然误判）
   if (state.localDeviceId) {
     const manual = deviceById(state.localDeviceId);
     if (manual) return manual;
   }
+  if (state.loopbackDeviceId) {
+    return deviceById(state.loopbackDeviceId);
+  }
   if (!state.clientIp) return null;
-  return (
-    state.devices.find(
-      (d) => d.online && (d.remoteIp === state.clientIp || (Array.isArray(d.localIps) && d.localIps.includes(state.clientIp)))
-    ) || null
-  );
+  return state.devices.find((d) => d.online && Array.isArray(d.localIps) && d.localIps.includes(state.clientIp)) || null;
 }
 
 export function setLocalDevice(deviceId) {

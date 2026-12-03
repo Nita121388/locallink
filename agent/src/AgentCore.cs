@@ -34,6 +34,23 @@ namespace LocalLinkAgent
         private int _heartbeatSec = 15;
         private DateTime _lastServerActivityUtc = DateTime.UtcNow;
 
+        // 本机识别服务（127.0.0.1 only）：浏览器同机探测 deviceId，规避 NAT 下 IP 误判
+        private IdentityServer _identityServer;
+
+        // 免登录凭据：随 hello 通过 WSS 上报服务端，仅在 127.0.0.1 上暴露给同机浏览器。
+        // 重启即轮换；服务端比对通过则直接签发会话（无需密码）。
+        private readonly string _webLoginKey = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+
+        // 接单状态（presence）：由「本机」决定是否接受远程命令；默认仅收件（最安全）
+        //   available    = 可被执行命令 + 可收文本/文件
+        //   receive-only = 只收文本/文件，拒绝 exec
+        private const string PresenceAvailable = "available";
+        private const string PresenceReceiveOnly = "receive-only";
+        private const string PresencePaused = "paused";
+        private volatile string _presence = PresenceReceiveOnly;
+        private long _presenceExpiresAtMs = 0;
+        private Timer _presenceTimer;
+
         // inbox 变更监听（防抖 500ms，向服务端上报 inbox.inbound，聊天视图即出现"收到文件"气泡）
         private FileSystemWatcher _inboxWatcher;
         private readonly object _inboxLock = new object();
@@ -130,6 +147,8 @@ namespace LocalLinkAgent
 
         public async Task RunAsync(CancellationToken stopToken)
         {
+            LoadPresence();
+            StartIdentityServer();
             int backoffSec = 1;
             var cleanupTask = Task.Run(() => StalePartCleanupLoopAsync(stopToken), stopToken);
 
@@ -189,6 +208,10 @@ namespace LocalLinkAgent
                     { "agentVer", AgentVersion },
                     { "capabilities", caps.ToArray() },
                     { "localIps", CollectLocalIps().ToArray() },
+                    { "identityPort", _identityServer != null ? _identityServer.Port : 0 },
+                    { "webLoginKey", _webLoginKey },
+                    { "presence", _presence },
+                    { "presenceExpiresAt", _presenceExpiresAtMs },
                     { "token", _config.DeviceToken }
                 };
 
@@ -333,9 +356,25 @@ namespace LocalLinkAgent
                 {
                     okData = HandleFilePushStart(data);
                 }
+                else if (type == "file.move")
+                {
+                    okData = HandleFileMove(data);
+                }
                 else if (type == "file.cancel")
                 {
                     okData = HandleFileCancel(data);
+                }
+                else if (type == "presence.set")
+                {
+                    okData = HandlePresenceSet(data);
+                }
+                else if (type == "system.uninstall")
+                {
+                    okData = HandleUninstall(data);
+                }
+                else if (type == "presence.get")
+                {
+                    okData = HandlePresenceGet();
                 }
                 else if (type.StartsWith("exec.", StringComparison.Ordinal))
                 {
@@ -403,6 +442,239 @@ namespace LocalLinkAgent
         }
 
         // ================= 本机 IP / inbox 变更上报 =================
+
+        // ================= 接单状态（presence） =================
+
+        private string PresenceFile
+        {
+            get
+            {
+                try
+                {
+                    string logs = _config.LogsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string parent = Path.GetDirectoryName(logs);
+                    if (string.IsNullOrEmpty(parent)) parent = logs;
+                    return Path.Combine(parent, "presence.txt");
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+        }
+
+        private void LoadPresence()
+        {
+            try
+            {
+                string file = PresenceFile;
+                if (file != null && File.Exists(file))
+                {
+                    string raw = File.ReadAllText(file).Trim();
+                    if (string.Equals(raw, PresenceAvailable, StringComparison.OrdinalIgnoreCase)) _presence = PresenceAvailable;
+                    else if (string.Equals(raw, PresenceReceiveOnly, StringComparison.OrdinalIgnoreCase)) _presence = PresenceReceiveOnly;
+                    else if (string.Equals(raw, PresencePaused, StringComparison.OrdinalIgnoreCase)) _presence = PresencePaused;
+                }
+                // 安全默认：重启后一律回到「仅收件」（暂停也复位），避免上次开着忘关
+                if (_presence == PresenceAvailable || _presence == PresencePaused)
+                {
+                    _presence = PresenceReceiveOnly;
+                    SavePresence();
+                    _log.Info("presence: 重启后重置为仅收件（需在本机重新开启远程执行）");
+                }
+                else
+                {
+                    _log.Info("presence: 仅收件（默认）");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Warn("presence 读取失败，按仅收件处理: " + ex.Message);
+            }
+        }
+
+        private void SavePresence()
+        {
+            try
+            {
+                string file = PresenceFile;
+                if (file != null) File.WriteAllText(file, _presence);
+            }
+            catch (Exception ex)
+            {
+                _log.Warn("presence 保存失败: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 彻底移除本机组件：起一个 detached cmd，等本进程退出后再停服务、删服务、删目录。
+        /// 只能由本机设备会话触发（服务端已鉴权），返回后连接会被自己断开。
+        /// </summary>
+        private Dictionary<string, object> HandleUninstall(Dictionary<string, object> data)
+        {
+            bool keepLogs = GetBool(data, "keepLogs", true);
+            string installDir = null;
+            try
+            {
+                string logs = _config.LogsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                installDir = Path.GetDirectoryName(logs);
+            }
+            catch { }
+            if (string.IsNullOrEmpty(installDir))
+            {
+                throw new AgentCodedException("E_INTERNAL", "无法确定安装目录");
+            }
+
+            string cmd =
+                "ping -n 4 127.0.0.1 >nul & " +
+                "sc.exe stop LocalLinkAgent >nul 2>&1 & " +
+                "ping -n 3 127.0.0.1 >nul & " +
+                "sc.exe delete LocalLinkAgent >nul 2>&1 & ";
+
+            if (keepLogs)
+            {
+                cmd += "del /f /q \"" + Path.Combine(installDir, "agent") + "\\*\" >nul 2>&1 & ";
+                cmd += "rmdir /s /q \"" + Path.Combine(installDir, "agent") + "\" >nul 2>&1 & ";
+                cmd += "del /f /q \"" + Path.Combine(installDir, "presence.txt") + "\" >nul 2>&1";
+            }
+            else
+            {
+                cmd += "rmdir /s /q \"" + installDir + "\" >nul 2>&1";
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments = "/c " + cmd,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+            _log.Warn("收到移除指令，将在 3 秒后停服并删除安装目录: " + installDir);
+            return new Dictionary<string, object>
+            {
+                { "uninstalling", true },
+                { "installDir", installDir },
+                { "keepLogs", keepLogs }
+            };
+        }
+
+        private Dictionary<string, object> HandlePresenceGet()
+        {
+            return new Dictionary<string, object>
+            {
+                { "mode", _presence },
+                { "expiresAt", _presenceExpiresAtMs },
+                { "execEnabled", _config.ExecEnabled }
+            };
+        }
+
+        private Dictionary<string, object> HandlePresenceSet(Dictionary<string, object> data)
+        {
+            string mode = GetStr(data, "mode", PresenceReceiveOnly);
+            if (mode != PresenceAvailable && mode != PresenceReceiveOnly && mode != PresencePaused)
+            {
+                throw new AgentCodedException("E_INTERNAL", "mode 只能是 available / receive-only / paused");
+            }
+            if (mode == PresenceAvailable && !_config.ExecEnabled)
+            {
+                throw new AgentCodedException("E_DENY", "本机安装包未开启执行器（execEnabled=false），无法进入可执行模式");
+            }
+
+            int ttlMinutes = GetInt(data, "ttlMinutes", 120); // 0 = 不自动回退
+            _presence = mode;
+            SavePresence();
+
+            if (_presenceTimer != null)
+            {
+                _presenceTimer.Dispose();
+                _presenceTimer = null;
+            }
+            _presenceExpiresAtMs = 0;
+
+            if (mode == PresenceAvailable && ttlMinutes > 0)
+            {
+                if (ttlMinutes > 1440) ttlMinutes = 1440;
+                _presenceExpiresAtMs = UnixNowMs() + ttlMinutes * 60000L;
+                _presenceTimer = new Timer(AutoRevertPresence, null, ttlMinutes * 60000, Timeout.Infinite);
+            }
+
+            _log.Info("presence -> " + mode + (mode == PresenceAvailable && ttlMinutes > 0 ? ("（" + ttlMinutes + " 分钟后自动回到仅收件）") : ""));
+            return new Dictionary<string, object>
+            {
+                { "mode", _presence },
+                { "expiresAt", _presenceExpiresAtMs }
+            };
+        }
+
+        private void AutoRevertPresence(object state)
+        {
+            try
+            {
+                if (_presence != PresenceAvailable) return;
+                _presence = PresenceReceiveOnly;
+                _presenceExpiresAtMs = 0;
+                SavePresence();
+                _log.Info("presence: 到期自动回到仅收件");
+                var ws = _ws;
+                if (ws != null && ws.State == WebSocketState.Open)
+                {
+                    var payload = new Dictionary<string, object>
+                    {
+                        { "v", 1 },
+                        { "id", "evt-" + Guid.NewGuid().ToString("N").Substring(0, 8) },
+                        { "type", "presence.changed" },
+                        { "ts", UnixNowMs() },
+                        { "data", new Dictionary<string, object> { { "mode", _presence }, { "expiresAt", 0L }, { "reason", "ttl" } } }
+                    };
+                    var bytes = Encoding.UTF8.GetBytes(CreateSerializer().Serialize(payload));
+                    _sendLock.Wait(3000);
+                    try
+                    {
+                        ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None)
+                          .GetAwaiter().GetResult();
+                    }
+                    finally
+                    {
+                        _sendLock.Release();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Warn("presence 自动回退失败: " + ex.Message);
+            }
+        }
+
+        private void StartIdentityServer()
+        {
+            if (_identityServer != null) return;
+            try
+            {
+                var server = new IdentityServer(
+                    delegate
+                    {
+                        var payload = new Dictionary<string, object>
+                        {
+                            { "deviceId", _config.DeviceId },
+                            { "hostname", Environment.MachineName },
+                            { "agentVer", AgentVersion },
+                            { "execEnabled", _config.ExecEnabled },
+                            { "webLoginKey", _webLoginKey },
+                            { "identityPort", _identityServer != null ? _identityServer.Port : 0 }
+                        };
+                        return CreateSerializer().Serialize(payload);
+                    },
+                    _log);
+                server.Start();
+                _identityServer = server;
+            }
+            catch (Exception ex)
+            {
+                _log.Warn("本机识别服务启动异常（不影响主流程）: " + ex.Message);
+            }
+        }
 
         private static List<string> CollectLocalIps()
         {
@@ -621,6 +893,10 @@ namespace LocalLinkAgent
             {
                 throw new AgentCodedException("E_DENY", "执行器已禁用（execEnabled=false）");
             }
+            if (_presence != PresenceAvailable)
+            {
+                throw new AgentCodedException("E_UNAVAILABLE", "本机当前为「仅收件」模式，需在本机网页上开启「允许远程执行」");
+            }
 
             string script = GetStr(data, "script", "");
             if (string.IsNullOrWhiteSpace(script))
@@ -678,8 +954,17 @@ namespace LocalLinkAgent
             }
         }
 
+        private void AssertNotPaused(string what)
+        {
+            if (_presence == PresencePaused)
+            {
+                throw new AgentCodedException("E_PAUSED", "本机已暂停接入（" + what + " 暂不接收），请在网页上点「恢复」");
+            }
+        }
+
         private Dictionary<string, object> HandleTextSet(Dictionary<string, object> data)
         {
+            AssertNotPaused("文本");
             string target = GetStr(data, "target", "inbox");
             if (string.Equals(target, "clipboard", StringComparison.OrdinalIgnoreCase))
             {
@@ -797,6 +1082,7 @@ namespace LocalLinkAgent
 
         private Dictionary<string, object> HandleFilePullStart(Dictionary<string, object> data)
         {
+            AssertNotPaused("文件");
             string transferId = GetStr(data, "transferId", "");
             string url = GetStr(data, "url", "");
             string destRaw = GetStr(data, "destPath", "");
@@ -1012,6 +1298,7 @@ namespace LocalLinkAgent
 
         private Dictionary<string, object> HandleFilePushStart(Dictionary<string, object> data)
         {
+            AssertNotPaused("文件");
             string transferId = GetStr(data, "transferId", "");
             string url = GetStr(data, "url", "");
             string srcRaw = GetStr(data, "srcPath", "");
@@ -1160,6 +1447,81 @@ namespace LocalLinkAgent
             await SendEventBestEffortAsync("file.result", resultData);
         }
 
+        /// <summary>
+        /// 白名单内移动/重命名文件（访客隔离目录 -> 正式收件箱的「接受」动作）；
+        /// deleteOnly=true 时只删除（「拒绝」动作）。
+        /// </summary>
+        private Dictionary<string, object> HandleFileMove(Dictionary<string, object> data)
+        {
+            string rawFrom = GetStr(data, "from", "");
+            string rawTo = GetStr(data, "to", "");
+            bool deleteOnly = GetBool(data, "deleteOnly", false);
+            string conflict = GetStr(data, "conflict", "rename");
+
+            if (string.IsNullOrWhiteSpace(rawFrom))
+            {
+                throw new AgentCodedException("E_INTERNAL", "缺少 from");
+            }
+
+            // 允许传相对收件箱的路径（guests/<id>/file），避免服务端需要知道被控端绝对路径
+            if (!Path.IsPathRooted(rawFrom)) rawFrom = Path.Combine(_config.InboxDir, rawFrom);
+            string from = _pathGuard.ValidateAndResolve(rawFrom, false);
+            if (!File.Exists(from))
+            {
+                throw new FileNotFoundException("源文件不存在: " + from);
+            }
+
+            if (deleteOnly)
+            {
+                long len = new FileInfo(from).Length;
+                File.Delete(from);
+                return new Dictionary<string, object>
+                {
+                    { "deleted", from },
+                    { "size", len }
+                };
+            }
+
+            if (string.IsNullOrWhiteSpace(rawTo))
+            {
+                throw new AgentCodedException("E_INTERNAL", "缺少 to");
+            }
+            if (!Path.IsPathRooted(rawTo)) rawTo = Path.Combine(_config.InboxDir, rawTo);
+            string to = _pathGuard.ValidateAndResolve(rawTo, false);
+            string dir = Path.GetDirectoryName(to);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            if (File.Exists(to))
+            {
+                if (conflict == "overwrite")
+                {
+                    File.Delete(to);
+                }
+                else if (conflict == "reject")
+                {
+                    throw new AgentCodedException("E_EXISTS", "目标文件已存在: " + to);
+                }
+                else
+                {
+                    string baseName = Path.GetFileNameWithoutExtension(to);
+                    string ext = Path.GetExtension(to);
+                    for (int i = 1; i < 1000; i++)
+                    {
+                        string candidate = Path.Combine(dir ?? "", baseName + " (" + i + ")" + ext);
+                        if (!File.Exists(candidate)) { to = candidate; break; }
+                    }
+                }
+            }
+
+            File.Move(from, to);
+            return new Dictionary<string, object>
+            {
+                { "from", from },
+                { "finalPath", to },
+                { "size", new FileInfo(to).Length }
+            };
+        }
+
         private Dictionary<string, object> HandleFileCancel(Dictionary<string, object> data)
         {
             string transferId = GetStr(data, "transferId", "");
@@ -1296,6 +1658,18 @@ namespace LocalLinkAgent
         {
             object v;
             if (d != null && d.TryGetValue(key, out v) && v != null) return v.ToString();
+            return fallback;
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string key, bool fallback)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null)
+            {
+                if (v is bool) return (bool)v;
+                bool b;
+                if (bool.TryParse(v.ToString(), out b)) return b;
+            }
             return fallback;
         }
 

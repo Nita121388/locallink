@@ -71,13 +71,24 @@
     </div>
   </header>
 
+  <!-- 本机接入横幅：一键接入 / 暂停 / 恢复 / 移除 -->
+  <div id="enroll-banner" class="enroll-banner hidden">
+    <span class="enroll-avatar" id="enroll-avatar"></span>
+    <span id="enroll-text" class="enroll-text"></span>
+    <span class="grow"></span>
+    <button id="btn-enroll" class="btn primary small hidden">⚡ 一键接入</button>
+    <button id="btn-enroll-later" class="btn ghost small hidden">我只发消息，不装</button>
+    <button id="btn-lifecycle-pause" class="btn ghost small hidden">暂停</button>
+    <button id="btn-lifecycle-resume" class="btn ghost small hidden">恢复</button>
+    <button id="btn-lifecycle-uninstall" class="btn danger small hidden">移除</button>
+  </div>
+
   <main class="layout" id="layout">
     <!-- 左：设备栏 -->
     <aside class="sidebar" id="left-sidebar">
       <div class="sidebar-head">
         <h2>设备</h2>
         <div class="btn-group">
-          <button id="btn-provision" class="btn primary small">+ 新增</button>
           <button id="btn-refresh-devices" class="btn ghost small" title="刷新设备列表">↻</button>
         </div>
       </div>
@@ -95,12 +106,16 @@
       <div id="device-view" class="device-view hidden">
         <div class="workspace-head">
           <div class="ws-title">
+            <span id="cur-device-avatar" class="avatar sm"></span>
             <h2 id="cur-device-name">—</h2>
             <span id="badge-local" class="pill local hidden">本机</span>
             <span id="cur-device-badge" class="pill offline">离线</span>
+            <span id="cur-presence-badge" class="pill presence-receive">仅收件</span>
           </div>
           <div class="ws-actions">
             <div id="view-switch"></div>
+            <button id="btn-presence" class="btn ghost small hidden" title="允许/禁止远程执行命令">允许远程执行</button>
+            <button id="btn-rename-device" class="btn ghost small" title="换一个随机名（形容词+名词）">🎲 换名</button>
             <button id="btn-mark-local" class="btn ghost small" title="标记/取消本机">设为本机</button>
             <button id="btn-remove-device" class="btn danger small hidden">移除</button>
           </div>
@@ -109,6 +124,7 @@
 
         <!-- 聊天视图 -->
         <div id="chat-view" class="view chat-view">
+          <div id="participants" class="participants"></div>
           <div id="timeline" class="timeline"></div>
           <div class="composer">
             <div class="composer-top">
@@ -194,55 +210,6 @@
     </aside>
   </main>
 
-  <!-- 新增设备弹窗 -->
-  <div id="provision-overlay" class="overlay hidden">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>新增设备</h2>
-        <button id="btn-prov-close" class="btn ghost small">关闭</button>
-      </div>
-
-      <div id="prov-step-input">
-        <label class="field">
-          <span>设备名称</span>
-          <input id="prov-label" type="text" value="DESKTOP-S09MO6O" />
-        </label>
-        <label class="switch-row">
-          <input id="prov-exec-enabled" type="checkbox" />
-          <span>允许远程执行脚本</span>
-          <span class="muted small-text">execEnabled · 默认关闭</span>
-        </label>
-        <details class="advanced">
-          <summary>高级设置</summary>
-          <label class="field">
-            <span>安装目录</span>
-            <input id="prov-base-dir" type="text" value="C:\primary\project\locallink" />
-          </label>
-        </details>
-        <button id="btn-prov-generate" class="btn primary full">生成安装引导</button>
-      </div>
-
-      <div id="prov-step-ready" class="hidden">
-        <ol class="stepbar" id="prov-stepbar">
-          <li data-step="download">① 下载</li>
-          <li data-step="run">② 双击运行</li>
-          <li data-step="online">③ 自动上线</li>
-        </ol>
-        <div id="prov-live-status" class="status-box waiting">⏳ 等待设备上线…</div>
-        <a id="prov-cmd-link" class="btn primary full" href="#">⬇ 下载一键安装 (.cmd)</a>
-        <div class="row-2">
-          <button id="btn-copy-page-url" class="btn ghost small">🔗 复制免登录安装页</button>
-          <a id="prov-zip-link" class="btn ghost small" href="#">离线 ZIP</a>
-        </div>
-        <details class="advanced">
-          <summary>其他安装方式</summary>
-          <textarea id="prov-ps-cmd" rows="3" readonly class="mono-text"></textarea>
-          <button id="btn-copy-ps" class="btn ghost small">复制 PowerShell 命令</button>
-        </details>
-      </div>
-    </div>
-  </div>
-
   <!-- 恢复码展示（只显示一次） -->
   <div id="recovery-overlay" class="overlay hidden">
     <div class="modal-card">
@@ -268,7 +235,7 @@
       <div class="segmented small" id="account-tabs">
         <button type="button" data-panel="password" class="active">修改密码</button>
         <button type="button" data-panel="users" class="admin-only">用户管理</button>
-        <button type="button" data-panel="invite" class="admin-only">邀请码</button>
+        <button type="button" data-panel="invite" class="admin-only">注册设置</button>
       </div>
 
       <div id="acc-password" class="auth-panel">
@@ -285,6 +252,11 @@
       </div>
 
       <div id="acc-invite" class="auth-panel hidden">
+        <label class="switch-row">
+          <input id="acc-device-login" type="checkbox" />
+          <span>设备免登录</span>
+          <span class="muted small-text">装了 agent 的电脑打开网页即以本机身份进入，无需密码</span>
+        </label>
         <label class="switch-row">
           <input id="acc-open-registration" type="checkbox" />
           <span>开放自助注册</span>

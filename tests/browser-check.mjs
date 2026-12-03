@@ -3,6 +3,7 @@
  * 用法：node tests/browser-check.mjs（需要本机已安装 Playwright 的 chromium；可用 CHROME_PATH 覆盖）
  * 覆盖：三栏布局 / 本机识别 / 聊天视图发文本 / CMD 执行 + ExecCard 折叠复制 / 列表视图 / 右侧 Skill 引导
  */
+import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -132,6 +133,42 @@ const devOnline = async () => {
 };
 await devOnline();
 
+// 服务端 API 小工具（用 https.request 明确 rejectUnauthorized:false，避免 fetch/undici 对自签证书的干扰）
+import https from 'node:https';
+function httpsReq(method, urlPath, { headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body ? Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)) : null;
+    const req = https.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: urlPath,
+        method,
+        agent: false,
+        rejectUnauthorized: false,
+        headers: { ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}), ...headers },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          let json = null;
+          try {
+            json = JSON.parse(buf.toString('utf8'));
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode, headers: { 'set-cookie': res.headers['set-cookie'] || [] }, body: buf, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
 // ---------- 2. 起 Chromium（CDP） ----------
 const profile = path.join(root, 'profile');
 fs.rmSync(profile, { recursive: true, force: true });
@@ -233,6 +270,36 @@ try {
   const authTabs = await evaluate(`[...document.querySelectorAll('#auth-tabs button')].map(b => b.textContent)`);
   check('登录页提供「注册 / 忘记密码」入口', authTabs.join('/') === '登录/注册/忘记密码', JSON.stringify(authTabs));
 
+  // ---------- 3b. 用同机设备会话把接单状态切到 available（浏览器里是 admin 账号，不能自己开） ----------
+  // 等 Agent 的 identity 服务起来（端口 8137-8146，最多 20 秒）
+  let identity = null;
+  for (let i = 0; i < 100 && !identity; i++) {
+    for (let port = 8137; port <= 8146 && !identity; port++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/identity`, { signal: AbortSignal.timeout(400) });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.deviceId) identity = data;
+        }
+      } catch {
+        // 该端口还没有 agent
+      }
+    }
+    if (!identity) await sleep(200);
+  }
+  assert.ok(identity, '等不到本机 agent 的 identity 服务');
+  const devLogin = await httpsReq('POST', '/api/auth/device-login', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: identity.deviceId, key: identity.webLoginKey }),
+  });
+  assert.equal(devLogin.status, 200, '设备免登录失败: ' + devLogin.body.toString('utf8'));
+  const deviceCookie = (devLogin.headers['set-cookie'] || [])[0].split(';')[0];
+  const enablePresence = await httpsReq('POST', `/api/devices/${identity.deviceId}/presence`, {
+    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'available', ttlMinutes: 120 }),
+  });
+  assert.equal(enablePresence.status, 200, enablePresence.body.toString('utf8'));
+
   // ---------- 4. 三栏布局 ----------
   const cols = await evaluate(`getComputedStyle(document.getElementById('layout')).gridTemplateColumns`);
   check('三栏布局（左/中/右）', String(cols).trim().split(/\s+/).length === 3, cols);
@@ -241,7 +308,7 @@ try {
   await waitFor(`document.querySelectorAll('.device-item').length > 0`, 10000, '设备列表渲染');
   await waitFor(`!document.getElementById('badge-local').classList.contains('hidden')`, 12000, '本机徽标');
   const devName = await evaluate(`document.getElementById('cur-device-name').textContent`);
-  check('本机自动识别（clientIp == 设备 remoteIp）', devName === 'BROWSER-PC', devName);
+  check('本机识别（loopback 自证或 IP 匹配）', devName === 'BROWSER-PC', devName);
 
   // ---------- 6. 聊天视图发文本 ----------
   await evaluate(`(() => {
@@ -346,14 +413,56 @@ try {
   const promptCount = await evaluate(`document.querySelectorAll('.prompt-item').length`);
   check('示例提问绑定当前设备', promptCount >= 3, String(promptCount));
 
-  // ---------- 11. 新增设备弹窗步骤条 ----------
-  await evaluate(`document.getElementById('btn-provision').click(); true`);
-  await sleep(200);
-  const modalOk = await evaluate(
-    `!document.getElementById('provision-overlay').classList.contains('hidden') && document.querySelectorAll('#prov-stepbar li').length === 3`
+  // ---------- 11. 本机接入横幅（替代原「新增设备」弹窗） ----------
+  const bannerVisible = await evaluate(
+    `!document.getElementById('enroll-banner').classList.contains('hidden')`
   );
-  check('新增设备弹窗：3 步状态条', modalOk === true);
-  await evaluate(`document.getElementById('btn-prov-close').click(); true`);
+  check('本机接入横幅可见', bannerVisible === true);
+  const bannerText = await evaluate(`document.getElementById('enroll-text').textContent`);
+  check('横幅显示「已接入 + 接单状态」', /已接入/.test(bannerText), bannerText);
+  const lifecycleBtns = await evaluate(`({
+    pause: !document.getElementById('btn-lifecycle-pause').classList.contains('hidden'),
+    uninstall: !document.getElementById('btn-lifecycle-uninstall').classList.contains('hidden'),
+    enroll: !document.getElementById('btn-enroll').classList.contains('hidden')
+  })`);
+  check('横幅提供 暂停/移除（已接入时不显示一键接入）', lifecycleBtns.pause && lifecycleBtns.uninstall && !lifecycleBtns.enroll, JSON.stringify(lifecycleBtns));
+  const provisionGone = await evaluate(`!document.getElementById('provision-overlay') && !document.getElementById('btn-provision')`);
+  check('「新增设备」弹窗与入口已移除', provisionGone === true);
+
+  // ---------- 11b. 头像 / 参与者条 / 名片浮层 ----------
+  const avatarCount = await evaluate(`document.querySelectorAll('.device-item .avatar').length`);
+  check('设备列表带头像', avatarCount >= 1, String(avatarCount));
+  const bubbleAvatar = await evaluate(`document.querySelectorAll('#timeline .bubble-wrap .avatar').length`);
+  check('消息气泡带头像', bubbleAvatar >= 1, String(bubbleAvatar));
+  const participantChips = await evaluate(`document.querySelectorAll('.participants .participant-chip').length`);
+  check('聊天区显示参与者条', participantChips >= 1, String(participantChips));
+  const senderLabel = await evaluate(`document.querySelector('.bubble-sender .name')?.textContent || ''`);
+  check('气泡显示发送者名字与身份', senderLabel.length > 0, senderLabel);
+
+  await evaluate(`document.querySelector('#timeline .bubble-wrap .avatar').click(); true`);
+  await sleep(200);
+  const cardInfo = await evaluate(`(() => {
+    const card = document.querySelector('.name-card');
+    if (!card) return null;
+    return {
+      title: card.querySelector('.name-card-title')?.textContent || '',
+      rows: [...card.querySelectorAll('.name-card-row')].length,
+      trust: card.querySelector('.trust-badge')?.textContent || ''
+    };
+  })()`);
+  check('点头像弹出名片（名字/信息行/身份标签）', !!cardInfo && cardInfo.rows >= 3 && cardInfo.title.length > 0, JSON.stringify(cardInfo));
+  await evaluate(`document.body.click(); true`);
+
+  // 命令卡片应左对齐整行（不再居中漂浮）
+  const execAlign = await evaluate(`(() => {
+    const row = document.querySelector('.tl-row.exec-row');
+    const card = document.querySelector('.exec-card');
+    if (!row || !card) return null;
+    const rowBox = row.getBoundingClientRect();
+    const cardBox = card.getBoundingClientRect();
+    return { sameLeft: Math.abs(rowBox.left - cardBox.left) < 2, centered: row.classList.contains('center') };
+  })()`);
+  check('命令卡片左对齐整行（不居中）', !!execAlign && execAlign.sameLeft && !execAlign.centered, JSON.stringify(execAlign));
 
   // ---------- 12. 账号体系 UI：生成邀请码 -> 注册 -> 恢复码 -> 改密 -> 忘记密码 ----------
   const invite = await evaluate(`(async () => {

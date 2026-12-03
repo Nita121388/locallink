@@ -42,6 +42,23 @@ loginctl enable-linger "$USER"
 3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到 `C:\primary\project\locallink`、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
 
 
+## 参与者模型（设备 / 访客 / 账号）
+
+| 身份 | 来源 | 能做什么 | 头像/名字 |
+|---|---|---|---|
+| `device:xxx` | 装了 agent 的电脑，打开网页免登录 | 收文本/文件；**本机可开「允许远程执行」**；只能操作自己 | 安装时生成「打盹的水獭」+ emoji 头像 |
+| `guest:g-xxx` | 任何人打开网页即自动获得（不注册） | 发文本/文件到任意设备（**不可读、不可下载、不可执行**） | 首次自动生成，可改名、可换头像 |
+| `user:xxx` | 注册/管理员开的账号 | 跨机读写、管理设备与 Token | 同套头像规则 |
+
+- **免登录**：同机 agent 在 `127.0.0.1:8137` 提供 `{deviceId, webLoginKey}` 自证，页面据此换会话（NAT 免疫）。
+- **匿名访客**：`POST /api/auth/guest` 签发 scope 为 `read,transfer,send` 的会话；上传强制落
+  `inbox\guests\<guestId>\`，本机在页面点「接受」才移入收件箱（`file.move` 信令）。
+- **接单状态（presence）**：`receive-only`（默认，只收文本/文件）/ `available`（可执行，本机开、120 分钟自动回退）
+  / `paused`（暂停接入，全部 `E_PAUSED`）。**只有本机设备会话能开 available**，管理员只能关。
+- **一键接入**：网页顶部横幅「⚡ 一键接入」→ `POST /api/devices/self-enroll` 自动建号并下载安装包；
+  已接入后横幅提供「暂停 / 恢复 / 移除」（`POST /devices/:id/lifecycle`，移除需一次 UAC）。
+- **聊天视图**：右侧=我发的，左侧=他人/设备；命令卡片左对齐整行并带"谁执行"的头像标签。
+
 ## 账号体系（自助注册 / 忘记密码 / 记住我）
 
 单管理员写死配置的时代结束了。现在 `config.json` 用 `users[]` 存账号（旧版 `admin.passwordSalt/passwordHash`
@@ -146,7 +163,7 @@ powershell -ExecutionPolicy Bypass -File .\agent\build.ps1
 # 2. 服务端 + Agent 全链路（16 项：Token CRUD / Skill 分发 / CLI 全子命令 / 消息流 / inbox.inbound）
 node .\tests\e2e-test.mjs
 
-# 3. 真实浏览器验收（17 项，需本机有 Playwright 的 chromium；可用 CHROME_PATH 指定）
+# 3. 真实浏览器验收（36 项，需本机有 Playwright 的 chromium；可用 CHROME_PATH 指定）
 node .\tests\browser-check.mjs
 ```
 

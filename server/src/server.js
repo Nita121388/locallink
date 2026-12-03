@@ -9,6 +9,7 @@ import { AuthManager, parseCookies, sha256Hex } from './auth.js';
 import { DeviceHub, normalizeIp } from './deviceHub.js';
 import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
+import { nameFromSeed, randomName, looksLikeHostname, avatarFor, rotateAvatar } from './names.js';
 import {
   assertSkillSourceReady,
   buildSkillInstallPs1,
@@ -50,16 +51,70 @@ export function createServerApp(configPathArg) {
   app.use(express.json({ limit: '2mb' }));
 
   // SSE 连接集合
-  const sseClients = new Set();
+  const sseClients = new Map(); // res -> { auth }
   const broadcastSse = (event, payload) => {
-    const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of sseClients) {
+    const isMessageEvent = event === 'device.message' || event === 'device.message.update';
+    for (const [res, client] of sseClients) {
       try {
-        res.write(chunk);
+        if (isMessageEvent) {
+          const view = visibleMessageFor(client && client.auth, payload);
+          if (!view) continue;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(view)}\n\n`);
+        } else {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+        }
       } catch {
         sseClients.delete(res);
       }
     }
+  };
+
+  /** 访客只能看到：别人的文本气泡 + 自己发送的消息（不含 finalPath / exec / 他人文件） */
+  const visibleMessageFor = (viewer, msg) => {
+    if (!msg) return null;
+    const isGuestViewer = !!(viewer && viewer.guestId);
+    if (!isGuestViewer) return msg;
+    if (msg.sender && msg.sender.id === `guest:${viewer.guestId}`) {
+      // 自己的消息：去掉服务端绝对路径
+      return { ...msg, data: { ...(msg.data || {}), finalPath: undefined, scriptPath: undefined } };
+    }
+    if (msg.kind === 'text' && msg.visibility !== 'self') {
+      return { ...msg, data: { ...(msg.data || {}), savedPath: undefined } };
+    }
+    return null;
+  };
+
+  /** 当前请求者发送者的快照（写进消息，人走了历史仍在） */
+  const senderSnapshot = (authInfo, deviceLabel) => {
+    if (authInfo.guestId) {
+      const gname = authInfo.displayName || nameFromSeed(`guest:${authInfo.guestId}`);
+      return {
+        id: `guest:${authInfo.guestId}`,
+        kind: 'user',
+        name: gname,
+        avatar: avatarFor(`guest:${authInfo.guestId}`),
+        trust: 'guest',
+        displayName: gname,
+      };
+    }
+    if (authInfo.deviceId) {
+      return {
+        id: `device:${authInfo.deviceId}`,
+        kind: 'device',
+        name: deviceLabel || nameFromSeed(`device:${authInfo.deviceId}`),
+        avatar: avatarFor(`device:${authInfo.deviceId}`),
+        trust: 'device',
+      };
+    }
+    const who = String(authInfo.actor || 'system');
+    const name = who.replace(/^(user|token):/, '');
+    return {
+      id: who,
+      kind: who.startsWith('token:') ? 'bot' : 'user',
+      name,
+      avatar: avatarFor(who),
+      trust: who.startsWith('user:') ? 'verified' : 'token',
+    };
   };
 
   hub.on('device.online', (d) => {
@@ -81,6 +136,14 @@ export function createServerApp(configPathArg) {
         kind: 'file',
         direction: 'inbound',
         actor: `device:${deviceId}`,
+        sender: {
+          id: `device:${deviceId}`,
+          kind: 'device',
+          name: (config.devices.find((d) => d.deviceId === deviceId) || {}).label || nameFromSeed(`device:${deviceId}`),
+          avatar: avatarFor(`device:${deviceId}`),
+          trust: 'device',
+        },
+        visibility: 'public',
         status: 'done',
         data: {
           filename: f.name,
@@ -146,7 +209,7 @@ export function createServerApp(configPathArg) {
   };
 
   const sseKeepalive = setInterval(() => {
-    for (const res of sseClients) {
+    for (const [res] of sseClients) {
       try {
         res.write(': keepalive\n\n');
       } catch {
@@ -278,6 +341,162 @@ export function createServerApp(configPathArg) {
     }
   });
 
+  // ========== 匿名访客（任何内网用户打开网页即可发消息）==========
+  app.post('/api/auth/guest', (req, res) => {
+    if (!guardAuthRate(req, res, 'guest')) return;
+    const policy = auth.guestPolicy;
+    if (!policy.enabled) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客发送已关闭' });
+    const guestId = String(req.body?.guestId || '').trim();
+    const name = String(req.body?.name || '').trim();
+    try {
+      const { token, maxAgeSec, scopes } = auth.createGuestSession(guestId, { name });
+      const record = auth.upsertGuest(guestId, {
+        name: name || auth.getGuest(guestId)?.name || nameFromSeed(`guest:${guestId}`),
+      });
+      setSessionCookie(res, token, maxAgeSec);
+      audit.write({ action: 'auth.guest_ok', guestId, name: record.name, ip: auth.getClientIp(req) });
+      res.json({
+        ok: true,
+        guestId,
+        name: record.name,
+        avatar: avatarFor(`guest:${guestId}`),
+        scopes,
+        maxAgeSec,
+        policy: { allowRead: policy.allowRead, maxFileBytes: policy.maxFileBytes },
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  // 访客改名字 / 轮换头像（签名 Cookie 鉴权；名字可改、头像只轮换）
+  app.post('/api/auth/guest/profile', auth.middleware('read'), (req, res) => {
+    if (!req.auth.guestId) {
+      return res.status(400).json({ ok: false, code: 'E_DENY', msg: '仅访客可调用' });
+    }
+    const guestId = req.auth.guestId;
+    const patch = {};
+    const name = String(req.body?.name || '').trim();
+    if (name) {
+      if (name.length > 24) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '名字最长 24 字' });
+      patch.name = name;
+    }
+    if (req.body?.rotateAvatar) patch.avatarRound = Date.now();
+    const record = auth.upsertGuest(guestId, patch);
+    res.json({
+      ok: true,
+      guestId,
+      name: record.name,
+      avatar: record.avatarRound ? rotateAvatar(`guest:${guestId}`, record.avatarRound) : avatarFor(`guest:${guestId}`),
+    });
+  });
+
+  // 本机/管理员查看来访者 + 拉黑
+  app.get('/api/devices/:deviceId/guests', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权查看来访列表' });
+    const device = config.devices.find((d) => d.deviceId === deviceId) || {};
+    const blocked = Array.isArray(device.blockedGuests) ? device.blockedGuests : [];
+    res.json({
+      ok: true,
+      guests: auth.listGuests().map((g) => ({
+        ...g,
+        avatar: avatarFor(`guest:${g.id}`),
+        blocked: blocked.includes(g.id),
+      })),
+      blocked,
+    });
+  });
+
+  app.post('/api/devices/:deviceId/guests/block', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权拉黑' });
+    const guestId = String(req.body?.guestId || '').trim();
+    const blocked = req.body?.blocked !== false;
+    try {
+      const list = auth.setGuestBlocked(deviceId, guestId, blocked);
+      audit.write({ action: blocked ? 'guest.blocked' : 'guest.unblocked', actor: req.auth.actor, deviceId, guestId });
+      res.json({ ok: true, blocked: list });
+    } catch (err) {
+      res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  // 本机接受/拒绝隔离目录里的访客文件
+  app.post('/api/devices/:deviceId/guests/accept', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权接受文件' });
+    const guestId = String(req.body?.guestId || '').trim();
+    const filename = String(req.body?.filename || '').trim();
+    const action = String(req.body?.action || 'accept');
+    if (!guestId || !filename) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '缺少 guestId/filename' });
+    // 用相对收件箱的路径，由被控端自己拼绝对路径（避免服务端依赖安装目录约定）
+    const from = `guests\\${guestId}\\${filename}`;
+    const to = filename;
+    try {
+      const rpcData =
+        action === 'accept'
+          ? await hub.sendRpc(deviceId, 'file.move', { from, to, conflict: 'rename' }, 20000)
+          : await hub.sendRpc(deviceId, 'file.move', { from, to: '', deleteOnly: true }, 20000);
+      audit.write({ action: `guest.file_${action}`, actor: req.auth.actor, deviceId, guestId, filename });
+      res.json({ ok: true, ...rpcData });
+    } catch (err) {
+      const status = err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  // ========== 设备免登录（每台电脑 = 一个身份）==========
+  // 浏览器同机请求 http://127.0.0.1:<identityPort>/identity 拿到 {deviceId, webLoginKey}，
+  // 这里校验 key 与设备 WSS 上报的一致，通过就直接发会话 Cookie（无需密码）。
+  app.post('/api/auth/device-login', (req, res) => {
+    if (!guardAuthRate(req, res, 'device-login')) return;
+    const ip = auth.getClientIp(req);
+    const { deviceId, key } = req.body || {};
+    const policy = auth.deviceLoginPolicy;
+    if (!policy.enabled) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '设备免登录已关闭' });
+    }
+    const expected = hub.getWebLoginKey(String(deviceId || ''));
+    const provided = String(key || '');
+    if (!expected || !provided || expected.length !== provided.length ||
+        !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(provided))) {
+      auth.recordLoginFailure(ip, 'device-login');
+      audit.write({ action: 'auth.device_login_failed', deviceId: String(deviceId || ''), ip });
+      return res.status(401).json({ ok: false, code: 'E_AUTH', msg: '设备凭据无效或设备离线' });
+    }
+    const dev = config.devices.find((d) => d.deviceId === deviceId);
+    const { token, maxAgeSec, scopes, actor } = auth.createDeviceSession(String(deviceId), { remember: true });
+    setSessionCookie(res, token, maxAgeSec);
+    audit.write({ action: 'auth.device_login_ok', deviceId, label: dev?.label || '', ip, actor });
+    res.json({ ok: true, actor, deviceId, label: dev?.label || '', scopes, maxAgeSec, loginMode: 'device' });
+  });
+
+  app.get('/api/auth/policy', auth.middleware('admin'), (_req, res) => {
+    res.json({
+      ok: true,
+      openRegistration: auth.config.auth.openRegistration === true,
+      inviteCode: auth.getInviteCode(),
+      deviceLogin: auth.deviceLoginPolicy,
+    });
+  });
+
+  app.post('/api/auth/policy', auth.middleware('admin'), (req, res) => {
+    const body = req.body || {};
+    if (typeof body.openRegistration === 'boolean') auth.setOpenRegistration(body.openRegistration);
+    if (body.deviceLogin) auth.setDeviceLoginPolicy(body.deviceLogin);
+    audit.write({ action: 'auth.policy_updated', actor: req.auth.actor, policy: body });
+    res.json({
+      ok: true,
+      openRegistration: auth.config.auth.openRegistration === true,
+      inviteCode: auth.getInviteCode(),
+      deviceLogin: auth.deviceLoginPolicy,
+    });
+  });
+
   // ========== 账号与邀请码管理（admin）==========
   app.get('/api/auth/users', auth.middleware('admin'), (_req, res) => {
     res.json({ ok: true, users: auth.listUsers() });
@@ -367,6 +586,26 @@ export function createServerApp(configPathArg) {
       authenticated: true,
       actor: result.actor,
       username: result.username || null,
+      loginMode: String(result.username || '').startsWith('device:')
+        ? 'device'
+        : String(result.username || '').startsWith('guest:')
+          ? 'guest'
+          : 'account',
+      actorKind: result.guestId ? 'guest' : result.deviceId ? 'device' : 'account',
+      guestId: result.guestId || null,
+      displayName: result.guestId
+        ? (auth.getGuest(result.guestId)?.name || nameFromSeed(`guest:${result.guestId}`))
+        : null,
+      avatar: result.guestId
+        ? avatarFor(`guest:${result.guestId}`)
+        : result.deviceId
+          ? avatarFor(`device:${result.deviceId}`)
+          : avatarFor(`user:${result.username || 'system'}`),
+      deviceId: String(result.username || '').startsWith('device:') ? String(result.username).slice(7) : null,
+      deviceLabel: String(result.username || '').startsWith('device:')
+        ? (config.devices.find((d) => d.deviceId === String(result.username).slice(7)) || {}).label || ''
+        : '',
+      deviceLoginEnabled: auth.deviceLoginPolicy.enabled,
       scopes: result.scopes,
       clientIp: normalizeIp(req.socket?.remoteAddress),
       bootstrap: auth.isBootstrap,
@@ -384,26 +623,159 @@ export function createServerApp(configPathArg) {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
     res.write(`event: init\ndata: ${JSON.stringify({ devices: hub.listDevices(), transfers: transfers.listTransfers(), clientIp: normalizeIp(req.socket?.remoteAddress) })}\n\n`);
-    sseClients.add(res);
+    sseClients.set(res, { auth: req.auth });
     req.on('close', () => sseClients.delete(res));
   });
 
   // ========== 设备与业务 API ==========
-  app.get('/api/devices', auth.middleware('read'), (_req, res) => {
-    res.json({ ok: true, devices: hub.listDevices() });
+
+  /**
+   * 设备身份（免登录）只能操作自己那台设备：
+   * 会话里绑定的 deviceId 与路由里的不一致就拒绝。
+   * 这是「一台机器=一个用户」的核心安全约束。
+   */
+  const assertDeviceAccess = (req, res, deviceId) => {
+    const bound = req.auth && req.auth.deviceId;
+    if (bound && bound !== deviceId) {
+      res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机身份只能操作本机设备' });
+      return false;
+    }
+    return true;
+  };
+
+  app.get('/api/devices', auth.middleware('read'), (req, res) => {
+    const bound = req.auth && req.auth.deviceId;
+    let devices = hub.listDevices().map((d) => ({
+      ...d,
+      avatar: avatarFor(`device:${d.deviceId}`),
+      name: d.label || nameFromSeed(`device:${d.deviceId}`),
+    }));
+    if (bound) devices = devices.filter((d) => d.deviceId === bound);
+    // 访客只见名字/头像/在线/接单状态，不暴露主机名与内网 IP
+    if (req.auth.guestId) {
+      devices = devices.map((d) => ({
+        deviceId: d.deviceId,
+        label: d.name,
+        name: d.name,
+        avatar: d.avatar,
+        online: d.online,
+        presence: d.presence,
+        capabilities: d.capabilities,
+      }));
+    }
+    res.json({ ok: true, devices });
+  });
+
+  // ========== 自助接入（打开网页即可装本机组件，管理员不用点「新增设备」）==========
+  app.post('/api/devices/self-enroll', (req, res) => {
+    if (!guardAuthRate(req, res, 'self-enroll')) return;
+    if (auth.config.auth.allowSelfEnroll === false) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '自助接入已关闭，请让管理员生成安装包' });
+    }
+
+    const deviceId = crypto.randomUUID();
+    const label = randomName();
+    const deviceToken = crypto.randomBytes(32).toString('hex');
+    const setupToken = crypto.randomBytes(24).toString('hex');
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    const installBaseDir = 'C:\\primary\\project\\locallink';
+
+    try {
+      const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+      if (!Array.isArray(rawCfg.devices)) rawCfg.devices = [];
+      const entry = { deviceId, label, tokenSha256: sha256Hex(deviceToken), selfEnrolled: true };
+      rawCfg.devices.push(entry);
+      fs.writeFileSync(config.configPath, JSON.stringify(rawCfg, null, 2) + '\n', 'utf8');
+      config.devices.push(entry);
+    } catch (err) {
+      return res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '写入配置失败: ' + err.message });
+    }
+
+    setupSessions.set(setupToken, {
+      deviceId,
+      deviceToken,
+      label,
+      installBaseDir,
+      execEnabled: req.body?.execEnabled === true,
+      expiresAt,
+    });
+
+    audit.write({ action: 'device.self_enrolled', deviceId, label, ip: normalizeIp(req.socket?.remoteAddress) });
+    broadcastSse('device.added', { deviceId, label, online: false });
+
+    res.json({
+      ok: true,
+      deviceId,
+      label,
+      avatar: avatarFor(`device:${deviceId}`),
+      expiresAt,
+      cmdDownloadUrl: `/setup/${setupToken}/install.cmd`,
+      zipDownloadUrl: `/setup/${setupToken}/package.zip`,
+      installPageUrl: `/install/${setupToken}`,
+    });
+  });
+
+  // ========== 生命周期：暂停 / 恢复 / 彻底移除（只能本机设备会话触发）==========
+  app.post('/api/devices/:deviceId/lifecycle', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    if (!isOwnDevice) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只能在这台机器上操作它自己的组件' });
+    }
+    const action = String(req.body?.action || '');
+    try {
+      if (action === 'pause') {
+        const data = await hub.sendRpc(deviceId, 'presence.set', { mode: 'paused', ttlMinutes: 0 }, 8000);
+        hub.setPresence(deviceId, data?.mode || 'paused', 0);
+        broadcastSse('device.presence', { deviceId, presence: 'paused', expiresAt: 0 });
+        audit.write({ action: 'device.paused', actor: req.auth.actor, deviceId });
+        return res.json({ ok: true, action, presence: 'paused' });
+      }
+      if (action === 'resume') {
+        const data = await hub.sendRpc(deviceId, 'presence.set', { mode: 'receive-only', ttlMinutes: 0 }, 8000);
+        hub.setPresence(deviceId, data?.mode || 'receive-only', 0);
+        broadcastSse('device.presence', { deviceId, presence: 'receive-only', expiresAt: 0 });
+        audit.write({ action: 'device.resumed', actor: req.auth.actor, deviceId });
+        return res.json({ ok: true, action, presence: 'receive-only' });
+      }
+      if (action === 'uninstall') {
+        // 先告诉 agent 自删（detached），再清服务端记录并作废会话
+        await hub.sendRpc(deviceId, 'system.uninstall', { keepLogs: req.body?.keepLogs !== false }, 8000).catch(() => null);
+        audit.write({ action: 'device.uninstalled', actor: req.auth.actor, deviceId });
+        const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+        raw.devices = (raw.devices || []).filter((d) => d.deviceId !== deviceId);
+        fs.writeFileSync(config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+        config.devices = config.devices.filter((d) => d.deviceId !== deviceId);
+        for (const [tok, sess] of setupSessions) {
+          if (sess.deviceId === deviceId) setupSessions.delete(tok);
+        }
+        broadcastSse('device.removed', { deviceId });
+        res.json({ ok: true, action, uninstalling: true });
+        return;
+      }
+      res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'action 只能是 pause / resume / uninstall' });
+    } catch (err) {
+      const status = err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
   });
 
   // 一键新增设备（热生效免重启）：
   // - 默认返回 JSON（含 15 分钟免登录安装短链、单文件 .cmd 下载地址、一行 PowerShell 命令、离线 .zip 下载地址）
   // - 若传 format=zip（兼容直接下载），直接返回 .zip 二进制
   app.post('/api/devices/provision', auth.middleware('admin'), (req, res) => {
-    const label = String(req.body?.label || '').trim() || `Lab-PC-${Date.now().toString().slice(-4)}`;
+    const deviceIdForName = crypto.randomUUID();
+    const rawLabel = String(req.body?.label || '').trim();
+    // 名字留空 -> 自动生成「形容词+名词」随机名（LocalSend 风格），写入后即固定
+    const label = rawLabel || nameFromSeed(deviceIdForName);
     const installBaseDir = String(req.body?.installBaseDir || 'C:\\primary\\project\\locallink').trim();
     // ADR-003：执行器默认关闭，只在新增设备时显式勾选才写进安装包
     const execEnabled = req.body?.execEnabled === true || req.body?.execEnabled === 'true';
+    void execEnabled;
     const wantZipDirect = req.body?.format === 'zip' || req.query.format === 'zip';
 
-    const deviceId = crypto.randomUUID();
+    const deviceId = deviceIdForName;
     const deviceToken = crypto.randomBytes(32).toString('hex');
     const tokenSha256 = sha256Hex(deviceToken);
     const setupToken = crypto.randomBytes(24).toString('hex');
@@ -757,6 +1129,11 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
 
   app.post('/api/devices/:deviceId/text', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    // 访客被该机器拉黑后一律拒收
+    if (req.auth.guestId && auth.isGuestBlocked(deviceId, req.auth.guestId)) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机已将你加入黑名单' });
+    }
     const { text, target = 'inbox', title } = req.body || {};
     if (typeof text !== 'string') {
       return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'text 必须为字符串' });
@@ -772,6 +1149,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         kind: 'text',
         direction: 'outbound',
         actor: req.auth.actor,
+        sender: senderSnapshot(req.auth, hub.listDevices().find((d) => d.deviceId === deviceId)?.label),
+        visibility: req.auth.guestId ? 'self' : 'public',
         status: 'done',
         data: { text, target, savedPath: data?.savedPath || null, bytes: data?.bytes || Buffer.byteLength(text, 'utf8') },
       });
@@ -806,6 +1185,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
 
   app.get('/api/devices/:deviceId/text', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    if (!assertDeviceAccess(req, res, deviceId)) return;
     const target = String(req.query.target || 'inbox');
     try {
       const data = await hub.sendRpc(deviceId, 'text.get', { target });
@@ -831,6 +1212,22 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     if (Buffer.byteLength(script, 'utf8') > 256 * 1024) {
       return res.status(413).json({ ok: false, code: 'E_LIMIT', msg: '脚本超过 256KB 上限' });
     }
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+
+    // 只有「可执行」状态才允许下发命令；仅收件模式仍可收发文本/文件
+    const presence = hub.getPresence(deviceId);
+    if (presence !== 'available') {
+      audit.write({ action: 'exec.blocked', actor: req.auth.actor, deviceId, presence });
+      return res.status(403).json({
+        ok: false,
+        code: 'E_UNAVAILABLE',
+        msg:
+          presence === 'offline'
+            ? '设备离线，无法执行命令（可先发文本/文件，等它上线）'
+            : '该机器当前为「仅收件」模式：请在它自己的网页上打开「允许远程执行」，或稍等自动回退后再试',
+      });
+    }
+
     const clampedTimeout = Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 600000);
     const start = Date.now();
 
@@ -840,6 +1237,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       kind: 'exec',
       direction: 'outbound',
       actor: req.auth.actor,
+      sender: senderSnapshot(req.auth, null),
+      visibility: 'public',
       status: 'running',
       data: { shell, script, timeoutMs: clampedTimeout, workDir: workDir || '' },
     });
@@ -912,8 +1311,75 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
   });
 
+  // 设备改名（admin，或该设备自己的免登录会话）：支持 { action: 'random' } 重掷随机名
+  app.post('/api/devices/:deviceId/label', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    const entry = config.devices.find((d) => d.deviceId === deviceId);
+    if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    if (!isOwnDevice && !(req.auth.scopes || []).includes('admin')) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '需要管理员权限' });
+    }
+    const action = String(req.body?.action || '');
+    let label = String(req.body?.label || '').trim();
+    if (action === 'random') label = randomName();
+    if (action === 'suggest') label = nameFromSeed(deviceId);
+    if (!label) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'label 不能为空' });
+    if (label.length > 40) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '名字最长 40 字' });
+
+    const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+    const rawEntry = (raw.devices || []).find((d) => d.deviceId === deviceId);
+    if (rawEntry) {
+      rawEntry.label = label;
+      fs.writeFileSync(config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+    }
+    entry.label = label;
+    hub.setDeviceLabel(deviceId, label);
+    audit.write({ action: 'device.renamed', actor: req.auth.actor, deviceId, label });
+    broadcastSse('device.label', { deviceId, label });
+    res.json({ ok: true, deviceId, label });
+  });
+
+  // 接单状态：只能由该设备自己的会话开启（机器自己决定），管理员可关闭（安全阀）
+  app.post('/api/devices/:deviceId/presence', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isAdmin = (req.auth.scopes || []).includes('admin');
+    const mode = String(req.body?.mode || 'receive-only') === 'available' ? 'available' : 'receive-only';
+
+    if (!isOwnDevice && !isAdmin) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机可以开启/关闭接单状态' });
+    }
+    if (mode === 'available' && !isOwnDevice) {
+      return res
+        .status(403)
+        .json({ ok: false, code: 'E_DENY', msg: '「允许远程执行」只能在这台机器上自己开启（管理员只能关闭）' });
+    }
+
+    const ttlMinutes = Number(req.body?.ttlMinutes) >= 0 ? Number(req.body.ttlMinutes) : 120;
+    try {
+      const data = await hub.sendRpc(deviceId, 'presence.set', { mode, ttlMinutes }, 8000);
+      hub.setPresence(deviceId, data?.mode || mode, data?.expiresAt || 0);
+      audit.write({
+        action: 'device.presence',
+        actor: req.auth.actor,
+        deviceId,
+        mode: data?.mode || mode,
+        ttlMinutes,
+      });
+      broadcastSse('device.presence', { deviceId, presence: data?.mode || mode, expiresAt: data?.expiresAt || 0 });
+      res.json({ ok: true, presence: data?.mode || mode, expiresAt: data?.expiresAt || 0 });
+    } catch (err) {
+      const status = err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
   app.get('/api/devices/:deviceId/files', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    if (!assertDeviceAccess(req, res, deviceId)) return;
     const dirPath = String(req.query.path || '');
     const pattern = req.query.pattern ? String(req.query.pattern) : undefined;
     const limit = Math.min(Math.max(Number(req.query.limit || 500), 1), 2000);
@@ -929,6 +1395,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   // 浏览器/CLI 流式上传到设备（Raw body，零整文件内存缓冲）
   app.post('/api/devices/:deviceId/upload', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
     const decodeHeader = (name, fallback = '') => {
       const val = req.headers[name];
       if (!val) return fallback;
@@ -939,8 +1406,31 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       }
     };
     const filename = decodeHeader('x-filename', 'upload.bin');
-    const destPath = decodeHeader('x-dest-path', filename);
+    let destPath = decodeHeader('x-dest-path', filename);
     const conflict = decodeHeader('x-conflict', 'rename');
+
+    // 访客上传：忽略客户端 X-Dest-Path，强制落到 guests\<guestId>\ 隔离目录
+    const guestPolicy = auth.guestPolicy;
+    if (req.auth.guestId) {
+      if (auth.isGuestBlocked(deviceId, req.auth.guestId)) {
+        return res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机已将你加入黑名单' });
+      }
+      const contentLength = Number(req.headers['content-length'] || 0);
+      if (contentLength > guestPolicy.maxFileBytes) {
+        return res.status(413).json({
+          ok: false,
+          code: 'E_LIMIT',
+          msg: `单文件超过访客上限 ${Math.round(guestPolicy.maxFileBytes / 1024 / 1024)}MB`,
+        });
+      }
+      const guestRecord = auth.getGuest(req.auth.guestId) || {};
+      const today = new Date().toISOString().slice(0, 10);
+      const usedToday = guestRecord.bytesDay === today ? guestRecord.bytesToday || 0 : 0;
+      if (usedToday + contentLength > guestPolicy.dailyBytes) {
+        return res.status(429).json({ ok: false, code: 'E_LIMIT', msg: '今日发送配额已用完' });
+      }
+      destPath = `guests\\${req.auth.guestId}\\${String(filename).replace(/[\\/]/g, '_')}`;
+    }
 
     try {
       const transfer = await transfers.createUploadFromStream(req, {
@@ -955,6 +1445,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         kind: 'file',
         direction: 'outbound',
         actor: req.auth.actor,
+        sender: senderSnapshot(req.auth, null),
+        visibility: req.auth.guestId ? 'self' : 'public',
         status: 'running',
         data: {
           transferId: transfer.transferId,
@@ -967,7 +1459,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         },
       });
       pushMessage(rec);
-      res.status(202).json({ ok: true, transfer, msgId: rec.msgId });
+      if (req.auth.guestId) {
+        auth.touchGuestUsage(req.auth.guestId, Number(transfer.size) || 0);
+      }
+      res.status(202).json({ ok: true, transfer, destPath, msgId: rec.msgId });
     } catch (err) {
       const status =
         err.code === 'E_DENY' ? 403 : err.code === 'E_LIMIT' ? 413 : err.code === 'E_OFFLINE' ? 503 : 400;
@@ -978,6 +1473,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   // 浏览器/CLI 流式上传到设备（Raw body，零整文件内存缓冲）
   app.post('/api/devices/:deviceId/download', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    if (!assertDeviceAccess(req, res, deviceId)) return;
     const { srcPath } = req.body || {};
     try {
       const transfer = await transfers.startDownload({
@@ -990,6 +1487,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         kind: 'file',
         direction: 'inbound',
         actor: req.auth.actor,
+        sender: senderSnapshot(req.auth, null),
+        visibility: 'public',
         status: 'running',
         data: {
           transferId: transfer.transferId,
@@ -1010,8 +1509,13 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
 
   app.get('/api/devices/:deviceId/messages', auth.middleware('read'), (req, res) => {
     const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
     const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 500);
-    res.json({ ok: true, messages: messageStore.list(deviceId, limit) });
+    const messages = messageStore.list(deviceId, limit, (m) => !!visibleMessageFor(req.auth, m));
+    res.json({
+      ok: true,
+      messages: messages.map((m) => visibleMessageFor(req.auth, m) || m).filter(Boolean),
+    });
   });
 
   app.get('/api/transfers', auth.middleware('read'), (_req, res) => {
@@ -1019,6 +1523,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   });
 
   app.post('/api/transfers/:transferId/cancel', auth.middleware('transfer'), async (req, res) => {
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能取消传输任务' });
     try {
       const transfer = await transfers.cancelTransfer(req.params.transferId, req.auth.actor);
       res.json({ ok: true, transfer });

@@ -82,6 +82,20 @@ export class AuthManager {
     if (typeof this.config.auth.openRegistration !== 'boolean') {
       this.config.auth.openRegistration = false;
     }
+    // 匿名访客（任何内网用户打开网页即可发文本/文件，不注册）
+    if (!this.config.auth.guest || typeof this.config.auth.guest !== 'object') {
+      this.config.auth.guest = {
+        enabled: true,
+        allowRead: false, // 访客不可读设备内容
+        ratePerMinute: 20,
+        maxFileBytes: 200 * 1024 * 1024,
+        dailyBytes: 2 * 1024 * 1024 * 1024,
+      };
+    }
+    // 设备免登录（每台装了 agent 的电脑＝一个用户，打开网页即进入）
+    if (!this.config.auth.deviceLogin || typeof this.config.auth.deviceLogin !== 'object') {
+      this.config.auth.deviceLogin = { enabled: true, scopes: ['read', 'transfer', 'exec'] };
+    }
     if (this.config.auth.inviteCode === undefined) {
       this.config.auth.inviteCode = null;
     }
@@ -113,6 +127,8 @@ export class AuthManager {
       const raw = JSON.parse(fs.readFileSync(this.config.configPath, 'utf8'));
       if (this.config.users) raw.users = this.config.users;
       if (this.config.auth) raw.auth = this.config.auth;
+      // 设备侧也有需要持久化的字段（如 blockedGuests）
+      if (Array.isArray(this.config.devices)) raw.devices = this.config.devices;
       // 同步回 legacy 字段，老脚本（init-config 之外的运维习惯）仍可用
       const primary = this.config.users.find((u) => (u.scopes || []).includes('admin')) || this.config.users[0];
       if (primary) {
@@ -431,12 +447,169 @@ export class AuthManager {
     } catch {
       return null;
     }
-    if (!payload || !payload.u || !payload.exp || Date.now() > payload.exp) return null;
+    if (!payload || !payload.exp || Date.now() > payload.exp) return null;
+    // 设备免登录会话
+    if (payload.d) {
+      const device = (this.config.devices || []).find((x) => x.deviceId === payload.d);
+      if (!device) return null;
+      return {
+        username: `device:${payload.d}`,
+        isDevice: true,
+        deviceId: payload.d,
+        scopes: Array.isArray(payload.s) ? payload.s : ['read'],
+      };
+    }
+    // 访客会话
+    if (payload.g) {
+      return {
+        username: `guest:${payload.g}`,
+        isGuest: true,
+        guestId: payload.g,
+        displayName: payload.n || '',
+        scopes: ['read', 'transfer', 'send'],
+      };
+    }
+    if (!payload.u) return null;
     const user = this.getUser(payload.u);
     if (!user) return null;
     // 改过密码后，旧会话立即失效
     if (user.passwordUpdatedAt && payload.iat < user.passwordUpdatedAt) return null;
     return user;
+  }
+
+  get deviceLoginPolicy() {
+    this._reloadIfChanged();
+    const cfg = this.config.auth.deviceLogin || {};
+    return {
+      enabled: cfg.enabled !== false,
+      scopes: Array.isArray(cfg.scopes) && cfg.scopes.length ? cfg.scopes : ['read', 'transfer', 'exec'],
+    };
+  }
+
+  setDeviceLoginPolicy({ enabled, scopes }) {
+    const cfg = this.config.auth.deviceLogin || {};
+    if (typeof enabled === 'boolean') cfg.enabled = enabled;
+    if (Array.isArray(scopes) && scopes.length) cfg.scopes = scopes;
+    this.config.auth.deviceLogin = cfg;
+    this._persistConfig();
+    return this.deviceLoginPolicy;
+  }
+
+  get guestPolicy() {
+    this._reloadIfChanged();
+    const cfg = this.config.auth.guest || {};
+    return {
+      enabled: cfg.enabled !== false,
+      allowRead: cfg.allowRead === true,
+      ratePerMinute: Number(cfg.ratePerMinute) || 20,
+      maxFileBytes: Number(cfg.maxFileBytes) || 200 * 1024 * 1024,
+      dailyBytes: Number(cfg.dailyBytes) || 2 * 1024 * 1024 * 1024,
+    };
+  }
+
+  // ---------------------------------------------------------------- 访客名录（名字/头像/计数持久化）
+
+  get guests() {
+    this._reloadIfChanged();
+    if (!this.config.guests || typeof this.config.guests !== 'object') this.config.guests = {};
+    return this.config.guests;
+  }
+
+  getGuest(guestId) {
+    const g = this.guests[guestId];
+    return g || null;
+  }
+
+  upsertGuest(guestId, patch = {}) {
+    const guests = this.guests;
+    const now = Date.now();
+    const prev = guests[guestId] || { createdAt: now, sentCount: 0, bytesToday: 0, bytesDay: '' };
+    guests[guestId] = {
+      ...prev,
+      ...patch,
+      lastActiveAt: patch.lastActiveAt || now,
+    };
+    this._persistConfig();
+    return guests[guestId];
+  }
+
+  /** 记录一次发送（用于名片统计与每日配额） */
+  touchGuestUsage(guestId, bytes = 0) {
+    const guests = this.guests;
+    const today = new Date().toISOString().slice(0, 10);
+    const prev = guests[guestId] || { createdAt: Date.now(), sentCount: 0, bytesToday: 0, bytesDay: today };
+    if (prev.bytesDay !== today) {
+      prev.bytesDay = today;
+      prev.bytesToday = 0;
+    }
+    prev.sentCount = (prev.sentCount || 0) + 1;
+    prev.bytesToday = (prev.bytesToday || 0) + bytes;
+    prev.lastActiveAt = Date.now();
+    guests[guestId] = prev;
+    this._persistConfig();
+    return prev;
+  }
+
+  listGuests() {
+    const guests = this.guests;
+    return Object.entries(guests)
+      .map(([id, g]) => ({
+        id,
+        name: g.name || '',
+        firstSeenAt: g.createdAt || null,
+        lastActiveAt: g.lastActiveAt || null,
+        sentCount: g.sentCount || 0,
+      }))
+      .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
+  }
+
+  /** 拉黑/解除（按设备维度：config.devices[].blockedGuests） */
+  setGuestBlocked(deviceId, guestId, blocked) {
+    const device = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!device) throw codedError('E_NOFILE', '设备不存在');
+    if (!Array.isArray(device.blockedGuests)) device.blockedGuests = [];
+    const idx = device.blockedGuests.indexOf(guestId);
+    if (blocked && idx < 0) device.blockedGuests.push(guestId);
+    if (!blocked && idx >= 0) device.blockedGuests.splice(idx, 1);
+    this._persistConfig();
+    return device.blockedGuests;
+  }
+
+  isGuestBlocked(deviceId, guestId) {
+    const device = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    return !!(device && Array.isArray(device.blockedGuests) && device.blockedGuests.includes(guestId));
+  }
+
+  /** 访客会话：匿名但持久（guestId 存浏览器 localStorage），scope 仅 send */
+  createGuestSession(guestId, { name, remember = true } = {}) {
+    const policy = this.guestPolicy;
+    if (!policy.enabled) throw codedError('E_DENY', '访客发送已关闭');
+    const id = String(guestId || '').trim();
+    if (!/^g-[A-Za-z0-9-]{6,64}$/.test(id)) throw codedError('E_INTERNAL', 'guestId 格式不合法');
+    const hours = remember ? this.config.auth.rememberTtlDays * 24 : this.config.auth.sessionTtlHours;
+    const iat = Date.now();
+    const exp = iat + hours * 3600 * 1000;
+    return {
+      token: this._sign({ g: id, n: String(name || '').slice(0, 40), iat, exp }),
+      maxAgeSec: Math.floor(hours * 3600),
+      scopes: ['read', 'transfer', 'send'],
+      actor: `guest:${id}`,
+    };
+  }
+
+  /** 设备免登录会话：主体是 device:<deviceId>，不是某个真人账号 */
+  createDeviceSession(deviceId, { remember = true } = {}) {
+    const policy = this.deviceLoginPolicy;
+    if (!policy.enabled) throw codedError('E_DENY', '设备免登录已关闭');
+    const hours = remember ? this.config.auth.rememberTtlDays * 24 : this.config.auth.sessionTtlHours;
+    const iat = Date.now();
+    const exp = iat + hours * 3600 * 1000;
+    return {
+      token: this._sign({ d: deviceId, iat, exp, s: policy.scopes }),
+      maxAgeSec: Math.floor(hours * 3600),
+      scopes: policy.scopes,
+      actor: `device:${deviceId}`,
+    };
   }
 
   createSession(username, { remember = false } = {}) {
@@ -497,7 +670,20 @@ export class AuthManager {
         if (requiredScope && !scopes.includes(requiredScope) && !scopes.includes('admin')) {
           return { ok: false, status: 403, code: 'E_DENY', msg: `账号缺少权限: ${requiredScope}` };
         }
-        return { ok: true, actor: `user:${user.username}`, authType: 'cookie', scopes, username: user.username };
+        return {
+          ok: true,
+          actor: user.isDevice
+            ? `device:${user.deviceId}`
+            : user.isGuest
+              ? `guest:${user.guestId}`
+              : `user:${user.username}`,
+          authType: 'cookie',
+          scopes,
+          username: user.username,
+          deviceId: user.deviceId || null,
+          guestId: user.guestId || null,
+          displayName: user.displayName || '',
+        };
       }
     }
 

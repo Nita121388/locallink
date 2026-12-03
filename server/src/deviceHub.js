@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import { WebSocketServer } from 'ws';
 
+export function normalizePresence(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (v === 'available') return 'available';
+  if (v === 'paused') return 'paused';
+  return 'receive-only';
+}
+
 export function normalizeIp(raw) {
   if (!raw) return 'unknown';
   let ip = String(raw).trim();
@@ -98,7 +105,20 @@ export class DeviceHub extends EventEmitter {
           return;
         }
         clearTimeout(helloTimer);
-        const { deviceId, hostname, os, arch, agentVer, capabilities, token, localIps } = msg.data || {};
+        const {
+          deviceId,
+          hostname,
+          os,
+          arch,
+          agentVer,
+          capabilities,
+          token,
+          localIps,
+          identityPort,
+          webLoginKey,
+          presence,
+          presenceExpiresAt,
+        } = msg.data || {};
         const deviceCfg = this.auth.verifyDevice(deviceId, token);
         if (!deviceCfg) {
           this._sendJson(ws, {
@@ -128,6 +148,10 @@ export class DeviceHub extends EventEmitter {
           agentVer: agentVer || '',
           capabilities: Array.isArray(capabilities) ? capabilities : ['file', 'text'],
           localIps: Array.isArray(localIps) ? localIps.map((x) => normalizeIp(x)).filter((x) => x !== 'unknown') : [],
+          identityPort: Number(identityPort) || 0,
+          webLoginKey: typeof webLoginKey === 'string' ? webLoginKey : '',
+          presence: normalizePresence(presence),
+          presenceExpiresAt: Number(presenceExpiresAt) || 0,
           remoteIp,
           ws,
           connectedAt: Date.now(),
@@ -206,6 +230,13 @@ export class DeviceHub extends EventEmitter {
       }
 
       // 异步事件消息：file.progress / file.result / exec.done / inbox.inbound
+      if (msg.type === 'presence.changed') {
+        connState.presence = normalizePresence(msg.data?.mode);
+        connState.presenceExpiresAt = Number(msg.data?.expiresAt) || 0;
+        this.emit('device.presence', { deviceId: authedDeviceId, ...msg.data, presence: connState.presence });
+        return;
+      }
+
       if (
         msg.type === 'file.progress' ||
         msg.type === 'file.result' ||
@@ -299,6 +330,9 @@ export class DeviceHub extends EventEmitter {
       agentVer: conn.agentVer,
       capabilities: conn.capabilities,
       localIps: conn.localIps || [],
+      identityPort: conn.identityPort || 0,
+      presence: normalizePresence(conn.presence),
+      presenceExpiresAt: conn.presenceExpiresAt || 0,
       remoteIp: conn.remoteIp,
       connectedAt: conn.connectedAt,
       lastSeenAt: conn.lastSeenAt,
@@ -322,12 +356,47 @@ export class DeviceHub extends EventEmitter {
         capabilities: [],
         localIps: [],
         remoteIp: '',
+        presence: 'offline',
+        presenceExpiresAt: 0,
       };
     });
   }
 
   isOnline(deviceId) {
     return this.connections.has(deviceId);
+  }
+
+  /** 接单状态：available（可执行）/ receive-only（仅收件）；离线设备视为 receive-only */
+  getPresence(deviceId) {
+    const conn = this.connections.get(deviceId);
+    if (!conn) return 'offline';
+    return normalizePresence(conn.presence);
+  }
+
+  setPresence(deviceId, presence, expiresAt) {
+    const conn = this.connections.get(deviceId);
+    if (!conn) return;
+    conn.presence = normalizePresence(presence);
+    conn.presenceExpiresAt = Number(expiresAt) || 0;
+    this.emit('device.presence', { deviceId, presence: conn.presence, expiresAt: conn.presenceExpiresAt });
+  }
+
+  /** 免登录校验用：取该设备当前连接上报的 webLoginKey（设备离线则为空） */
+  getWebLoginKey(deviceId) {
+    const conn = this.connections.get(deviceId);
+    return conn && conn.webLoginKey ? conn.webLoginKey : '';
+  }
+
+  /** 改名后同步在线连接的展示名 */
+  setDeviceLabel(deviceId, label) {
+    const conn = this.connections.get(deviceId);
+    if (conn) conn.label = label;
+    this.emit('device.label', { deviceId, label });
+  }
+
+  getIdentityPort(deviceId) {
+    const conn = this.connections.get(deviceId);
+    return conn ? conn.identityPort || 0 : 0;
   }
 
   sendRpc(deviceId, type, data = {}, timeoutMs = this.config.rpcTimeoutMs) {
