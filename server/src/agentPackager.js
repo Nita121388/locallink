@@ -24,6 +24,19 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+/**
+ * ZIP 里的 DOS 日期/时间字段不能为 0（否则是「1980-00-00」非法值）：
+ * 部分 .NET（如 Windows Server 2025 的 4.8.1）在解压回写时间时会抛错，
+ * 表现为 Expand-Archive 静默解出 0 个文件（实测 GitHub windows-latest）。
+ */
+export function dosDateTime(date = new Date('2026-01-01T00:00:00Z')) {
+  const d = date instanceof Date ? date : new Date(date);
+  const year = Math.max(1980, d.getUTCFullYear());
+  const dosDate = ((year - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate();
+  const dosTime = (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | Math.floor(d.getUTCSeconds() / 2);
+  return { dosDate, dosTime };
+}
+
 export function buildZipBuffer(entries) {
   const localParts = [];
   const centralParts = [];
@@ -34,15 +47,16 @@ export function buildZipBuffer(entries) {
     const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8');
     const crc = crc32(dataBuf);
     const size = dataBuf.length;
+    const { dosDate, dosTime } = dosDateTime(new Date());
     const flags = 0x0800; // UTF-8 文件名标志位
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
     localHeader.writeUInt16LE(20, 4);
     localHeader.writeUInt16LE(flags, 6);
-    localHeader.writeUInt16LE(0, 8);
-    localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt16LE(0, 8); // 存储（无压缩）
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(size, 18);
     localHeader.writeUInt32LE(size, 22);
@@ -56,9 +70,9 @@ export function buildZipBuffer(entries) {
     centralHeader.writeUInt16LE(20, 4);
     centralHeader.writeUInt16LE(20, 6);
     centralHeader.writeUInt16LE(flags, 8);
-    centralHeader.writeUInt16LE(0, 10);
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt16LE(0, 10); // 存储（无压缩）
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
     centralHeader.writeUInt32LE(crc, 16);
     centralHeader.writeUInt32LE(size, 20);
     centralHeader.writeUInt32LE(size, 24);
