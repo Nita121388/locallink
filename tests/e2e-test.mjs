@@ -410,9 +410,19 @@ try {
   const zipPath = path.join(tmpDir, 'oneclick.zip');
   const extractDir = path.join(tmpDir, 'oneclick-extracted');
   fs.writeFileSync(zipPath, zipRes.body);
+  // 先让 .NET 自己列一遍条目（定位「Expand-Archive 解出 0 个文件」这类环境差异）
+  const dotnetList = execFileSync('powershell', [
+    '-NoProfile', '-Command',
+    `Add-Type -AssemblyName System.IO.Compression.FileSystem; ` +
+      `$z=[IO.Compression.ZipFile]::OpenRead('${zipPath}'); ` +
+      `$z.Entries | ForEach-Object { $_.FullName + '|' + $_.Length }; $z.Dispose()`,
+  ], { encoding: 'utf8' });
+  const dotnetEntries = dotnetList.split(String.fromCharCode(10)).map((x) => x.trim().replace(String.fromCharCode(13), '')).filter(Boolean);
+  assert.ok(dotnetEntries.length >= 6, `.NET 读到的条目数异常: ${dotnetEntries.length} -> ${JSON.stringify(dotnetEntries)}`);
+
   execFileSync('powershell', [
     '-NoProfile', '-Command',
-    `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force`,
+    `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force -ErrorAction Stop`,
   ], { stdio: 'pipe' });
 
   const pkgDir = path.join(extractDir, 'LocalLink-Lab-OneClick');
