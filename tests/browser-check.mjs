@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServerApp } from '../server/src/server.js';
-import { hashPasswordScrypt, sha256Hex } from '../server/src/auth.js';
+import { sha256Hex } from '../server/src/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHROME = process.env.CHROME_PATH || path.join(process.env.LOCALAPPDATA || '', 'ms-playwright/chromium-1255/chrome-win64/chrome.exe');
@@ -61,8 +61,6 @@ const check = (name, cond, detail = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- 1. 起服务端 + Agent ----------
-const password = 'browser-pass';
-const { salt, hash } = hashPasswordScrypt(password);
 const deviceId = crypto.randomUUID();
 const deviceToken = crypto.randomBytes(32).toString('hex');
 const cfg = {
@@ -81,7 +79,9 @@ const cfg = {
   heartbeatSec: 5,
   rpcTimeoutMs: 20000,
   transferTokenTtlSec: 300,
-  admin: { username: 'admin', passwordSalt: salt, passwordHash: hash, sessionTtlHours: 1 },
+  // 旧账号体系残留字段：去账号化后应被忽略（兼容测试）
+  users: [{ username: 'legacy', salt: 'x', hash: 'y', scopes: ['admin'] }],
+  admin: { username: 'legacy', passwordSalt: 'x', passwordHash: 'y', sessionTtlHours: 12 },
   apiTokens: [],
   devices: [{ deviceId, label: 'BROWSER-PC', tokenSha256: sha256Hex(deviceToken) }],
 };
@@ -109,7 +109,6 @@ const agentCfg = {
   allowedRoots: [inbox],
   logsDir: path.join(root, 'agent-logs'),
   maxConcurrentTransfers: 3,
-  execEnabled: true,
 };
 fs.writeFileSync(path.join(root, 'agent-config.json'), JSON.stringify(agentCfg, null, 2));
 const agent = spawn(
@@ -257,48 +256,36 @@ await send('Page.navigate', { url: BASE + '/' });
 await sleep(1500);
 
 try {
-  // ---------- 3. 登录 ----------
-  await waitFor(`!!document.getElementById('auth-login')`, 8000, '登录框出现');
-  await evaluate(`(() => {
-    document.getElementById('login-user').value = 'admin';
-    document.getElementById('login-pass').value = ${JSON.stringify(password)};
-    document.getElementById('auth-login').dispatchEvent(new Event('submit', { cancelable: true }));
-    return true;
-  })()`);
-  await waitFor(`document.getElementById('login-overlay').classList.contains('hidden')`, 10000, '登录成功');
-  check('管理员登录（HttpOnly Cookie 会话）', true);
-  const authTabs = await evaluate(`[...document.querySelectorAll('#auth-tabs button')].map(b => b.textContent)`);
-  check('登录页提供「注册 / 忘记密码」入口', authTabs.join('/') === '登录/注册/忘记密码', JSON.stringify(authTabs));
+  // ---------- 3. 去账号化：本机 Agent 自动免登为管理员（绝不弹登录框） ----------
+  await waitFor(`!!document.getElementById('auth-badge')`, 15000, '顶栏身份徽标');
+  await waitFor(`/管理员/.test(document.getElementById('auth-badge').textContent)`, 15000, '本机自动管理员身份');
+  const badgeText = await evaluate(`document.getElementById('auth-badge').textContent`);
+  check('本机连服自动管理员（🛡️ 管理员 · 设备名）', /🛡️ 管理员 · BROWSER-PC/.test(badgeText), badgeText);
+  const accountUiGone = await evaluate(`({
+    login: !!document.getElementById('login-overlay'),
+    account: !!document.getElementById('account-overlay'),
+    btnAccount: !!document.getElementById('btn-account'),
+    btnLogout: !!document.getElementById('btn-logout'),
+    btnMarkLocal: !!document.getElementById('btn-mark-local'),
+    recovery: !!document.getElementById('recovery-overlay')
+  })`);
+  check(
+    '登录/账号/退出/设为本机/恢复码 UI 全部消失',
+    Object.values(accountUiGone).every((v) => !v),
+    JSON.stringify(accountUiGone)
+  );
 
-  // ---------- 3b. 用同机设备会话把接单状态切到 available（浏览器里是 admin 账号，不能自己开） ----------
-  // 等 Agent 的 identity 服务起来（端口 8137-8146，最多 20 秒）
-  let identity = null;
-  for (let i = 0; i < 100 && !identity; i++) {
-    for (let port = 8137; port <= 8146 && !identity; port++) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/identity`, { signal: AbortSignal.timeout(400) });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.deviceId) identity = data;
-        }
-      } catch {
-        // 该端口还没有 agent
-      }
-    }
-    if (!identity) await sleep(200);
-  }
-  assert.ok(identity, '等不到本机 agent 的 identity 服务');
-  const devLogin = await httpsReq('POST', '/api/auth/device-login', {
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: identity.deviceId, key: identity.webLoginKey }),
-  });
-  assert.equal(devLogin.status, 200, '设备免登录失败: ' + devLogin.body.toString('utf8'));
-  const deviceCookie = (devLogin.headers['set-cookie'] || [])[0].split(';')[0];
-  const enablePresence = await httpsReq('POST', `/api/devices/${identity.deviceId}/presence`, {
-    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'available', ttlMinutes: 120 }),
-  });
-  assert.equal(enablePresence.status, 200, enablePresence.body.toString('utf8'));
+  // ---------- 3b. 本机用网页上的分段开关把执行权限切到「可执行命令」 ----------
+  await waitFor(`!document.getElementById('presence-switch').classList.contains('hidden')`, 15000, '执行权限开关可见');
+  const initialSwitch = await evaluate(`[...document.querySelectorAll('#presence-switch button')].map(b => ({ v: b.dataset.value, active: b.classList.contains('active') }))`);
+  check('执行权限开关是二选一（仅收发 | 可执行）', initialSwitch.length === 2 && initialSwitch.some((x) => x.v === 'available'), JSON.stringify(initialSwitch));
+  await evaluate(`[...document.querySelectorAll('#presence-switch button')].find(b => b.dataset.value === 'available').click(); true`);
+  await waitFor(
+    `fetch('/api/devices', { credentials: 'same-origin' }).then(r => r.json()).then(d => d.devices.find(x => x.deviceId === ${JSON.stringify(deviceId)})?.presence === 'available')`,
+    10000,
+    '本机切到可执行'
+  );
+  check('本机网页一键切到「可执行命令」并持久生效', true);
 
   // ---------- 4. 三栏布局 ----------
   const cols = await evaluate(`getComputedStyle(document.getElementById('layout')).gridTemplateColumns`);
@@ -308,7 +295,7 @@ try {
   await waitFor(`document.querySelectorAll('.device-item').length > 0`, 10000, '设备列表渲染');
   await waitFor(`!document.getElementById('badge-local').classList.contains('hidden')`, 12000, '本机徽标');
   const devName = await evaluate(`document.getElementById('cur-device-name').textContent`);
-  check('本机识别（loopback 自证或 IP 匹配）', devName === 'BROWSER-PC', devName);
+  check('本机识别（仅 127.0.0.1 Agent 自证，自动置顶）', devName === 'BROWSER-PC', devName);
 
   // ---------- 6. 聊天视图发文本 ----------
   await evaluate(`(() => {
@@ -433,12 +420,12 @@ try {
   await evaluate(`location.reload(); true`).catch(() => {});
   await sleep(2500);
   await waitFor(`!!document.getElementById('enroll-text')`, 10000, '刷新后页面就绪');
-  await waitFor(`document.getElementById('login-overlay').classList.contains('hidden')`, 10000, '刷新后仍是已登录状态');
+  await waitFor(`/管理员/.test(document.getElementById('auth-badge').textContent)`, 15000, '刷新后仍自动管理员');
   const bannerAfterReload = await evaluate(`({
     visible: !document.getElementById('enroll-banner').classList.contains('hidden'),
     text: document.getElementById('enroll-text').textContent
   })`);
-  check('已登录账号刷新后横幅仍是「已接入」', bannerAfterReload.visible && /已接入/.test(bannerAfterReload.text), JSON.stringify(bannerAfterReload));
+  check('重新加载后自动免登，横幅仍是「已接入」', bannerAfterReload.visible && /已接入/.test(bannerAfterReload.text), JSON.stringify(bannerAfterReload));
   check('横幅不再误报「尚未接入」', !/尚未接入/.test(bannerAfterReload.text), bannerAfterReload.text);
   // 重新进入设备（刷新后需重新选中）
   await waitFor(`document.querySelectorAll('.device-item').length > 0`, 10000, '刷新后设备列表');
@@ -478,99 +465,49 @@ try {
   })()`);
   check('命令卡片左对齐整行（不居中）', !!execAlign && execAlign.sameLeft && !execAlign.centered, JSON.stringify(execAlign));
 
-  // ---------- 12. 账号体系 UI：生成邀请码 -> 注册 -> 恢复码 -> 改密 -> 忘记密码 ----------
-  const invite = await evaluate(`(async () => {
-    const r = await fetch('/api/auth/invite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'rotate' }) });
-    return (await r.json()).inviteCode;
-  })()`);
-  check('管理员生成邀请码', /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(String(invite)), String(invite));
+  // ---------- 12. 去账号化 + 本机自选执行权限（网页端） ----------
+  {
+    const devPresence = () =>
+      `fetch('/api/devices', { credentials: 'same-origin' }).then(r => r.json()).then(d => d.devices.find(x => x.deviceId === ${JSON.stringify(deviceId)})?.presence)`;
+    const gone = await evaluate(`({
+      login: !!document.getElementById('login-overlay'),
+      account: !!document.getElementById('btn-account'),
+      logout: !!document.getElementById('btn-logout'),
+      mark: !!document.getElementById('btn-mark-local'),
+      overlay: !!document.getElementById('account-overlay'),
+      authTabs: !!document.getElementById('auth-tabs')
+    })`);
+    check('无账号/登录/退出/手动认领入口', Object.values(gone).every((v) => !v), JSON.stringify(gone));
 
-  const regUser = 'ui-alice';
-  const regPass = 'UiAlicePass1';
-  await evaluate(`document.getElementById('btn-logout').click(); true`);
-  await waitFor(`!document.getElementById('login-overlay').classList.contains('hidden')`, 8000, '退出后回到登录页');
-  await evaluate(`(() => {
-    document.querySelector('#auth-tabs [data-panel="register"]').click();
-    document.getElementById('reg-user').value = ${JSON.stringify(regUser)};
-    document.getElementById('reg-pass').value = ${JSON.stringify(regPass)};
-    document.getElementById('reg-invite').value = ${JSON.stringify(invite)};
-    document.getElementById('auth-register').dispatchEvent(new Event('submit', { cancelable: true }));
-    return true;
-  })()`);
-  await waitFor(`!document.getElementById('recovery-overlay').classList.contains('hidden')`, 15000, '注册后显示恢复码');
-  const regRecovery = await evaluate(`document.getElementById('recovery-code').textContent`);
-  check('注册成功并展示一次性恢复码', /^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(regRecovery.trim()), regRecovery);
-  check('注册后自动登录进入工作台', await evaluate(`!document.getElementById('device-view').classList.contains('hidden')`));
-  await evaluate(`document.getElementById('btn-close-recovery').click(); true`);
+    const switchVisible = await evaluate(`!document.getElementById('presence-switch').classList.contains('hidden')`);
+    check('本机工作区显示「仅收发文本/文件 | 可执行命令」开关', switchVisible === true);
 
-  // 改密码 -> 新恢复码
-  const newPass = 'UiAlicePass2';
-  await evaluate(`(() => {
-    document.getElementById('btn-account').click();
-    document.getElementById('acc-old-pass').value = ${JSON.stringify(regPass)};
-    document.getElementById('acc-new-pass').value = ${JSON.stringify(newPass)};
-    document.getElementById('btn-acc-change-pass').click();
-    return true;
-  })()`);
-  await waitFor(`!document.getElementById('recovery-overlay').classList.contains('hidden')`, 10000, '改密后显示新恢复码');
-  const changedRecovery = await evaluate(`document.getElementById('recovery-code').textContent`);
-  check('修改密码后返回新恢复码', /^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(changedRecovery.trim()) && changedRecovery !== regRecovery, changedRecovery);
-  await evaluate(`document.getElementById('btn-close-recovery').click(); document.getElementById('btn-account-close').click(); true`);
+    // 切到仅收发：执行被禁用并给出提示
+    await evaluate(`[...document.querySelectorAll('#presence-switch button')].find(b => b.dataset.value === 'receive-only').click(); true`);
+    await waitFor(`(async () => (await ${devPresence()}) === 'receive-only')()`, 10000, '切到仅收发');
+    await evaluate(`[...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'cmd').click(); true`);
+    await sleep(200);
+    const blocked = await evaluate(`({
+      disabled: document.getElementById('btn-composer-send').disabled,
+      hint: document.getElementById('composer-hint').textContent
+    })`);
+    check('仅收发模式下执行被禁用并提示', blocked.disabled === true && /仅收件/.test(blocked.hint), JSON.stringify(blocked));
 
-  // 忘记密码：用恢复码重设
-  await evaluate(`document.getElementById('btn-logout').click(); true`);
-  await waitFor(`!document.getElementById('login-overlay').classList.contains('hidden')`, 8000, '回到登录页');
-  const finalPass = 'UiAlicePass3';
-  await evaluate(`(() => {
-    document.querySelector('#auth-tabs [data-panel="forgot"]').click();
-    document.getElementById('forgot-user').value = ${JSON.stringify(regUser)};
-    document.getElementById('forgot-code').value = ${JSON.stringify(changedRecovery.trim())};
-    document.getElementById('forgot-pass').value = ${JSON.stringify(finalPass)};
-    document.getElementById('auth-forgot').dispatchEvent(new Event('submit', { cancelable: true }));
-    return true;
-  })()`);
-  await waitFor(`!document.getElementById('recovery-overlay').classList.contains('hidden')`, 10000, '重置后显示新恢复码');
-  const resetRecovery = await evaluate(`document.getElementById('recovery-code').textContent`);
-  check('本机免密重置（不用任何码）', /^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(resetRecovery.trim()), resetRecovery);
-  const savedCode = await evaluate(`localStorage.getItem('locallink_recovery_${regUser}') || ''`);
-  check('恢复码自动保存在本机（不用手抄）', savedCode.trim() === resetRecovery.trim(), String(savedCode).slice(0, 20));
-  await evaluate(`document.getElementById('btn-close-recovery').click(); true`);
+    // 切回可执行：恢复可发送
+    await evaluate(`[...document.querySelectorAll('#presence-switch button')].find(b => b.dataset.value === 'available').click(); true`);
+    await waitFor(`(async () => (await ${devPresence()}) === 'available')()`, 10000, '切回可执行');
+    await sleep(200);
+    const unblocked = await evaluate(`({
+      disabled: document.getElementById('btn-composer-send').disabled,
+      hint: document.getElementById('composer-hint').textContent
+    })`);
+    check('切回「可执行命令」后立即恢复', unblocked.disabled === false && /执行/.test(unblocked.hint), JSON.stringify(unblocked));
+    await evaluate(`[...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'text').click(); true`);
 
-  // 用新密码登录
-  await evaluate(`(() => {
-    document.querySelector('#auth-tabs [data-panel="login"]').click();
-    document.getElementById('login-user').value = ${JSON.stringify(regUser)};
-    document.getElementById('login-pass').value = ${JSON.stringify(finalPass)};
-    document.getElementById('auth-login').dispatchEvent(new Event('submit', { cancelable: true }));
-    return true;
-  })()`);
-  await waitFor(`document.getElementById('login-overlay').classList.contains('hidden')`, 12000, '新密码登录成功');
-  check('重设后的新密码可直接登录', true);
-
-  // 换设备场景：清掉本机设备指纹（模拟新电脑），改用恢复码重置
-  const recoveryPass = 'UiAlicePass4';
-  await evaluate(`localStorage.removeItem('locallink_device_id'); document.getElementById('btn-logout').click(); true`);
-  await waitFor(`!document.getElementById('login-overlay').classList.contains('hidden')`, 8000, '回到登录页');
-  await evaluate(`(() => {
-    document.querySelector('#auth-tabs [data-panel="forgot"]').click();
-    document.getElementById('forgot-user').value = ${JSON.stringify(regUser)};
-    document.getElementById('forgot-pass').value = ${JSON.stringify(recoveryPass)};
-    document.getElementById('btn-use-saved-recovery').click();
-    document.getElementById('btn-forgot-recovery').click();
-    return true;
-  })()`);
-  await waitFor(`!document.getElementById('recovery-overlay').classList.contains('hidden')`, 12000, '恢复码重置成功');
-  check('换设备后用本机保存的恢复码重置成功', true);
-  await evaluate(`document.getElementById('btn-close-recovery').click(); true`);
-  await evaluate(`(() => {
-    document.querySelector('#auth-tabs [data-panel="login"]').click();
-    document.getElementById('login-user').value = ${JSON.stringify(regUser)};
-    document.getElementById('login-pass').value = ${JSON.stringify(recoveryPass)};
-    document.getElementById('auth-login').dispatchEvent(new Event('submit', { cancelable: true }));
-    return true;
-  })()`);
-  await waitFor(`document.getElementById('login-overlay').classList.contains('hidden')`, 12000, '恢复码重置后登录');
-  check('恢复码重置后的密码可登录', true);
+    // 后端二次确认：去账号化路由已移除
+    const legacyLogin = await evaluate(`fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: '{}' }).then(r => r.status)`);
+    check('浏览器侧 /api/auth/login 已移除（404）', legacyLogin === 404, String(legacyLogin));
+  }
 
   // ---------- 13. 无 JS 报错 ----------
   await sleep(500);

@@ -601,7 +601,7 @@ async function cmdExec(ctx) {
   const caps = dev.capabilities || [];
   if (!caps.includes('exec')) {
     throw new CliError(
-      `设备 ${dev.label} 未开启执行器（execEnabled=false）。请在该设备安装时勾选「允许远程执行」后重装。`,
+      `设备 ${dev.label} 的 Agent 版本过旧（未上报 exec 能力）。请在那台电脑上重新安装最新 Agent。`,
       'E_DENY'
     );
   }

@@ -11,6 +11,5 @@
     "C:\\primary\\project\\locallink\\scripts"
   ],
   "logsDir": "C:\\primary\\project\\locallink\\logs",
-  "maxConcurrentTransfers": 3,
-  "execEnabled": false
+  "maxConcurrentTransfers": 3
 }

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createServerApp } from '../server/src/server.js';
-import { hashPasswordScrypt, sha256Hex } from '../server/src/auth.js';
+import { sha256Hex } from '../server/src/auth.js';
 import WebSocket from '../server/node_modules/ws/wrapper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -62,8 +62,6 @@ const certFingerprint = fpRaw.replace(/^.*=/, '').replace(/:/g, '').trim().toLow
 const deviceId = crypto.randomUUID();
 const deviceToken = crypto.randomBytes(32).toString('hex');
 const apiToken = crypto.randomBytes(32).toString('hex');
-const adminPassword = 'TestPassword!2026';
-const { salt, hash } = hashPasswordScrypt(adminPassword);
 
 const serverCfgPath = path.join(tmpDir, 'server-config.json');
 const agentCfgPath = path.join(tmpDir, 'agent-config.json');
@@ -84,8 +82,10 @@ const serverCfg = {
   heartbeatSec: 5,
   rpcTimeoutMs: 10000,
   transferTokenTtlSec: 300,
-  admin: { username: 'admin', passwordSalt: salt, passwordHash: hash, sessionTtlHours: 1 },
-  apiTokens: [{ name: 'e2e-cli', tokenSha256: sha256Hex(apiToken), scopes: ['read', 'transfer', 'exec'] }],
+  // 旧账号体系残留字段：去账号化后必须被忽略且不影响启动（设计 07 §2.1）
+  users: [{ username: 'legacy-admin', salt: 'aa', hash: 'bb', scopes: ['admin'], recovery: { salt: 'cc', hash: 'dd' } }],
+  admin: { username: 'legacy-admin', passwordSalt: 'aa', passwordHash: 'bb', sessionTtlHours: 12 },
+  apiTokens: [{ name: 'e2e-cli', tokenSha256: sha256Hex(apiToken), scopes: ['read', 'transfer', 'exec', 'admin'] }],
   devices: [{ deviceId, label: 'E2E-WIN-HOST', tokenSha256: sha256Hex(deviceToken) }],
 };
 fs.writeFileSync(serverCfgPath, JSON.stringify(serverCfg, null, 2));
@@ -161,6 +161,24 @@ const bearerHeaders = { Authorization: `Bearer ${apiToken}` };
 const jsonHeaders = { 'Content-Type': 'application/json' };
 let restartedServer = null;
 
+/** 探测本机 agent 的 identity 服务（端口 8137-8146）；返回属于本次测试设备的身份 */
+async function probeTestIdentity() {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    for (let port = 8137; port <= 8146; port++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/identity`, { signal: AbortSignal.timeout(400) });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data && data.deviceId === deviceId) return data;
+      } catch {
+        // 该端口没有 agent 或不是本测试的实例
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('等不到本次测试 Agent 的 identity 服务（端口 8137-8146）');
+}
+
 try {
   // 测试 1：等待真实 LocalLinkAgent.exe 通过 TLS 指纹校验并上线
   await waitFor(async () => {
@@ -171,7 +189,7 @@ try {
   console.log('[PASS 1/26] 真实 Agent 通过 TLS 指纹校验并成功上线');
 
   // 设备免登录 + 接单状态（后续 exec 用例依赖「可执行」）
-  const bootIdentity = await fetch('http://127.0.0.1:8137/identity').then((r) => r.json());
+  const bootIdentity = await probeTestIdentity();
   assert.equal(bootIdentity.deviceId, deviceId, 'identity 应返回真实 deviceId');
   const bootDevLogin = await httpsReq('POST', '/api/auth/device-login', {
     headers: { 'Content-Type': 'application/json' },
@@ -190,17 +208,43 @@ try {
   assert.equal(bootEnable.status, 200, bootEnable.body.toString('utf8'));
   assert.equal(bootEnable.json.presence, 'available');
 
-  // 测试 2：Web 登录 Cookie + 错误密码限流（先测正确登录，再测试另一个会话/限流留到末尾避免锁住本测试）
-  const loginOk = await httpsReq('POST', '/api/auth/login', {
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: adminPassword }),
-  });
-  assert.equal(loginOk.status, 200);
-  const cookieHeader = (loginOk.headers['set-cookie'] || [])[0].split(';')[0];
-  const meRes = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: cookieHeader } });
-  assert.equal(meRes.status, 200);
-  assert.equal(meRes.json.authenticated, true);
-  console.log('[PASS 2/26] Web 管理员 scrypt 登录与 HttpOnly Cookie 鉴权通过');
+  // 测试 2：彻底去账号化（账号路由 404）+ 本机 device-login 自动管理员
+  {
+    const removedRoutes = [
+      ['POST', '/api/auth/login'],
+      ['POST', '/api/auth/register'],
+      ['POST', '/api/auth/reset'],
+      ['POST', '/api/auth/password'],
+      ['GET', '/api/auth/users'],
+      ['POST', '/api/auth/users/alice/reset'],
+      ['DELETE', '/api/auth/users/alice'],
+      ['GET', '/api/auth/invite'],
+      ['POST', '/api/auth/invite'],
+      ['POST', '/api/auth/logout'],
+      ['GET', '/api/auth/policy'],
+      ['POST', '/api/auth/policy'],
+    ];
+    for (const [method, urlPath] of removedRoutes) {
+      const r = await httpsReq(method, urlPath, {
+        headers: jsonHeaders,
+        body: method === 'GET' || method === 'DELETE' ? null : '{}',
+      });
+      assert.equal(r.status, 404, `${method} ${urlPath} 应已移除（404），实际 ${r.status}`);
+    }
+    const meRes = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: deviceCookie } });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.json.authenticated, true);
+    assert.equal(meRes.json.loginMode, 'device');
+    assert.equal(meRes.json.isAdmin, true, '本机连服应自动是管理员');
+    for (const field of ['bootstrap', 'registrationOpen', 'openRegistration', 'hasRecovery', 'username']) {
+      assert.ok(!(field in meRes.json), `/api/auth/me 不应再返回账号字段: ${field}`);
+    }
+    // 旧 config 里残留的 users/admin 已被忽略（不报错、不迁移成可登录账号）
+    assert.deepEqual(srv.config.users, [], '旧 users 字段应被忽略');
+    const health = await httpsReq('GET', '/api/health');
+    assert.equal(health.status, 200);
+  }
+  console.log('[PASS 2/26] 去账号化：登录/注册/改密/恢复码/邀请码/账号管理路由全部 404；本机 device-login 自动管理员');
 
   // 测试 3：文本收件箱 UTF-8 收发 + GBK 落盘自动探测转码（ADR-006）
   const sampleText = '你好 LocalLink！中文 UTF-8 测试 🚀 第1行\n第2行';
@@ -366,7 +410,7 @@ try {
   // 测试 11：网页直装全流程（生成 15 分钟安装会话 → 免登录落地页 / 单文件 .cmd / .ps1 / .zip → 上线自动作废链接）
   const oneClickBase = path.join(tmpDir, 'primary', 'project', 'locallink');
   const provRes = await httpsReq('POST', '/api/devices/provision', {
-    headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ label: 'Lab-OneClick', installBaseDir: oneClickBase }),
   });
   assert.equal(provRes.status, 200, `一键生成失败: ${provRes.body.toString('utf8')}`);
@@ -487,14 +531,14 @@ try {
     return dev && !dev.online ? true : false;
   }, 15000, 'agent2 离线');
   const delRes = await httpsReq('DELETE', `/api/devices/${provDeviceId}`, {
-    headers: { Cookie: cookieHeader },
+    headers: { Cookie: deviceCookie },
   });
   assert.equal(delRes.status, 200);
   console.log('[PASS 11/26] 网页直装（语法/提权防竞态/单文件.cmd/.ps1/zip/上线作废/移除设备）全部通过');
 
   // ========== 测试 12：API Token 动态 CRUD + Skill 分发包 ==========
   const tokenCreate = await httpsReq('POST', '/api/tokens', {
-    headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'e2e-skill', scopes: ['read', 'transfer', 'exec'] }),
   });
   assert.equal(tokenCreate.status, 200, tokenCreate.body.toString('utf8'));
@@ -505,7 +549,7 @@ try {
   assert.ok(skillInfo.skillSetupToken && skillInfo.psOneLiner && skillInfo.shOneLiner && skillInfo.zipDownloadUrl);
   assert.ok(!/EncodedCommand/i.test(skillInfo.psOneLiner), 'Skill 一行命令不得使用 EncodedCommand');
 
-  const tokenList = await httpsReq('GET', '/api/tokens', { headers: { Cookie: cookieHeader } });
+  const tokenList = await httpsReq('GET', '/api/tokens', { headers: { Cookie: deviceCookie } });
   assert.equal(tokenList.status, 200);
   assert.ok(tokenList.json.tokens.some((t) => t.name === 'e2e-skill'), 'Token 列表应包含新建项');
   assert.ok(!JSON.stringify(tokenList.json).includes(cliToken), 'Token 列表不得回传明文');
@@ -739,9 +783,9 @@ try {
   console.log('[PASS 16/26] 被控端 inbox 变更主动上行（inbox.inbound，忽略内部临时文件）通过');
 
   // ========== 测试 17：接单状态（presence）门禁 ==========
-  // 管理员可以强制关闭（安全阀）
+  // 非本机管理员可以强制关闭（安全阀；用管理员 API Token 代表「别人」）
   const adminOff = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    headers: { ...bearerHeaders, ...jsonHeaders },
     body: JSON.stringify({ mode: 'receive-only' }),
   });
   assert.equal(adminOff.status, 200, adminOff.body.toString('utf8'));
@@ -769,11 +813,11 @@ try {
   // 本机自己开启 -> 可执行
   const ownEnable = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
     headers: { Cookie: deviceCookie, ...jsonHeaders },
-    body: JSON.stringify({ mode: 'available', ttlMinutes: 120 }),
+    body: JSON.stringify({ mode: 'available', ttlMinutes: 0 }),
   });
   assert.equal(ownEnable.status, 200, ownEnable.body.toString('utf8'));
   assert.equal(ownEnable.json.presence, 'available');
-  assert.ok(ownEnable.json.expiresAt > Date.now(), '开启时应带自动回退时间');
+  assert.equal(ownEnable.json.expiresAt, 0, 'ttlMinutes=0 应为常驻有效（无自动回退）');
   const execNow = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
     headers: { ...bearerHeaders, ...jsonHeaders },
     body: JSON.stringify({ shell: 'cmd', script: 'echo presence-available-ok' }),
@@ -781,181 +825,105 @@ try {
   assert.equal(execNow.status, 200, '可执行模式下 exec 应成功: ' + execNow.body.toString('utf8'));
   assert.ok((execNow.json.data.stdout || '').includes('presence-available-ok'));
 
-  // 管理员不得远程开启（只能本机开）
+  // 非本机管理员不得远程开启（只能本机自己开）
   const adminEnable = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    headers: { ...bearerHeaders, ...jsonHeaders },
     body: JSON.stringify({ mode: 'available' }),
   });
-  assert.equal(adminEnable.status, 403, '管理员不得远程开启可执行');
+  assert.equal(adminEnable.status, 403, '非本机管理员不得远程开启可执行');
+  assert.equal(adminEnable.json.code, 'E_DENY');
   console.log('[PASS 17/26] 接单状态：仅收件拒执行但可收文本 / 本机开启后可执行 / 管理员只能关不能开 / 设备身份只限本机');
 
-  // ========== 测试 18：账号体系（自助注册 / 改密 / 恢复码重置 / 邀请码 / 限流） ==========
-  // 管理员生成邀请码
-  const inviteRes = await httpsReq('POST', '/api/auth/invite', {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
-    body: JSON.stringify({ action: 'rotate' }),
-  });
-  assert.equal(inviteRes.status, 200);
-  const inviteCode = inviteRes.json.inviteCode;
-  assert.ok(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(inviteCode), `邀请码格式异常: ${inviteCode}`);
+  // ========== 测试 18：去账号化验收（无账号 UI / 本机自选执行权限 / 旧配置兼容） ==========
+  {
+    // 前端：账号 UI 与手动认领入口必须全部消失
+    const html = fs.readFileSync(path.join(projectRoot, 'web', 'index.html'), 'utf8');
+    for (const token of [
+      'login-overlay',
+      'account-overlay',
+      'recovery-overlay',
+      'btn-account',
+      'btn-logout',
+      'btn-mark-local',
+      'auth-login',
+      'auth-register',
+      'auth-forgot',
+    ]) {
+      assert.ok(!html.includes(token), `web/index.html 不得残留账号 UI: ${token}`);
+    }
+    assert.ok(html.includes('presence-switch'), '工作区应有本机执行权限二选一分段开关');
+    assert.ok(html.includes('btn-presence-off'), '他人设备应有「关闭执行」安全阀按钮');
 
-  // 错误邀请码 -> 403
-  const badInvite = await httpsReq('POST', '/api/auth/register', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'mallory', password: 'MalloryPass1', inviteCode: 'AAAA-BBBB' }),
-  });
-  assert.equal(badInvite.status, 403);
-  assert.equal(badInvite.json.code, 'E_DENY');
+    const appJs = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
+    for (const apiPath of [
+      '/api/auth/login',
+      '/api/auth/register',
+      '/api/auth/reset',
+      '/api/auth/password',
+      '/api/auth/users',
+      '/api/auth/invite',
+      '/api/auth/logout',
+      '/api/auth/policy',
+    ]) {
+      assert.ok(!appJs.includes(apiPath), `web/app.js 不得再调用账号接口: ${apiPath}`);
+    }
+    assert.ok(!/showLogin|showRecoveryCode|btn-mark-local/.test(appJs), 'web/app.js 不得残留登录/恢复码/手动认领逻辑');
 
-  // 自助注册
-  const regRes = await httpsReq('POST', '/api/auth/register', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', inviteCode }),
-  });
-  assert.equal(regRes.status, 200, regRes.body.toString('utf8'));
-  const aliceRecovery = regRes.json.recoveryCode;
-  assert.ok(/^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(aliceRecovery), `恢复码格式异常: ${aliceRecovery}`);
-  assert.deepEqual(regRes.json.scopes, ['read', 'transfer']);
+    const storeJs = fs.readFileSync(path.join(projectRoot, 'web', 'store.js'), 'utf8');
+    assert.ok(!storeJs.includes('locallink_self_device_id'), 'store.js 不得再持久化手动认领');
+    assert.ok(!storeJs.includes('setLocalDevice'), 'store.js 不得再提供手动认领 API');
+    assert.ok(storeJs.includes('loopbackDeviceId'), '本机识别必须只依赖 loopback 自证');
 
-  // 重复用户名 -> 409
-  const dupUser = await httpsReq('POST', '/api/auth/register', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', inviteCode }),
-  });
-  assert.equal(dupUser.status, 409);
-
-  // 新用户登录 + 权限边界
-  const aliceLogin = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AlicePass123', remember: true }),
-  });
-  assert.equal(aliceLogin.status, 200);
-  assert.equal(aliceLogin.json.username, 'alice');
-  const aliceCookie = (aliceLogin.headers['set-cookie'] || [])[0].split(';')[0];
-  assert.ok(Number(aliceLogin.json.maxAgeSec) > 24 * 3600, 'remember=true 应为长会话');
-  const aliceMe = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: aliceCookie } });
-  assert.equal(aliceMe.json.username, 'alice');
-  const aliceAdminApi = await httpsReq('GET', '/api/tokens', { headers: { Cookie: aliceCookie } });
-  assert.equal(aliceAdminApi.status, 403, '普通账号不得访问 admin 接口');
-
-  // 改密码 -> 旧会话失效 + 返回新恢复码
-  const chg = await httpsReq('POST', '/api/auth/password', {
-    headers: { Cookie: aliceCookie, ...jsonHeaders },
-    body: JSON.stringify({ oldPassword: 'AlicePass123', newPassword: 'AlicePass456' }),
-  });
-  assert.equal(chg.status, 200, chg.body.toString('utf8'));
-  const staleSession = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: aliceCookie } });
-  assert.equal(staleSession.status, 401, '改密后旧会话必须失效');
-  const oldPwdLogin = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AlicePass123' }),
-  });
-  assert.equal(oldPwdLogin.status, 401, '旧密码必须失效');
-
-  // 忘记密码：用恢复码重设（被控端无关）
-  const resetRes = await httpsReq('POST', '/api/auth/reset', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', recoveryCode: chg.json.recoveryCode, newPassword: 'AlicePass789' }),
-  });
-  assert.equal(resetRes.status, 200, resetRes.body.toString('utf8'));
-  assert.notEqual(resetRes.json.recoveryCode, chg.json.recoveryCode, '重置后应是新的恢复码');
-  const reLogin = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AlicePass789' }),
-  });
-  assert.equal(reLogin.status, 200, '重置后新密码应可登录');
-
-  // 旧恢复码不能再用
-  const replayReset = await httpsReq('POST', '/api/auth/reset', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', recoveryCode: chg.json.recoveryCode, newPassword: 'Hacked12345' }),
-  });
-  assert.equal(replayReset.status, 401, '旧恢复码必须一次有效');
-
-  // 管理员看用户列表 + 直接重置他人密码
-  const usersRes = await httpsReq('GET', '/api/auth/users', { headers: { Cookie: cookieHeader } });
-  assert.ok(usersRes.json.users.some((u) => u.username === 'alice'));
-  assert.ok(!JSON.stringify(usersRes.json).includes('hash'), '用户列表不得返回哈希');
-  const adminReset = await httpsReq('POST', '/api/auth/users/alice/reset', {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
-    body: JSON.stringify({ newPassword: 'AdminSet1234' }),
-  });
-  assert.equal(adminReset.status, 200);
-  const adminResetLogin = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'alice', password: 'AdminSet1234' }),
-  });
-  assert.equal(adminResetLogin.status, 200);
-
-  // 删除普通账号；最后一个管理员不可删
-  const delUser = await httpsReq('DELETE', '/api/auth/users/alice', { headers: { Cookie: cookieHeader } });
-  assert.equal(delUser.status, 200);
-  const delSelf = await httpsReq('DELETE', '/api/auth/users/admin', { headers: { Cookie: cookieHeader } });
-  assert.equal(delSelf.status, 400, '不能删除最后一个管理员/自己');
-
-  // 开放注册开关（无需邀请码）+ 关闭后恢复拦截
-  const openRes = await httpsReq('POST', '/api/auth/invite', {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
-    body: JSON.stringify({ action: 'open' }),
-  });
-  assert.equal(openRes.json.openRegistration, true);
-  const openReg = await httpsReq('POST', '/api/auth/register', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'bob', password: 'BobPass1234' }),
-  });
-  assert.equal(openReg.status, 200, '开放注册后无需邀请码: ' + openReg.body.toString('utf8'));
-  const closeRes = await httpsReq('POST', '/api/auth/invite', {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
-    body: JSON.stringify({ action: 'close' }),
-  });
-  assert.equal(closeRes.json.openRegistration, false);
-  const closedReg = await httpsReq('POST', '/api/auth/register', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'carol', password: 'CarolPass123' }),
-  });
-  assert.equal(closedReg.status, 403, '关闭开放注册后应重新拦截');
-
-  // 本机免密重置（trusted device，不用任何码）
-  const devId = `e2e-device-${Date.now()}`;
-  const devLogin = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'bob', password: 'BobPass1234', deviceId: devId, remember: true }),
-  });
-  assert.equal(devLogin.status, 200);
-  assert.equal(devLogin.json.trustedDevice, true);
-  const devReset = await httpsReq('POST', '/api/auth/reset', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'bob', newPassword: 'BobPass5678', mode: 'device', deviceId: devId }),
-  });
-  assert.equal(devReset.status, 200, '本机免密重置失败: ' + devReset.body.toString('utf8'));
-  const afterDevReset = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'bob', password: 'BobPass5678', deviceId: devId }),
-  });
-  assert.equal(afterDevReset.status, 200, '重置后新密码应可登录');
-  const strangerReset = await httpsReq('POST', '/api/auth/reset', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'bob', newPassword: 'Hack123456', mode: 'device', deviceId: 'dev-never-seen' }),
-  });
-  assert.equal(strangerReset.status, 403, '陌生设备不得免密重置');
-  const delBob = await httpsReq('DELETE', '/api/auth/users/bob', { headers: { Cookie: cookieHeader } });
-  assert.equal(delBob.status, 200);
-
-  // 最后再测发破限流（会锁本机 IP 5 分钟，故放在全部登录用例之后）
-  for (let i = 0; i < 5; i++) {
-    const fail = await httpsReq('POST', '/api/auth/login', {
-      headers: jsonHeaders,
-      body: JSON.stringify({ username: 'admin', password: 'wrong' }),
+    // 本机随时自选执行权限：receive-only -> available（ttl 0 常驻）-> exec 成功 -> 切回 -> exec 被拒
+    const toReceive = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
     });
-    assert.equal(fail.status, 401);
+    assert.equal(toReceive.status, 200);
+    assert.equal(toReceive.json.presence, 'receive-only');
+    const blockedExec = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
+      headers: { ...bearerHeaders, ...jsonHeaders },
+      body: JSON.stringify({ shell: 'cmd', script: 'echo never' }),
+    });
+    assert.equal(blockedExec.status, 403, '仅收发模式下 exec 必须被拒');
+    assert.equal(blockedExec.json.code, 'E_UNAVAILABLE');
+
+    const toAvailable = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'available', ttlMinutes: 0 }),
+    });
+    assert.equal(toAvailable.status, 200, toAvailable.body.toString('utf8'));
+    assert.equal(toAvailable.json.presence, 'available');
+    assert.equal(toAvailable.json.expiresAt, 0, '默认应持久生效（无自动回退）');
+    const execAllowed = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
+      headers: { ...bearerHeaders, ...jsonHeaders },
+      body: JSON.stringify({ shell: 'cmd', script: 'echo local-self-toggle-ok' }),
+    });
+    assert.equal(execAllowed.status, 200, execAllowed.body.toString('utf8'));
+    assert.ok((execAllowed.json.data.stdout || '').includes('local-self-toggle-ok'));
+
+    // 本机切回：立即生效
+    const backReceive = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
+    });
+    assert.equal(backReceive.status, 200);
+    const blockedAgain = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
+      headers: { ...bearerHeaders, ...jsonHeaders },
+      body: JSON.stringify({ shell: 'cmd', script: 'echo should-not-run' }),
+    });
+    assert.equal(blockedAgain.status, 403, '切回仅收发后 exec 必须再次被拒');
+    assert.equal(blockedAgain.json.code, 'E_UNAVAILABLE');
+
+    // 安全底线：别人（非本机管理员 Token）不能远程替你打开 available
+    const remoteOn = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { ...bearerHeaders, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'available', ttlMinutes: 0 }),
+    });
+    assert.equal(remoteOn.status, 403, '别人不得远程开启执行权限');
+    assert.equal(remoteOn.json.code, 'E_DENY');
   }
-  const locked = await httpsReq('POST', '/api/auth/login', {
-    headers: jsonHeaders,
-    body: JSON.stringify({ username: 'admin', password: adminPassword }),
-  });
-  assert.equal(locked.status, 429);
-  assert.equal(locked.json.code, 'E_LIMIT');
-  console.log('[PASS 18/26] 账号体系（注册/邀请码/开放注册/改密/恢复码重置/本机免密重置/用户管理/限流）通过');
+  console.log('[PASS 18/26] 去账号化验收：无账号 UI/接口残留、无手动认领；本机可随时自选执行权限且别人无法远程开启');
 
   // ========== 测试 19：匿名访客（免注册发消息 + 隔离 + 脱敏） ==========
   const guestId = `g-${crypto.randomUUID()}`;
@@ -1113,16 +1081,16 @@ try {
 
   // 非本机会话不能操作 lifecycle
   const foreignLifecycle = await httpsReq('POST', `/api/devices/${deviceId}/lifecycle`, {
-    headers: { Cookie: cookieHeader, ...jsonHeaders },
+    headers: { ...bearerHeaders, ...jsonHeaders },
     body: JSON.stringify({ action: 'pause' }),
   });
-  assert.equal(foreignLifecycle.status, 403, '管理员也不能远程暂停别人的机器');
+  assert.equal(foreignLifecycle.status, 403, '非本机管理员也不能远程暂停别人的机器');
   console.log('[PASS 20/26] 一键接入（自动建号+安装包）与生命周期（软暂停 E_PAUSED/恢复/仅限本机）通过');
 
   // ========== 测试 21：自动管理员免登（本机连服即管理员，跨设备访问，安全底线保留） ==========
   {
     // 新一轮设备免登录：scopes 必须包含 admin（铁律 2）
-    const ident2 = await fetch('http://127.0.0.1:8137/identity').then((r) => r.json());
+    const ident2 = await probeTestIdentity();
     assert.equal(ident2.deviceId, deviceId);
     const devLogin2 = await httpsReq('POST', '/api/auth/device-login', {
       headers: { 'Content-Type': 'application/json' },
@@ -1286,7 +1254,7 @@ try {
     const f1Final = f1Done.finalPath;
 
     const f1Del = await httpsReq('DELETE', `/api/devices/${deviceId}/messages/${f1Msg.msgId}`, {
-      headers: { Cookie: cookieHeader },
+      headers: { Cookie: deviceCookie },
     });
     assert.equal(f1Del.status, 200, f1Del.body.toString('utf8'));
     assert.ok(f1Del.json.ok && f1Del.json.localDeleted === false, '默认不删被控机本地文件');
@@ -1324,7 +1292,7 @@ try {
     const f2Del = await httpsReq(
       'DELETE',
       `/api/devices/${deviceId}/messages/${f2Msg.msgId}?deleteLocal=1`,
-      { headers: { Cookie: cookieHeader } }
+      { headers: { Cookie: deviceCookie } }
     );
     assert.equal(f2Del.status, 200, f2Del.body.toString('utf8'));
     assert.equal(f2Del.json.localDeleted, true, 'deleteLocal=1 应删除被控机本地文件');
@@ -1358,7 +1326,7 @@ try {
     assert.ok(beforeSize > 1000, `messages.jsonl 应有体积，实际 ${beforeSize}B`);
 
     const clear = await httpsReq('DELETE', `/api/devices/${deviceId}/messages`, {
-      headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ deleteStaging: true }),
     });
     assert.equal(clear.status, 200, clear.body.toString('utf8'));
@@ -1424,7 +1392,7 @@ try {
     assert.ok(devStorage.json.server.messageCount >= 1, '刚上传的文件应计入消息条数');
 
     // 全局存储统计：分类 + 磁盘 + 审计日志只读
-    const gStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: cookieHeader } });
+    const gStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: deviceCookie } });
     assert.equal(gStats.status, 200, gStats.body.toString('utf8'));
     assert.ok(gStats.json.disk.totalBytes > 0 && gStats.json.disk.freeBytes > 0, '磁盘总/余量必须合法');
     assert.ok(gStats.json.disk.usedBytes > 0);
@@ -1448,12 +1416,12 @@ try {
 
     // 全局清理：释放空闲暂存 + 压缩消息库；ready 态下载文件必须保留
     const cleanup = await httpsReq('POST', '/api/storage/cleanup', {
-      headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ purgeIdleStaging: true, compactMessages: true }),
     });
     assert.equal(cleanup.status, 200, cleanup.body.toString('utf8'));
     assert.ok(cleanup.json.freedBytes > 0, `清理应释放空间，实际 ${cleanup.json.freedBytes}`);
-    const stats2 = await httpsReq('GET', '/api/storage/stats?refresh=1', { headers: { Cookie: cookieHeader } });
+    const stats2 = await httpsReq('GET', '/api/storage/stats?refresh=1', { headers: { Cookie: deviceCookie } });
     assert.equal(stats2.json.staging.reclaimableBytes, 0, '清理后空闲暂存应为 0');
     assert.ok(stats2.json.staging.activeBytes >= 192 * 1024, 'ready 下载文件必须被保留（活跃暂存）');
     const dlFile2 = await httpsReq('GET', `/api/transfers/${dlId}/file`, { headers: bearerHeaders });
@@ -1471,6 +1439,9 @@ try {
     assert.ok(html.includes('⚡ 一键接入'), '应保留「一键接入」入口');
     assert.ok(html.includes('在本机或目标电脑打开本网页，点击顶部「⚡ 一键接入」即可自动上线'), '空状态引导语应为自服务指引');
     assert.ok(html.includes('auth-badge'), '顶栏应有身份徽标');
+    assert.ok(!html.includes('login-overlay') && !html.includes('btn-account') && !html.includes('btn-logout'), '不得残留登录/账号/退出入口');
+    assert.ok(!html.includes('btn-mark-local'), '不得残留「设为本机」手动认领按钮');
+    assert.ok(html.includes('presence-switch'), '本机应有「仅收发文本/文件 | 可执行命令」分段开关');
     assert.ok(html.includes('btn-device-storage'), '应有本设备存储胶囊');
     assert.ok(html.includes('btn-clear-device'), '应有快捷清空按钮');
     assert.ok(html.includes('server-storage-bar'), '应有服务端占用指示条');
@@ -1483,10 +1454,11 @@ try {
     assert.ok(appJs.includes('device.messages.cleared'), '前端应监听清空 SSE');
     assert.ok(appJs.includes('🛡️ 管理员 ·'), '管理员徽标文案应为「🛡️ 管理员 · 设备名」');
     assert.ok(!appJs.includes("btn-provision"), 'app.js 不得引用已移除的新增设备弹窗');
+    assert.ok(!appJs.includes("btn-mark-local") && !appJs.includes("btn-account") && !appJs.includes("btn-logout"), 'app.js 不得绑定已移除的账号/认领按钮');
   }
   console.log('[PASS 26/26] 前端无残留入口：无手动新增弹窗/文案；徽标、存储胶囊、清理弹窗齐备');
 
-  const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: cookieHeader } });
+  const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: deviceCookie } });
   assert.equal(tokenDel.status, 200);
   const revokedSkill = await httpsReq('GET', `${skillBase}/install.ps1`);
   assert.equal(revokedSkill.status, 410, '删除 Token 后 Skill 安装会话应作废');

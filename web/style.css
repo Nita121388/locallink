@@ -580,6 +580,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .pill.presence-available { background: #dcfce7; color: #166534; border-color: #86efac; }
 .pill.presence-receive { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
 .pill.presence-offline { background: #f1f5f9; color: #64748b; }
+
+/* 本机执行权限分段开关（铁律 3：仅本机自己可切） */
+#presence-switch button.active[data-value='available'] { background: #dcfce7; color: #166534; }
+#presence-switch button[data-value='available'] { color: #166534; }
 .btn:disabled { opacity: .5; }
 
 /* ===== 本机接入横幅 ===== */

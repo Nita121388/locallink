@@ -292,7 +292,7 @@ export function createServerApp(configPathArg) {
     res.json({ ok: true, time: Date.now() });
   });
 
-  // ========== 认证 API ==========
+  // ========== 认证 API（去账号化：仅 device-login / guest / me）==========
   const setSessionCookie = (res, token, maxAgeSec) => {
     res.setHeader(
       'Set-Cookie',
@@ -300,7 +300,7 @@ export function createServerApp(configPathArg) {
     );
   };
 
-  /** 注册 / 重置 复用同一套限流，防止内网暴力猜恢复码 */
+  /** 匿名入口共用限流，防止内网暴力猜 webLoginKey */
   const guardAuthRate = (req, res, action) => {
     const ip = auth.getClientIp(req);
     const limit = auth.checkRateLimit(ip, action);
@@ -315,99 +315,6 @@ export function createServerApp(configPathArg) {
     }
     return true;
   };
-
-  app.post('/api/auth/login', (req, res) => {
-    if (!guardAuthRate(req, res, 'login')) return;
-    const ip = auth.getClientIp(req);
-    const { username, password, remember, deviceId } = req.body || {};
-
-    const user = auth.verifyUser(String(username || ''), String(password || ''));
-    if (!user) {
-      auth.recordLoginFailure(ip, 'login');
-      audit.write({ action: 'auth.login_failed', username: String(username || ''), ip });
-      return res.status(401).json({ ok: false, code: 'E_AUTH', msg: '用户名或密码错误' });
-    }
-
-    auth.clearLoginFailure(ip, 'login');
-    if (deviceId) auth.registerTrustedDevice(user, String(deviceId), String(req.headers['user-agent'] || ''));
-    const { token, maxAgeSec } = auth.createSession(user.username, { remember: remember !== false });
-    setSessionCookie(res, token, maxAgeSec);
-    audit.write({ action: 'auth.login_ok', username: user.username, ip, remember: !!remember });
-    res.json({
-      ok: true,
-      username: user.username,
-      scopes: user.scopes || [],
-      maxAgeSec,
-      trustedDevice: deviceId ? auth.isTrustedDevice(user, String(deviceId)) : false,
-    });
-  });
-
-  // 注册（内网自助）：首个账号免邀请码且自动为 admin；之后需管理员发放的邀请码
-  app.post('/api/auth/register', (req, res) => {
-    if (!guardAuthRate(req, res, 'register')) return;
-    const ip = auth.getClientIp(req);
-    const { username, password, inviteCode, deviceId } = req.body || {};
-    const bootstrap = auth.isBootstrap;
-    if (!bootstrap && !auth.verifyInviteCode(inviteCode)) {
-      auth.recordLoginFailure(ip, 'register');
-      audit.write({ action: 'auth.register_failed', username: String(username || ''), ip, reason: 'invite' });
-      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '邀请码不正确或未开放注册（找管理员要邀请码）' });
-    }
-    try {
-      const { user, recoveryCode, isFirstUser } = auth.createUser({
-        username,
-        password,
-        deviceId: deviceId ? String(deviceId) : null,
-        ua: String(req.headers['user-agent'] || ''),
-      });
-      audit.write({ action: 'auth.register_ok', username: user.username, ip, scopes: user.scopes, bootstrap });
-      res.json({
-        ok: true,
-        username: user.username,
-        scopes: user.scopes,
-        recoveryCode, // 仅此一次展示
-        isFirstUser: !!isFirstUser,
-      });
-    } catch (err) {
-      return res.status(err.code === 'E_EXISTS' ? 409 : 400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
-    }
-  });
-
-  // 忘记密码：用恢复码重设（不需要旧密码）/ 管理员直接重置他人也走内部调用
-  app.post('/api/auth/reset', (req, res) => {
-    if (!guardAuthRate(req, res, 'reset')) return;
-    const ip = auth.getClientIp(req);
-    const { username, recoveryCode, newPassword, deviceId, mode } = req.body || {};
-    try {
-      const newRecovery =
-        mode === 'device'
-          ? auth.resetWithTrustedDevice(username, deviceId ? String(deviceId) : '', newPassword)
-          : auth.resetWithRecoveryCode(username, recoveryCode, newPassword);
-      auth.clearLoginFailure(ip, 'reset');
-      audit.write({ action: 'auth.reset_ok', username: String(username || ''), ip });
-      res.json({ ok: true, recoveryCode: newRecovery });
-    } catch (err) {
-      auth.recordLoginFailure(ip, 'reset');
-      audit.write({ action: 'auth.reset_failed', username: String(username || ''), ip, code: err.code });
-      const status =
-        err.code === 'E_AUTH' ? 401 : err.code === 'E_DENY' ? 403 : err.code === 'E_NOFILE' ? 404 : 400;
-      return res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
-    }
-  });
-
-  // 已登录改密码（需旧密码），返回新恢复码
-  app.post('/api/auth/password', auth.middleware('read'), (req, res) => {
-    const { oldPassword, newPassword } = req.body || {};
-    const username = req.auth.username || String(req.body?.username || '');
-    if (!username) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '缺少用户名' });
-    try {
-      const recoveryCode = auth.changePassword(username, String(oldPassword || ''), String(newPassword || ''));
-      audit.write({ action: 'auth.password_changed', username, ip: auth.getClientIp(req) });
-      res.json({ ok: true, recoveryCode });
-    } catch (err) {
-      return res.status(err.code === 'E_AUTH' ? 401 : 400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
-    }
-  });
 
   // ========== 匿名访客（任何内网用户打开网页即可发消息）==========
   app.post('/api/auth/guest', (req, res) => {
@@ -543,124 +450,24 @@ export function createServerApp(configPathArg) {
     res.json({ ok: true, actor, deviceId, label: dev?.label || '', scopes, maxAgeSec, loginMode: 'device' });
   });
 
-  app.get('/api/auth/policy', auth.middleware('admin'), (_req, res) => {
-    res.json({
-      ok: true,
-      openRegistration: auth.config.auth.openRegistration === true,
-      inviteCode: auth.getInviteCode(),
-      deviceLogin: auth.deviceLoginPolicy,
-    });
-  });
-
-  app.post('/api/auth/policy', auth.middleware('admin'), (req, res) => {
-    const body = req.body || {};
-    if (typeof body.openRegistration === 'boolean') auth.setOpenRegistration(body.openRegistration);
-    if (body.deviceLogin) auth.setDeviceLoginPolicy(body.deviceLogin);
-    audit.write({ action: 'auth.policy_updated', actor: req.auth.actor, policy: body });
-    res.json({
-      ok: true,
-      openRegistration: auth.config.auth.openRegistration === true,
-      inviteCode: auth.getInviteCode(),
-      deviceLogin: auth.deviceLoginPolicy,
-    });
-  });
-
-  // ========== 账号与邀请码管理（admin）==========
-  app.get('/api/auth/users', auth.middleware('admin'), (_req, res) => {
-    res.json({ ok: true, users: auth.listUsers() });
-  });
-
-  app.post('/api/auth/users/:name/reset', auth.middleware('admin'), (req, res) => {
-    const name = decodeURIComponent(req.params.name);
-    try {
-      const recoveryCode = auth.adminResetPassword(name, String(req.body?.newPassword || ''));
-      audit.write({ action: 'auth.admin_reset', username: name, actor: req.auth.actor });
-      res.json({ ok: true, recoveryCode });
-    } catch (err) {
-      return res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
-    }
-  });
-
-  app.delete('/api/auth/users/:name', auth.middleware('admin'), (req, res) => {
-    const name = decodeURIComponent(req.params.name);
-    if (name === req.auth.username) {
-      return res.status(400).json({ ok: false, code: 'E_DENY', msg: '不能删除自己' });
-    }
-    try {
-      auth.deleteUser(name);
-      audit.write({ action: 'auth.user_deleted', username: name, actor: req.auth.actor });
-      res.json({ ok: true });
-    } catch (err) {
-      return res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
-    }
-  });
-
-  app.get('/api/auth/invite', auth.middleware('admin'), (_req, res) => {
-    res.json({
-      ok: true,
-      inviteCode: auth.getInviteCode(),
-      openRegistration: auth.config.auth.openRegistration === true,
-      bootstrap: auth.isBootstrap,
-      registrationOpen: auth.registrationOpen,
-    });
-  });
-
-  app.post('/api/auth/invite', auth.middleware('admin'), (req, res) => {
-    const action = String(req.body?.action || 'rotate');
-    let code = auth.getInviteCode();
-    if (action === 'clear') {
-      auth.clearInviteCode();
-      code = null;
-    } else if (action === 'open') {
-      auth.setOpenRegistration(true);
-    } else if (action === 'close') {
-      auth.setOpenRegistration(false);
-    } else if (action === 'rotate') {
-      code = auth.rotateInviteCode();
-    }
-    audit.write({ action: 'auth.invite_updated', actor: req.auth.actor, mode: action });
-    res.json({
-      ok: true,
-      inviteCode: code,
-      openRegistration: auth.config.auth.openRegistration === true,
-      registrationOpen: auth.registrationOpen,
-    });
-  });
-
-  app.post('/api/auth/logout', (_req, res) => {
-    res.setHeader(
-      'Set-Cookie',
-      `${auth.cookieName}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`
-    );
-    res.json({ ok: true });
-  });
-
   app.get('/api/auth/me', (req, res) => {
     const result = auth.authenticateRequest(req, 'read');
     if (!result.ok) {
-      // 未登录时也要告诉前端「注册是否开放」，否则登录页无从判断该不该显示邀请码
       return res.status(401).json({
         ok: false,
         authenticated: false,
-        bootstrap: auth.isBootstrap,
-        registrationOpen: auth.registrationOpen,
-        openRegistration: auth.config.auth.openRegistration === true,
+        deviceLoginEnabled: auth.deviceLoginPolicy.enabled,
         rememberTtlDays: auth.config.auth.rememberTtlDays,
       });
     }
-    const user = result.username ? auth.getUser(result.username) : null;
     res.json({
       ok: true,
       authenticated: true,
       actor: result.actor,
-      username: result.username || null,
       isAdmin: (result.scopes || []).includes('admin'),
-      loginMode: String(result.username || '').startsWith('device:')
-        ? 'device'
-        : String(result.username || '').startsWith('guest:')
-          ? 'guest'
-          : 'account',
-      actorKind: result.guestId ? 'guest' : result.deviceId ? 'device' : 'account',
+      // 去账号化后只有两种浏览器身份：device（本机管理员）/ guest（未装 Agent 的访客）
+      loginMode: result.deviceId ? 'device' : 'guest',
+      actorKind: result.deviceId ? 'device' : 'guest',
       guestId: result.guestId || null,
       displayName: result.guestId
         ? (auth.getGuest(result.guestId)?.name || nameFromSeed(`guest:${result.guestId}`))
@@ -669,18 +476,14 @@ export function createServerApp(configPathArg) {
         ? avatarFor(`guest:${result.guestId}`)
         : result.deviceId
           ? avatarFor(`device:${result.deviceId}`)
-          : avatarFor(`user:${result.username || 'system'}`),
-      deviceId: String(result.username || '').startsWith('device:') ? String(result.username).slice(7) : null,
-      deviceLabel: String(result.username || '').startsWith('device:')
-        ? (config.devices.find((d) => d.deviceId === String(result.username).slice(7)) || {}).label || ''
+          : null,
+      deviceId: result.deviceId || null,
+      deviceLabel: result.deviceId
+        ? (config.devices.find((d) => d.deviceId === result.deviceId) || {}).label || ''
         : '',
       deviceLoginEnabled: auth.deviceLoginPolicy.enabled,
       scopes: result.scopes,
       clientIp: normalizeIp(req.socket?.remoteAddress),
-      bootstrap: auth.isBootstrap,
-      hasRecovery: !!(user && user.recovery && user.recovery.hash),
-      registrationOpen: auth.registrationOpen,
-      openRegistration: auth.config.auth.openRegistration === true,
       rememberTtlDays: auth.config.auth.rememberTtlDays,
     });
   });
@@ -766,7 +569,6 @@ export function createServerApp(configPathArg) {
       deviceToken,
       label,
       installBaseDir,
-      execEnabled: req.body?.execEnabled === true,
       expiresAt,
     });
 
@@ -840,9 +642,8 @@ export function createServerApp(configPathArg) {
     // 名字留空 -> 自动生成「形容词+名词」随机名（LocalSend 风格），写入后即固定
     const label = rawLabel || nameFromSeed(deviceIdForName);
     const installBaseDir = String(req.body?.installBaseDir || 'C:\\primary\\project\\locallink').trim();
-    // ADR-003：执行器默认关闭，只在新增设备时显式勾选才写进安装包
-    const execEnabled = req.body?.execEnabled === true || req.body?.execEnabled === 'true';
-    void execEnabled;
+    // 铁律 3（设计 07）：执行权限不再在安装时勾选，默认 receive-only，
+    // 由每台电脑随时在自己网页上切到「可执行命令」（presence=available）
     const wantZipDirect = req.body?.format === 'zip' || req.query.format === 'zip';
 
     const deviceId = deviceIdForName;
@@ -867,7 +668,6 @@ export function createServerApp(configPathArg) {
         deviceToken,
         label,
         installBaseDir,
-        execEnabled,
         expiresAt,
       });
 
@@ -877,12 +677,11 @@ export function createServerApp(configPathArg) {
         deviceId,
         label,
         installBaseDir,
-        execEnabled,
       });
       broadcastSse('device.added', { deviceId, label, online: false });
 
       if (wantZipDirect) {
-        const pkg = buildAgentInstallZip({ config, deviceId, deviceToken, label, installBaseDir, execEnabled });
+        const pkg = buildAgentInstallZip({ config, deviceId, deviceToken, label, installBaseDir });
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader('X-Device-Id', deviceId);
         res.setHeader(
@@ -1143,7 +942,6 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       deviceToken: sess.deviceToken,
       label: sess.label,
       installBaseDir: sess.installBaseDir,
-      execEnabled: sess.execEnabled,
     });
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(scriptBuffer);
@@ -1169,7 +967,6 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       deviceToken: sess.deviceToken,
       label: sess.label,
       installBaseDir: sess.installBaseDir,
-      execEnabled: sess.execEnabled,
     });
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(pkg.filename)}`);
@@ -1271,7 +1068,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   });
 
   // P2 受控远程执行（需 exec scope；浏览器会话 scope=admin 亦可，全量审计）
-  // ADR-003：服务端不提供"远程开关"，被控端 config.json 里 execEnabled=false 时一律 E_DENY
+  // 铁律 3：执行闸门唯一以「本机实时 presence」为准——默认 receive-only，本机网页可随时一键开启
   app.post('/api/devices/:deviceId/exec', auth.middleware('exec'), async (req, res) => {
     const { deviceId } = req.params;
     const { shell = 'powershell', script, timeoutMs = 30000, workDir = '' } = req.body || {};
@@ -1427,7 +1224,9 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         .json({ ok: false, code: 'E_DENY', msg: '「允许远程执行」只能在这台机器上自己开启（管理员只能关闭）' });
     }
 
-    const ttlMinutes = Number(req.body?.ttlMinutes) >= 0 ? Number(req.body.ttlMinutes) : 120;
+    // ttlMinutes=0 表示常驻有效，直到本机主动切回（默认）；正数则为限时自动回退
+    const ttlMinutes =
+      Number(req.body?.ttlMinutes) >= 0 ? Number(req.body.ttlMinutes) : 0;
     try {
       const data = await hub.sendRpc(deviceId, 'presence.set', { mode, ttlMinutes }, 8000);
       hub.setPresence(deviceId, data?.mode || mode, data?.expiresAt || 0);

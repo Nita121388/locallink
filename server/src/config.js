@@ -36,16 +36,10 @@ export function loadConfig(configPathArg) {
     heartbeatSec: Number(raw.heartbeatSec || 15),
     rpcTimeoutMs: Number(raw.rpcTimeoutMs || 15000),
     transferTokenTtlSec: Number(raw.transferTokenTtlSec || 1800),
-    admin: {
-      username: raw.admin?.username || 'admin',
-      passwordSalt: raw.admin?.passwordSalt || '',
-      passwordHash: raw.admin?.passwordHash || '',
-      sessionTtlHours: Number(raw.admin?.sessionTtlHours || 12),
-    },
     apiTokens: Array.isArray(raw.apiTokens) ? raw.apiTokens : [],
     devices: Array.isArray(raw.devices) ? raw.devices : [],
-    // 账号体系（v1.1）：users[] 为主，legacy admin.* 仅作迁移与兼容
-    users: Array.isArray(raw.users) ? raw.users : [],
+    // 去账号化（设计 07）：账号体系已移除；旧 config.json 残留的 users/admin 字段直接忽略
+    users: [],
     auth: raw.auth && typeof raw.auth === 'object' ? raw.auth : {},
   };
 }

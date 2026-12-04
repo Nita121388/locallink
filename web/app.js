@@ -31,8 +31,12 @@ export async function api(url, opts = {}) {
     ...opts,
   });
   if (res.status === 401) {
-    showLogin();
-    throw new Error('未登录或会话已过期');
+    // 去账号化（铁律 1）：会话失效时静默重走「探测本机 agent 免登 → 访客」，绝不弹登录框
+    if (!opts._reauth) {
+      const reOk = await reauthenticate();
+      if (reOk) return api(url, { ...opts, _reauth: true });
+    }
+    throw new Error('会话已失效，请刷新页面重试');
   }
   let json = null;
   try {
@@ -48,50 +52,16 @@ export async function api(url, opts = {}) {
   return json;
 }
 
-// ---------------------------------------------------------------- 本机凭证（免记忆）
-
-const LS_DEVICE = 'locallink_device_id';
-const LS_LAST_USER = 'locallink_last_user';
-const recoveryKey = (u) => `locallink_recovery_${u}`;
-
-/** 本机设备指纹：浏览器生成一次并存 localStorage，用于「免密重置」与登录登记 */
-function deviceId() {
-  let id = localStorage.getItem(LS_DEVICE);
-  if (!id) {
-    id = 'dev-' + (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
-    localStorage.setItem(LS_DEVICE, id);
-  }
-  return id;
-}
-
-/** 恢复码自动存在本机：忘记密码时不用手抄 */
-function rememberRecovery(username, code) {
-  if (!username || !code) return;
-  try {
-    localStorage.setItem(recoveryKey(username), code);
-    localStorage.setItem(LS_LAST_USER, username);
-  } catch {
-    // 隐私模式下忽略
-  }
-}
-
-function savedRecovery(username) {
-  try {
-    return localStorage.getItem(recoveryKey(username)) || '';
-  } catch {
-    return '';
-  }
-}
-
 // ---------------------------------------------------------------- 本机 agent 探测 + 设备免登录
 
 const IDENTITY_PORTS = [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
 
 /**
- * 探测同机 agent（只监听 127.0.0.1）。命中即可拿到 deviceId + webLoginKey，
+ * 探测同机全部 agent（只监听 127.0.0.1）。命中即可拿到 deviceId + webLoginKey，
  * 这是唯一不被 NAT 干扰的「本机」证据，也是免登录凭据。
+ * 同机可能跑多个 agent 实例（连不同服务端）：全部探测出来，逐个尝试 device-login。
  */
-async function probeLocalAgent() {
+async function probeLocalAgents() {
   const probes = IDENTITY_PORTS.map(async (port) => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 600);
@@ -107,7 +77,25 @@ async function probeLocalAgent() {
     }
   });
   const results = await Promise.all(probes);
-  return results.find(Boolean) || null;
+  return results.filter(Boolean);
+}
+
+/** 已探测到的同机 agent 身份列表（端口顺序） */
+let localAgentIdentities = [];
+
+/** 逐个尝试用同机 agent 换会话；返回 device-login 成功的那个身份（即接入本服务端的「本机」） */
+async function deviceLoginAnyAgent() {
+  for (const identity of localAgentIdentities) {
+    try {
+      await deviceLogin(identity);
+      store.state.loopbackDeviceId = identity.deviceId;
+      store.state.agentIdentity = identity;
+      return identity;
+    } catch {
+      // 该 agent 连的是别的服务端（device-login 401）：继续试下一个
+    }
+  }
+  return null;
 }
 
 /** 免登录：拿本机 agent 提供的凭据换会话 */
@@ -157,113 +145,70 @@ async function ensureGuestSession() {
   }
 }
 
-// ---------------------------------------------------------------- 登录 / 注册 / 忘记密码
+// ---------------------------------------------------------------- 自动建立身份（去账号化）
 
-function showAuthPanel(name) {
-  for (const btn of $('auth-tabs').children) btn.classList.toggle('active', btn.dataset.panel === name);
-  for (const panel of ['login', 'register', 'forgot']) {
-    const node = $(`auth-${panel}`);
-    if (node) node.classList.toggle('hidden', panel !== name);
+/** 刷新本机 agent 身份列表；命中即标记「本机已装 Agent」 */
+async function detectAgent() {
+  localAgentIdentities = await probeLocalAgents();
+  if (localAgentIdentities.length) {
+    store.state.agentPresent = true;
+    if (!store.state.agentIdentity) store.state.agentIdentity = localAgentIdentities[0];
   }
-  for (const id of ['login-error', 'reg-error', 'forgot-error']) {
-    const box = $(id);
-    if (box) box.classList.add('hidden');
-  }
+  return localAgentIdentities;
 }
 
-function showLogin(hint) {
-  $('login-overlay').classList.remove('hidden');
-  showAuthPanel(hint === 'register' ? 'register' : 'login');
-  const lastUser = localStorage.getItem(LS_LAST_USER);
-  if (lastUser && !$('login-user').value) $('login-user').value = lastUser;
-  if (hint === 'register') {
-    $('reg-hint').textContent = '首次使用：创建第一个账号即为管理员，无需邀请码。';
-    $('reg-invite').parentElement.classList.add('hidden');
-  }
-  applyRegistrationMode();
+async function fetchMe() {
+  return fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
 }
 
-/** 开放注册时隐藏邀请码输入，否则显示 */
-function applyRegistrationMode() {
-  const open = store.state.registrationOpen;
-  const bootstrap = store.state.bootstrap;
-  const inviteField = $('reg-invite').parentElement;
-  inviteField.classList.toggle('hidden', bootstrap || open);
-  if (!bootstrap) {
-    $('reg-hint').textContent = open
-      ? '开放注册：只需用户名和密码，注册后权限为「读 + 传文件」（远程执行需管理员授权）。'
-      : '需要管理员发放的邀请码才能注册。';
+/**
+ * 会话建立顺序（设计 07 铁律 1/2）：
+ *   1. 本机装了 Agent 且能自证 -> device-login（自动管理员，免密）
+ *   2. 否则 -> 匿名访客会话（可发文本/隔离文件，不弹登录框）
+ */
+async function establishSession() {
+  await detectAgent();
+  let me = await fetchMe();
+  if ((!me.authenticated || me.loginMode === 'guest') && me.deviceLoginEnabled !== false) {
+    const hit = await deviceLoginAnyAgent();
+    if (hit) me = await fetchMe();
   }
+  if (!me.authenticated) {
+    await ensureGuestSession();
+    me = await fetchMe();
+  }
+  return me;
 }
 
-function hideLogin() {
-  $('login-overlay').classList.add('hidden');
-}
-
-let lastRecoveryUser = '';
-function showRecoveryCode(code, title, username) {
-  $('recovery-code').textContent = code;
-  document.querySelector('#recovery-overlay .modal-head h2').textContent = title || '🔑 恢复码（已自动保存在本机）';
-  if (username) {
-    lastRecoveryUser = username;
-    rememberRecovery(username, code);
-  }
-  $('recovery-overlay').classList.remove('hidden');
+/** 401 后静默重认证（绝不弹登录框）；成功返回 true */
+let reauthing = null;
+async function reauthenticate() {
+  if (reauthing) return reauthing;
+  reauthing = (async () => {
+    try {
+      const me = await establishSession();
+      if (!me || !me.authenticated) return false;
+      await onLoggedIn(me);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      reauthing = null;
+    }
+  })();
+  return reauthing;
 }
 
 async function boot() {
   try {
-    let me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-    store.state.registrationOpen = !!me.registrationOpen;
-    store.state.bootstrap = !!me.bootstrap;
-    if (me.rememberTtlDays) $('remember-label').textContent = `记住我（${me.rememberTtlDays} 天免登录）`;
-
-    // 无论当前是否已登录，都先探测本机 agent：横幅的「已接入/未接入」必须以此为准，
-    // 否则「已登录账号 + 本机装了 agent」会误报“尚未接入”（真实踩过的 bug）。
-    const identity = await probeLocalAgent();
-    if (identity) {
-      store.state.agentPresent = true;
-      store.state.agentIdentity = identity;
-      store.state.loopbackDeviceId = identity.deviceId;
-    }
-
-    // 未登录时：装了 agent 就免登录进工作台；没有 agent 就以匿名访客身份进入
-    if (!me.authenticated) {
-      if (identity && me.deviceLoginEnabled !== false) {
-        try {
-          await deviceLogin(identity);
-          me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-        } catch (err) {
-          console.warn('设备免登录未生效:', err.message);
-        }
-      }
-      if (!me.authenticated) {
-        await ensureGuestSession();
-        me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-      }
-    }
-
-    // 铁律 2：本机连服即管理员。已有「访客」会话且本机 agent 在线时，自动升级为设备管理员；
-    // 账号会话是显式登录，不覆盖。
-    if (me.authenticated && me.loginMode === 'guest' && identity && me.deviceLoginEnabled !== false) {
-      try {
-        await deviceLogin(identity);
-        const upgraded = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-        if (upgraded && upgraded.authenticated && upgraded.loginMode === 'device') {
-          me = upgraded;
-        }
-      } catch (err) {
-        console.warn('访客会话升级为设备身份失败（保持访客）:', err.message);
-      }
-    }
-
-    if (!me.authenticated) {
-      showLogin(me.bootstrap ? 'register' : 'login');
+    const me = await establishSession();
+    if (!me || !me.authenticated) {
+      toast('无法建立会话：请确认服务端在线，或在本机安装 Agent', 'error');
       return;
     }
-    onLoggedIn(me);
-  } catch {
-    showLogin();
+    await onLoggedIn(me);
+  } catch (err) {
+    toast(`初始化失败：${err.message}`, 'error');
   }
 }
 
@@ -281,19 +226,16 @@ function startGuestUpgradeWatch() {
       guestUpgradeTimer = null;
       return;
     }
-    const identity = await probeLocalAgent();
-    if (!identity) return;
-    try {
-      await deviceLogin(identity);
-      const fresh = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-      if (fresh && fresh.authenticated && fresh.loginMode === 'device') {
-        clearInterval(guestUpgradeTimer);
-        guestUpgradeTimer = null;
-        await onLoggedIn(fresh);
-        toast('已识别本机 Agent，自动切换为管理员身份', 'info');
-      }
-    } catch {
-      // device-login 未生效（如设备未登记/离线）：下次巡检再试
+    localAgentIdentities = await probeLocalAgents();
+    if (!localAgentIdentities.length) return;
+    const hit = await deviceLoginAnyAgent();
+    if (!hit) return;
+    const fresh = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
+    if (fresh && fresh.authenticated && fresh.loginMode === 'device') {
+      clearInterval(guestUpgradeTimer);
+      guestUpgradeTimer = null;
+      await onLoggedIn(fresh);
+      toast('已识别本机 Agent，自动切换为管理员身份', 'info');
     }
   }, 8000);
 }
@@ -320,34 +262,48 @@ function renderAuthBadge() {
       badge.textContent = `💻 ${label}`;
       badge.title = '本机设备身份（免登录，未授予管理员）';
     }
-  } else if (me.actorKind === 'guest') {
+  } else {
     badge.className = 'pill auth-badge guest-badge';
     badge.textContent = `👤 访客 · ${me.displayName || '未命名'}`;
-    badge.title = '匿名访客：可发文本与隔离文件，仅能删除自己发出的消息';
-  } else {
-    badge.className = 'pill auth-badge';
-    badge.textContent = `🔑 ${me.username || me.actor || ''}`;
-    badge.title = '已登录账号';
+    badge.title = '匿名访客：可发文本与隔离文件（点我改名片）';
   }
 }
+
+// 访客名片：点顶栏徽标即可改名 / 换头像（不引入账号体系）
+$('auth-badge').onclick = async () => {
+  const me = store.state.me;
+  if (!me || me.loginMode !== 'guest') return;
+  const name = window.prompt('给自己起个名字（1-24 字）', me.displayName || '');
+  if (name === null) return;
+  const rotate = window.confirm('要顺便换一个头像吗？\n（确定=换头像，取消=只改名字）');
+  try {
+    const data = await api('/api/auth/guest/profile', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim(), rotateAvatar: rotate }),
+    });
+    store.state.me = { ...me, displayName: data.name, avatar: data.avatar };
+    if (data.name) localStorage.setItem('locallink_guest_name', data.name);
+    renderAuthBadge();
+    renderTimeline();
+    toast('已更新访客名片', 'info');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
 
 async function onLoggedIn(me) {
   store.state.me = me;
   store.state.isAdmin = (me.scopes || []).includes('admin');
-  store.state.registrationOpen = !!me.registrationOpen;
-  store.state.bootstrap = !!me.bootstrap;
-  if (me.username && !String(me.username).startsWith('device:')) localStorage.setItem(LS_LAST_USER, me.username);
-  // 设备免登录：把本机设备固定为首选
+  // 设备免登录：把本机设备固定为首选（唯一「本机」依据）
   if (me.loginMode === 'device' && me.deviceId) {
     store.state.loopbackDeviceId = me.deviceId;
     store.state.deviceLogin = true;
   }
   store.state.clientIp = me.clientIp || '';
-  // 顶栏身份徽标：管理员 / 访客 / 账号，醒目可辨
+  // 顶栏身份徽标：管理员（本机）/ 访客
   renderAuthBadge();
   $('client-ip').textContent = me.clientIp ? `出口 IP: ${me.clientIp}` : '';
   document.querySelectorAll('.admin-only').forEach((n) => n.classList.toggle('hidden', !store.state.isAdmin));
-  hideLogin();
   await Promise.all([
     refreshDevices(),
     store.state.isAdmin ? refreshTokens() : Promise.resolve(),
@@ -358,306 +314,6 @@ async function onLoggedIn(me) {
   // 访客态时开启巡检：期间装好 Agent / Agent 上线，自动升级为设备管理员
   if (me.loginMode === 'guest') startGuestUpgradeWatch();
 }
-
-for (const btn of $('auth-tabs').children) {
-  btn.onclick = () => showAuthPanel(btn.dataset.panel);
-}
-
-const afterAuthSuccess = async () => {
-  const me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-  await onLoggedIn(me);
-};
-
-$('auth-login').onsubmit = async (ev) => {
-  ev.preventDefault();
-  const errBox = $('login-error');
-  errBox.classList.add('hidden');
-  try {
-    await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        username: $('login-user').value.trim(),
-        password: $('login-pass').value,
-        remember: $('login-remember').checked,
-        deviceId: deviceId(),
-      }),
-    });
-    await afterAuthSuccess();
-  } catch (err) {
-    errBox.textContent = err.message;
-    errBox.classList.remove('hidden');
-  }
-};
-
-$('auth-register').onsubmit = async (ev) => {
-  ev.preventDefault();
-  const errBox = $('reg-error');
-  errBox.classList.add('hidden');
-  const username = $('reg-user').value.trim();
-  const password = $('reg-pass').value;
-  const inviteEl = $('reg-invite');
-  const inviteCode = inviteEl.parentElement.classList.contains('hidden') ? '' : inviteEl.value.trim();
-  try {
-    const data = await api('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ username, password, inviteCode, deviceId: deviceId() }),
-    });
-    await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password, remember: true, deviceId: deviceId() }),
-    });
-    await afterAuthSuccess();
-    showRecoveryCode(data.recoveryCode, '🔑 账号已创建（恢复码已自动存在本机）', username);
-  } catch (err) {
-    errBox.textContent = err.message;
-    errBox.classList.remove('hidden');
-  }
-};
-
-const doReset = async (mode) => {
-  const errBox = $('forgot-error');
-  errBox.classList.add('hidden');
-  const username = $('forgot-user').value.trim();
-  if (!username) {
-    errBox.textContent = '请填写用户名';
-    errBox.classList.remove('hidden');
-    return;
-  }
-  try {
-    const data = await api('/api/auth/reset', {
-      method: 'POST',
-      body: JSON.stringify({
-        username,
-        newPassword: $('forgot-pass').value,
-        mode,
-        deviceId: deviceId(),
-        recoveryCode: mode === 'recovery' ? $('forgot-code').value.trim() : '',
-      }),
-    });
-    $('login-user').value = username;
-    $('login-pass').value = '';
-    showAuthPanel('login');
-    showRecoveryCode(data.recoveryCode, '🔑 密码已重设（恢复码已自动存在本机）', username);
-  } catch (err) {
-    errBox.textContent = err.message;
-    errBox.classList.remove('hidden');
-  }
-};
-
-// 主按钮 = 本机免密重置（不用记任何码）
-$('auth-forgot').onsubmit = (ev) => {
-  ev.preventDefault();
-  return doReset('device');
-};
-$('btn-forgot-recovery').onclick = () => doReset('recovery');
-$('btn-use-saved-recovery').onclick = () => {
-  const code = savedRecovery($('forgot-user').value.trim() || localStorage.getItem(LS_LAST_USER) || '');
-  if (!code) {
-    toast('本机没有保存过恢复码', 'error');
-    return;
-  }
-  $('forgot-code').value = code;
-  toast('已填入本机保存的恢复码', 'info');
-};
-
-$('btn-copy-recovery').onclick = async () => {
-  toast((await copyText($('recovery-code').textContent)) ? '恢复码已复制' : '复制失败', 'info');
-};
-$('btn-close-recovery').onclick = () => $('recovery-overlay').classList.add('hidden');
-
-// ---------------------------------------------------------------- 账号设置
-
-function showAccountPanel(name) {
-  for (const btn of $('account-tabs').children) btn.classList.toggle('active', btn.dataset.panel === name);
-  for (const panel of ['password', 'users', 'invite']) {
-    const node = $(`acc-${panel}`);
-    if (node) node.classList.toggle('hidden', panel !== name);
-  }
-  if (name === 'users') loadUsers();
-  if (name === 'invite') loadInviteCode();
-}
-
-async function loadInviteCode() {
-  try {
-    const data = await api('/api/auth/policy');
-    $('acc-invite-code').textContent = data.inviteCode || '（未生成，注册向所有人关闭）';
-    $('acc-open-registration').checked = !!data.openRegistration;
-    $('acc-device-login').checked = !!(data.deviceLogin && data.deviceLogin.enabled);
-  } catch (err) {
-    $('acc-invite-code').textContent = err.message;
-  }
-}
-
-async function loadUsers() {
-  const box = $('acc-user-list');
-  box.innerHTML = '';
-  try {
-    const data = await api('/api/auth/users');
-    for (const u of data.users) {
-      const row = el('div', { class: 'token-row' });
-      row.append(
-        el('span', { class: 'token-name', text: u.username }),
-        el('span', { class: 'muted small-text', text: (u.scopes || []).join(',') }),
-        el('span', { class: 'muted small-text', text: u.hasRecovery ? '有恢复码' : '无恢复码' })
-      );
-      const resetBtn = el('button', { class: 'icon-btn', type: 'button', title: '重置密码', text: '↻' });
-      resetBtn.onclick = async () => {
-        const pwd = window.prompt(`给 ${u.username} 设置新密码（至少 8 位），留空则随机生成：`, '');
-        if (pwd === null) return;
-        try {
-          const res = await api(`/api/auth/users/${encodeURIComponent(u.username)}/reset`, {
-            method: 'POST',
-            body: JSON.stringify({ newPassword: pwd || `Ll-${Math.random().toString(36).slice(2, 10)}!` }),
-          });
-          showRecoveryCode(res.recoveryCode, `🔑 ${u.username} 的新恢复码`);
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      };
-      const delBtn = el('button', { class: 'icon-btn', type: 'button', title: '删除账号', text: '✕' });
-      delBtn.onclick = async () => {
-        if (!window.confirm(`删除账号 ${u.username}？`)) return;
-        try {
-          await api(`/api/auth/users/${encodeURIComponent(u.username)}`, { method: 'DELETE' });
-          toast('已删除', 'info');
-          loadUsers();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      };
-      row.append(resetBtn, delBtn);
-      box.appendChild(row);
-    }
-  } catch (err) {
-    box.appendChild(el('div', { class: 'muted small-text', text: err.message }));
-  }
-}
-
-for (const btn of $('account-tabs').children) {
-  btn.onclick = () => showAccountPanel(btn.dataset.panel);
-}
-$('btn-account').onclick = async () => {
-  if (store.state.me?.actorKind === 'guest') {
-    const me = store.state.me;
-    const name = window.prompt('给自己起个名字（1-24 字）', me.displayName || '');
-    if (name === null) return;
-    const rotate = window.confirm('要顺便换一个头像吗？\n（确定=换头像，取消=只改名字）');
-    try {
-      const data = await api('/api/auth/guest/profile', {
-        method: 'POST',
-        body: JSON.stringify({ name: name.trim(), rotateAvatar: rotate }),
-      });
-      store.state.me = { ...me, displayName: data.name, avatar: data.avatar };
-      if (data.name) localStorage.setItem('locallink_guest_name', data.name);
-      renderAuthBadge();
-      renderTimeline();
-      toast('已更新访客名片', 'info');
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-    return;
-  }
-  $('account-overlay').classList.remove('hidden');
-  showAccountPanel(store.state.isAdmin ? 'password' : 'password');
-};
-$('btn-account-close').onclick = () => $('account-overlay').classList.add('hidden');
-
-$('btn-acc-change-pass').onclick = async () => {
-  const errBox = $('acc-pass-error');
-  errBox.classList.add('hidden');
-  try {
-    const data = await api('/api/auth/password', {
-      method: 'POST',
-      body: JSON.stringify({ oldPassword: $('acc-old-pass').value, newPassword: $('acc-new-pass').value }),
-    });
-    $('acc-old-pass').value = '';
-    $('acc-new-pass').value = '';
-    showRecoveryCode(data.recoveryCode, '🔑 密码已修改（恢复码已自动存在本机）', store.state.me?.username);
-  } catch (err) {
-    errBox.textContent = err.message;
-    errBox.classList.remove('hidden');
-  }
-};
-
-$('btn-invite-rotate').onclick = async () => {
-  try {
-    const data = await api('/api/auth/invite', { method: 'POST', body: JSON.stringify({ action: 'rotate' }) });
-    $('acc-invite-code').textContent = data.inviteCode;
-    toast('已生成新邀请码（旧邀请码立即失效）', 'info');
-  } catch (err) {
-    toast(err.message, 'error');
-  }
-};
-$('acc-device-login').onchange = async () => {
-  const enabled = $('acc-device-login').checked;
-  try {
-    const data = await api('/api/auth/policy', {
-      method: 'POST',
-      body: JSON.stringify({ deviceLogin: { enabled } }),
-    });
-    toast(enabled ? '已开启设备免登录' : '已关闭设备免登录（需账号密码）', 'info');
-    $('acc-device-login').checked = !!(data.deviceLogin && data.deviceLogin.enabled);
-  } catch (err) {
-    $('acc-device-login').checked = !enabled;
-    toast(err.message, 'error');
-  }
-};
-
-$('acc-open-registration').onchange = async () => {
-  const open = $('acc-open-registration').checked;
-  try {
-    const data = await api('/api/auth/invite', {
-      method: 'POST',
-      body: JSON.stringify({ action: open ? 'open' : 'close' }),
-    });
-    store.state.registrationOpen = !!data.registrationOpen;
-    toast(open ? '已开放自助注册（任何人可注册，权限：读+传文件）' : '已关闭自助注册', 'info');
-    applyRegistrationMode();
-  } catch (err) {
-    $('acc-open-registration').checked = !open;
-    toast(err.message, 'error');
-  }
-};
-
-$('btn-invite-copy').onclick = async () => {
-  toast((await copyText($('acc-invite-code').textContent)) ? '邀请码已复制' : '复制失败', 'info');
-};
-
-$('btn-logout').onclick = async () => {
-  try {
-    await api('/api/auth/logout', { method: 'POST' });
-  } catch {
-    // 会话已失效也继续本地清理
-  }
-  // 不做整页 reload：直接清状态回登录页，避免与正在进行的请求/SSE 竞态
-  if (es) {
-    es.close();
-    es = null;
-  }
-  store.state.devices = [];
-  store.state.selectedDeviceId = null;
-  store.state.messages.clear();
-  store.state.transfers.clear();
-  store.state.skill = null;
-  store.state.tokens = [];
-  store.state.me = null;
-  store.state.isAdmin = false;
-  store.state.deviceStorage = null;
-  store.state.serverStorage = null;
-  renderAuthBadge();
-  const pillBtn = document.getElementById('btn-device-storage');
-  if (pillBtn) pillBtn.classList.add('hidden');
-  const clearBtn = document.getElementById('btn-clear-device');
-  if (clearBtn) clearBtn.classList.add('hidden');
-  const serverBar = document.getElementById('server-storage-bar');
-  if (serverBar) serverBar.classList.add('hidden');
-  $('device-view').classList.add('hidden');
-  $('no-device-hint').classList.remove('hidden');
-  $('recovery-overlay').classList.add('hidden');
-  $('account-overlay').classList.add('hidden');
-  renderAll();
-  showLogin('login');
-};
 
 // ---------------------------------------------------------------- 数据加载
 
@@ -953,6 +609,7 @@ function summarize(msg) {
 
 let viewSwitchEl = null;
 let modeSwitchEl = null;
+let presenceSwitchEl = null;
 
 function renderWorkspaceHead() {
   const dev = store.selectedDevice();
@@ -971,11 +628,23 @@ function renderWorkspaceHead() {
   badge.textContent = dev.online ? '在线' : '离线';
   badge.className = `pill ${dev.online ? 'online' : 'offline'}`;
 
+  // 自动识别本机（loopback 自证，唯一依据；无手动认领按钮）
   const isLocal = store.isLocalDevice(dev);
-  const manualLocal = dev.deviceId === store.state.localDeviceId;
   $('badge-local').classList.toggle('hidden', !isLocal);
-  $('btn-mark-local').textContent = manualLocal ? '取消本机' : '设为本机';
-  $('btn-mark-local').disabled = false;
+
+  // 本机执行权限分段开关（只建一次；显示与否由下方本机判定控制）
+  if (!presenceSwitchEl) {
+    presenceSwitchEl = segmentedTabs(
+      [
+        { value: 'receive-only', label: '仅收发文本/文件' },
+        { value: 'available', label: '可执行命令' },
+      ],
+      'receive-only',
+      (v) => setPresence(v),
+      'segmented small presence-toggle'
+    );
+    $('presence-switch').appendChild(presenceSwitchEl);
+  }
 
   const meta = [
     dev.hostname ? `主机 ${dev.hostname}` : '',
@@ -1000,20 +669,22 @@ function renderWorkspaceHead() {
     presenceBadge.className = 'pill presence-receive';
   }
 
-  // 「允许远程执行」只有本机设备会话能开（管理员只能关）
-  const isThisDeviceSession = store.state.me?.loginMode === 'device' && store.state.me?.deviceId === dev.deviceId;
-  const canToggle = dev.online && (isThisDeviceSession || store.state.isAdmin);
-  const presenceBtn = $('btn-presence');
-  presenceBtn.classList.toggle('hidden', !canToggle);
-  if (canToggle) {
-    presenceBtn.textContent = presence === 'available' ? '关闭远程执行' : '允许远程执行';
-    presenceBtn.disabled = presence === 'available' ? false : !isThisDeviceSession;
-    presenceBtn.title =
-      presence === 'available'
-        ? '把本机切回「仅收件」'
-        : isThisDeviceSession
-          ? '允许其他电脑对本机执行命令（默认 120 分钟后自动关闭）'
-          : '「允许远程执行」只能在这台机器自己的网页上开启';
+  // 铁律 3（设计 07）：本机随时自选执行权限
+  // - 本机在线且是本机自己的会话：显示二选一分段开关（切换持久生效，随时可切回）
+  // - 他人设备：只显示权限徽标；开着「可执行」时管理员可点「关闭执行」（安全阀，绝不显示替对方开启）
+  const isOwnDeviceSession = store.state.me?.loginMode === 'device' && store.state.me?.deviceId === dev.deviceId;
+  const presenceBtnOff = $('btn-presence-off');
+  if (dev.online && isLocal && isOwnDeviceSession) {
+    presenceBadge.classList.add('hidden');
+    $('presence-switch').classList.remove('hidden');
+    for (const btn of presenceSwitchEl.children) {
+      btn.classList.toggle('active', btn.dataset.value === presence);
+    }
+    presenceBtnOff.classList.add('hidden');
+  } else {
+    $('presence-switch').classList.add('hidden');
+    const canForceOff = dev.online && presence === 'available' && store.state.isAdmin && !isOwnDeviceSession;
+    presenceBtnOff.classList.toggle('hidden', !canForceOff);
   }
 
   const rm = $('btn-remove-device');
@@ -1055,6 +726,27 @@ function renderWorkspaceHead() {
 
   // 双端占用胶囊（防抖拉取，访客自动隐藏）
   scheduleDeviceStorageRefresh();
+}
+
+/** 本机切换执行权限（仅收发文本/文件 ↔ 可执行命令，ttlMinutes:0 持久生效，随时可切回） */
+async function setPresence(mode) {
+  const dev = store.selectedDevice();
+  if (!dev || (mode !== 'available' && mode !== 'receive-only')) return;
+  if ((dev.presence || 'receive-only') === mode) return;
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/presence`, {
+      method: 'POST',
+      body: JSON.stringify({ mode, ttlMinutes: 0 }),
+    });
+    store.upsertDevice({ ...dev, presence: data.presence, presenceExpiresAt: data.expiresAt });
+    renderWorkspaceHead();
+    renderDevices();
+    renderComposerMode();
+    toast(mode === 'available' ? '已切换为「可执行命令」，随时可切回' : '已切换为「仅收发文本/文件」', 'info');
+  } catch (err) {
+    toast(err.message, 'error');
+    renderWorkspaceHead();
+  }
 }
 
 function renderViewSwitch() {
@@ -1924,24 +1616,19 @@ store.on('guide', renderGuideState);
 
 $('btn-refresh-devices').onclick = () => refreshDevices().then(renderDevices).catch((e) => toast(e.message, 'error'));
 
-$('btn-presence').onclick = async () => {
+// 他人设备开着「可执行」时：管理员只能替它关闭（安全阀），绝不能替对方开启
+$('btn-presence-off').onclick = async () => {
   const dev = store.selectedDevice();
   if (!dev) return;
-  const target = (dev.presence || 'receive-only') === 'available' ? 'receive-only' : 'available';
   try {
     const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/presence`, {
       method: 'POST',
-      body: JSON.stringify({ mode: target, ttlMinutes: 120 }),
+      body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
     });
     store.upsertDevice({ ...dev, presence: data.presence, presenceExpiresAt: data.expiresAt });
     renderWorkspaceHead();
     renderDevices();
-    toast(
-      data.presence === 'available'
-        ? '已允许远程执行（120 分钟后自动关闭）'
-        : '已切换为仅收件模式（仍可收文本/文件）',
-      'info'
-    );
+    toast(`已替 ${dev.label || dev.deviceId} 切回「仅收发文本/文件」`, 'info');
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -1962,16 +1649,6 @@ $('btn-rename-device').onclick = async () => {
   } catch (err) {
     toast(err.message, 'error');
   }
-};
-
-$('btn-mark-local').onclick = () => {
-  const dev = store.selectedDevice();
-  if (!dev) return;
-  const isLocal = dev.deviceId === store.state.localDeviceId;
-  store.setLocalDevice(isLocal ? '' : dev.deviceId);
-  renderDevices();
-  renderWorkspaceHead();
-  toast(isLocal ? '已取消本机标记' : `已将 ${dev.label} 标记为本机`, 'info');
 };
 
 $('btn-remove-device').onclick = async () => {

@@ -7,55 +7,7 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- 登录 / 注册 / 忘记密码 -->
-  <div id="login-overlay" class="overlay hidden">
-    <div class="login-card">
-      <h1>LocalLink</h1>
-      <p class="muted small-text" style="margin:0 0 4px;">内网设备自连传输通道</p>
-
-      <div class="segmented small" id="auth-tabs">
-        <button type="button" data-panel="login" class="active">登录</button>
-        <button type="button" data-panel="register">注册</button>
-        <button type="button" data-panel="forgot">忘记密码</button>
-      </div>
-
-      <form id="auth-login" class="auth-panel">
-        <label><span>用户名</span><input id="login-user" type="text" value="admin" autocomplete="username" required /></label>
-        <label><span>密码</span><input id="login-pass" type="password" autocomplete="current-password" required /></label>
-        <label class="remember-row"><input id="login-remember" type="checkbox" checked /><span id="remember-label">记住我（一年免登录）</span></label>
-        <div id="login-error" class="error-msg hidden"></div>
-        <button type="submit" class="btn primary full">登录</button>
-      </form>
-
-      <form id="auth-register" class="auth-panel hidden">
-        <label><span>用户名</span><input id="reg-user" type="text" placeholder="3-32 位字母/数字/._-" autocomplete="username" /></label>
-        <label><span>密码</span><input id="reg-pass" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
-        <label><span>邀请码</span><input id="reg-invite" type="text" placeholder="向管理员索取（首个账号留空）" /></label>
-        <div id="reg-error" class="error-msg hidden"></div>
-        <button type="submit" class="btn primary full">注册并登录</button>
-        <p class="muted small-text" id="reg-hint" style="margin:0;">注册成功后会显示一次性恢复码，请务必保存（忘记密码时要用）。</p>
-      </form>
-
-      <form id="auth-forgot" class="auth-panel hidden">
-        <label><span>用户名</span><input id="forgot-user" type="text" autocomplete="username" /></label>
-        <label><span>新密码</span><input id="forgot-pass" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
-        <div id="forgot-error" class="error-msg hidden"></div>
-        <button type="submit" class="btn primary full">一键重设（本机免密）</button>
-        <p class="muted small-text" id="forgot-device-hint" style="margin:0;">只要这台电脑以前登录过，就不需要任何码。</p>
-        <details class="advanced">
-          <summary>换电脑了 / 本机没有登录记录？用恢复码</summary>
-          <label class="field"><span>恢复码（XXXX-XXXX-XXXX-XXXX）</span><input id="forgot-code" type="text" placeholder="可能已自动保存在本机" /></label>
-          <div class="row-2">
-            <button type="button" id="btn-use-saved-recovery" class="btn ghost small">用本机保存的码</button>
-            <button type="button" id="btn-forgot-recovery" class="btn ghost small">用恢复码重设</button>
-          </div>
-          <p class="muted small-text" style="margin:8px 0 0;">都没有？在服务器执行 <code>cd server &amp;&amp; npm run passwd -- --user &lt;用户名&gt;</code>。</p>
-        </details>
-      </form>
-    </div>
-  </div>
-
-  <!-- 顶栏 -->
+  <!-- 顶栏（去账号化：无登录/账号/退出按钮） -->
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot"></span>
@@ -65,9 +17,7 @@
     <div class="topbar-actions">
       <span id="sse-status" class="pill offline">未连接</span>
       <span id="auth-badge" class="pill auth-badge hidden" title=""></span>
-      <button id="btn-toggle-guide" class="btn ghost small" title="AI Skill 安装引导">🧩 Skill</button>
-      <button id="btn-account" class="btn ghost small" title="账号设置">👤 账号</button>
-      <button id="btn-logout" class="btn ghost small">退出</button>
+      <button id="btn-toggle-guide" class="btn ghost small admin-only hidden" title="AI Skill 安装引导">🧩 Skill</button>
     </div>
   </header>
 
@@ -117,9 +67,9 @@
           </div>
           <div class="ws-actions">
             <div id="view-switch"></div>
-            <button id="btn-presence" class="btn ghost small hidden" title="允许/禁止远程执行命令">允许远程执行</button>
+            <div id="presence-switch" class="hidden"></div>
+            <button id="btn-presence-off" class="btn danger small hidden" title="替它切回「仅收发文本/文件」（安全阀，不能替对方开启执行）">关闭执行</button>
             <button id="btn-rename-device" class="btn ghost small" title="换一个随机名（形容词+名词）">🎲 换名</button>
-            <button id="btn-mark-local" class="btn ghost small" title="标记/取消本机">设为本机</button>
             <button id="btn-remove-device" class="btn danger small hidden">移除</button>
           </div>
         </div>
@@ -218,68 +168,6 @@
       <div id="install-guide" class="install-guide"></div>
     </aside>
   </main>
-
-  <!-- 恢复码展示（只显示一次） -->
-  <div id="recovery-overlay" class="overlay hidden">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>🔑 请保存恢复码</h2>
-      </div>
-      <p class="muted small-text" style="margin-top:-6px;">忘记密码时用它自助重设。只显示这一次，请存在密码管理器或截图保存。</p>
-      <pre id="recovery-code" class="recovery-code"></pre>
-      <div class="row-2">
-        <button id="btn-copy-recovery" class="btn ghost small" type="button">复制恢复码</button>
-        <button id="btn-close-recovery" class="btn primary small" type="button">我已保存</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 账号设置 -->
-  <div id="account-overlay" class="overlay hidden">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>账号设置</h2>
-        <button id="btn-account-close" class="btn ghost small">关闭</button>
-      </div>
-      <div class="segmented small" id="account-tabs">
-        <button type="button" data-panel="password" class="active">修改密码</button>
-        <button type="button" data-panel="users" class="admin-only">用户管理</button>
-        <button type="button" data-panel="invite" class="admin-only">注册设置</button>
-      </div>
-
-      <div id="acc-password" class="auth-panel">
-        <label class="field"><span>当前密码</span><input id="acc-old-pass" type="password" /></label>
-        <label class="field"><span>新密码（至少 8 位）</span><input id="acc-new-pass" type="password" /></label>
-        <div id="acc-pass-error" class="error-msg hidden"></div>
-        <button id="btn-acc-change-pass" class="btn primary full" type="button">修改密码</button>
-        <p class="muted small-text" style="margin-bottom:0;">修改后旧密码与所有旧会话立即失效，并会显示新的恢复码。</p>
-      </div>
-
-      <div id="acc-users" class="auth-panel hidden">
-        <div id="acc-user-list" class="token-list"></div>
-        <p class="muted small-text" style="margin-bottom:0;">重置密码会生成新密码并显示新恢复码。</p>
-      </div>
-
-      <div id="acc-invite" class="auth-panel hidden">
-        <label class="switch-row">
-          <input id="acc-device-login" type="checkbox" />
-          <span>设备免登录</span>
-          <span class="muted small-text">装了 agent 的电脑打开网页即以本机身份进入，无需密码</span>
-        </label>
-        <label class="switch-row">
-          <input id="acc-open-registration" type="checkbox" />
-          <span>开放自助注册</span>
-          <span class="muted small-text">任何人打开网页即可注册（权限：读 + 传文件）</span>
-        </label>
-        <p class="muted small-text">关闭时用下面的邀请码控制谁能注册。</p>
-        <pre id="acc-invite-code" class="recovery-code">—</pre>
-        <div class="row-2">
-          <button id="btn-invite-rotate" class="btn ghost small" type="button">生成/轮换邀请码</button>
-          <button id="btn-invite-copy" class="btn ghost small" type="button">复制邀请码</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <!-- 本设备交互数据与清理 -->
   <div id="device-storage-overlay" class="overlay hidden">

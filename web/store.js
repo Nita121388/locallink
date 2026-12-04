@@ -5,7 +5,6 @@
  * 视图（app.js）订阅事件后整块重渲染，避免手写细粒度 diff。
  */
 
-const LS_SELF_DEVICE = 'locallink_self_device_id';
 const LS_VIEW_MODE = 'locallink_view_mode';
 const LS_GUIDE_OPEN = 'locallink_guide_open';
 const LS_READ_TS = 'locallink_read_ts';
@@ -42,11 +41,10 @@ export const state = {
   isAdmin: false,
   devices: [],
   selectedDeviceId: null,
-  localDeviceId: localStorage.getItem(LS_SELF_DEVICE) || '',
-  loopbackDeviceId: '', // 同机 agent 自证（免登录来源），最高可信度
+  loopbackDeviceId: '', // 同机 agent 通过 127.0.0.1 自证（唯一、自动的本机识别依据）
+  agentPresent: false,
+  agentIdentity: null,
   deviceLogin: false,
-  registrationOpen: false,
-  bootstrap: false,
   viewMode: localStorage.getItem(LS_VIEW_MODE) || 'chat',
   guideOpen: localStorage.getItem(LS_GUIDE_OPEN) !== '0',
   messages: new Map(), // deviceId -> message[]
@@ -75,8 +73,8 @@ export function selectedDevice() {
 }
 
 const byLocalThenOnline = (a, b) => {
-  const aLocal = a.deviceId === state.localDeviceId ? 0 : 1;
-  const bLocal = b.deviceId === state.localDeviceId ? 0 : 1;
+  const aLocal = a.deviceId === state.loopbackDeviceId ? 0 : 1;
+  const bLocal = b.deviceId === state.loopbackDeviceId ? 0 : 1;
   if (aLocal !== bLocal) return aLocal - bLocal;
   if (!!a.online !== !!b.online) return a.online ? -1 : 1;
   return String(a.label || a.deviceId).localeCompare(String(b.label || b.deviceId), 'zh-CN');
@@ -110,40 +108,19 @@ export function removeDevice(deviceId) {
   emit('selected');
 }
 
-/** 是否判定为「本机」：手动标记优先，其次 remoteIp / localIps 与当前浏览器出口 IP 匹配 */
+/**
+ * 是否判定为「本机」：唯一依据是同机 Agent 通过 127.0.0.1 自证（loopbackDeviceId）。
+ * 已彻底去掉手动认领与 IP 猜测（内网 SNAT 下 IP 不可信）。
+ */
 export function isLocalDevice(dev) {
   if (!dev) return false;
-  // ① 手动标记优先
-  if (state.localDeviceId) return dev.deviceId === state.localDeviceId;
-  // ② 同机 agent 自证（127.0.0.1 探测，NAT 免疫）——最可靠
-  if (state.loopbackDeviceId) return dev.deviceId === state.loopbackDeviceId;
-  // ③ 仅当浏览器出口 IP 命中该设备的「本机网卡 IP」才算
-  //    注意：绝不能用 dev.remoteIp === clientIp —— 内网有 SNAT 时所有客户端 IP 相同，必然误判
-  if (!state.clientIp || !dev.online) return false;
-  return Array.isArray(dev.localIps) && dev.localIps.includes(state.clientIp);
+  return !!state.loopbackDeviceId && dev.deviceId === state.loopbackDeviceId;
 }
 
-/** 本机识别：手动标记优先，其次 remoteIp / localIps 与当前浏览器出口 IP 匹配 */
+/** 自动识别本机：只认 127.0.0.1 Agent 自证，命中即返回设备记录 */
 export function detectLocalDevice() {
-  // 与 isLocalDevice 保持同一套规则；绝不用 remoteIp（内网 SNAT 下所有客户端同 IP，必然误判）
-  if (state.localDeviceId) {
-    const manual = deviceById(state.localDeviceId);
-    if (manual) return manual;
-  }
-  if (state.loopbackDeviceId) {
-    return deviceById(state.loopbackDeviceId);
-  }
-  if (!state.clientIp) return null;
-  return state.devices.find((d) => d.online && Array.isArray(d.localIps) && d.localIps.includes(state.clientIp)) || null;
-}
-
-export function setLocalDevice(deviceId) {
-  state.localDeviceId = deviceId || '';
-  if (deviceId) localStorage.setItem(LS_SELF_DEVICE, deviceId);
-  else localStorage.removeItem(LS_SELF_DEVICE);
-  state.devices.sort(byLocalThenOnline);
-  emit('devices');
-  emit('selected');
+  if (!state.loopbackDeviceId) return null;
+  return deviceById(state.loopbackDeviceId);
 }
 
 export function selectDevice(deviceId) {

@@ -16,11 +16,15 @@
   "heartbeatSec": 15,
   "rpcTimeoutMs": 15000,
   "transferTokenTtlSec": 1800,
-  "admin": {
-    "username": "admin",
-    "passwordSalt": "REPLACE_WITH_INIT_CONFIG",
-    "passwordHash": "REPLACE_WITH_INIT_CONFIG",
-    "sessionTtlHours": 12
+  "auth": {
+    "deviceLogin": { "enabled": true, "scopes": ["read", "transfer", "exec", "admin"] },
+    "guest": {
+      "enabled": true,
+      "allowRead": false,
+      "ratePerMinute": 20,
+      "maxFileBytes": 209715200,
+      "dailyBytes": 2147483648
+    }
   },
   "apiTokens": [
     {

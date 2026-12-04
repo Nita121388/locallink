@@ -39,73 +39,42 @@ loginctl enable-linger "$USER"
 ```
 
 ### 2. 被控端 Windows（傻瓜式 1 步上线，零手改配置）
-1. 在浏览器打开 `https://192.168.11.15:8100` 登录，点击左侧 **「+ 新增安装包」** 输入机器名，下载生成的 `LocalLink-<机器名>.zip`（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
+1. 在任一已装 Agent 的电脑浏览器打开 `https://192.168.11.15:8100`（本机连服即自动管理员，无需登录），直接把生成的 `LocalLink-<机器名>.zip` 发给目标电脑（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
 2. 把该 `.zip` 拷到目标 Windows 电脑解压，**直接双击 `一键安装.bat`**（若弹管理员确认点“是”）。
 3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到 `C:\primary\project\locallink`、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
 
 
-## 参与者模型（设备 / 访客 / 账号）
+## 参与者模型（设备 / 访客；无账号）
 
 | 身份 | 来源 | 能做什么 | 头像/名字 |
 |---|---|---|---|
-| `device:xxx` | 装了 agent 的电脑，打开网页免登录 | 收文本/文件；**本机可开「允许远程执行」**；只能操作自己 | 安装时生成「打盹的水獭」+ emoji 头像 |
-| `guest:g-xxx` | 任何人打开网页即自动获得（不注册） | 发文本/文件到任意设备（**不可读、不可下载、不可执行**） | 首次自动生成，可改名、可换头像 |
-| `user:xxx` | 注册/管理员开的账号 | 跨机读写、管理设备与 Token | 同套头像规则 |
+| `device:xxx` | 装了 agent 的电脑，打开网页**自动管理员** | 跨设备读写、管理 Token/Skill；**本机可随时自选执行权限** | 安装时生成「打盹的水獭」+ emoji 头像 |
+| `guest:g-xxx` | 未装 Agent 的电脑打开网页即自动获得（不注册） | 发文本/文件到任意设备（**不可读、不可下载、不可执行**） | 首次自动生成，可改名、可换头像 |
+| `token:xxx` | CLI / Skill 用的 Bearer API Token | 按 scope 调 API（`/api/tokens` 动态管理） | — |
 
-- **免登录**：同机 agent 在 `127.0.0.1:8137` 提供 `{deviceId, webLoginKey}` 自证，页面据此换会话（NAT 免疫）。
+- **免登录 + 自动管理员**：同机 agent 在 `127.0.0.1:8137+` 提供 `{deviceId, webLoginKey}` 自证，页面据此换会话（NAT 免疫），
+  固定授予 `read,transfer,exec,admin`——**本机连服即管理员**，顶栏显示 `🛡️ 管理员 · <设备名>`。
 - **匿名访客**：`POST /api/auth/guest` 签发 scope 为 `read,transfer,send` 的会话；上传强制落
   `inbox\guests\<guestId>\`，本机在页面点「接受」才移入收件箱（`file.move` 信令）。
-- **接单状态（presence）**：`receive-only`（默认，只收文本/文件）/ `available`（可执行，本机开、120 分钟自动回退）
-  / `paused`（暂停接入，全部 `E_PAUSED`）。**只有本机设备会话能开 available**，管理员只能关。
+- **接单状态（presence）**：`receive-only`（默认，仅收发文本/文件）/ `available`（可执行命令）
+  / `paused`（暂停接入，全部 `E_PAUSED`）。**只有本机自己能在自己网页上切换**（工作区分段开关，
+  `ttlMinutes:0` 持久生效、随时可切回）；别人（包括管理员）只能替你**关**，绝不能替你**开**。
+- **自动识别本机**：完全以 `127.0.0.1` Agent 自证（`loopbackDeviceId`）判定，自动置顶 + 「本机」标签，
+  已移除「设为本机」手动认领按钮。
 - **一键接入**：网页顶部横幅「⚡ 一键接入」→ `POST /api/devices/self-enroll` 自动建号并下载安装包；
   已接入后横幅提供「暂停 / 恢复 / 移除」（`POST /devices/:id/lifecycle`，移除需一次 UAC）。
 - **聊天视图**：右侧=我发的，左侧=他人/设备；命令卡片左对齐整行并带"谁执行"的头像标签。
 
-## 账号体系（自助注册 / 忘记密码 / 记住我）
+## 去账号化（电脑即用户，彻底无账号密码）
 
-单管理员写死配置的时代结束了。现在 `config.json` 用 `users[]` 存账号（旧版 `admin.passwordSalt/passwordHash`
-在启动时自动迁移成 `users[0]`，密码不变、不会锁死），`auth.secret` 自动生成用于签发**无状态会话 Cookie**。
+用户名/密码/恢复码/邀请码/注册/「退出」按钮等账号体系已**彻底移除**（设计 07）：
 
-### 三条「不用记」的路
-
-| 场景 | 做法 | 要记什么 |
-|---|---|---|
-| 日常使用 | 登录时勾「记住我」→ **365 天免登录**（签名 Cookie，服务重启也不掉） | 不用记 |
-| 忘了密码、还是这台电脑 | 登录页「忘记密码」→ 只填用户名 + 新密码 → **一键重设**（本机设备指纹已登记过） | **不用记任何码** |
-| 换电脑 / 清过浏览器数据 | 「忘记密码」→ 展开「用恢复码」→ 点「用本机保存的码」（注册/改密时自动存在本机）；实在没有就 SSH `npm run passwd` | 恢复码（可自动填充） |
-
-> 恢复码现在**默认自动保存在浏览器 localStorage**（`locallink_recovery_<用户名>`），不用手抄；
-> 只有换机器/清缓存才需要它，而那时还可以让管理员重置或在服务器上 `npm run passwd`。
-
-### 开放注册开关
-
-「账号 → 邀请码」里的 **「开放自助注册」**：打开后任何人打开网页即可注册（默认权限 `read,transfer`，
-不含远程执行与账号管理）；关闭则只能用邀请码注册。服务端 `auth.openRegistration` 持久化，热生效。
-
-| 能力 | 位置 | 说明 |
-|---|---|---|
-| 首个账号 | `POST /api/auth/register` | 全新部署时无需邀请码，第一个账号自动是 admin |
-| 自助注册 | 登录页「注册」 | 开放注册时可直连注册；关闭时需**邀请码**（`账号 → 邀请码`），默认给 `read,transfer` |
-| 忘记密码 | 登录页「忘记密码」 | 主路径 = **本机免密重置**（设备指纹）；次路径 = 一次性**恢复码**（自动存在本机），重设后轮换 |
-| 改密码 | 右上「账号 → 修改密码」 | 需旧密码；改后旧密码与所有旧会话立即失效，并返回新恢复码 |
-| 记住我 | 登录页勾选（默认勾选） | 365 天免登录；Cookie 带签名，服务重启不掉登录 |
-| 管理员重置他人 | 「账号 → 用户管理」 | 直接设新密码并拿到对方的新恢复码 |
-| 服务器兜底 | `cd server && npm run passwd -- --user admin` | 忘记密码/没有恢复码时的终极手段（SSH 即可） |
-
-`npm run passwd` 用法：
-
-```bash
-npm run passwd -- --list                           # 列账号（含是否有恢复码）
-npm run passwd -- --user admin                     # 重置密码（随机生成并打印）+ 新恢复码
-npm run passwd -- --user admin --password 'xxx'    # 指定新密码
-npm run passwd -- --user admin --recovery-only     # 只补发恢复码，不改密码
-npm run passwd -- --add alice --password 'xxx'     # 新建账号（--admin 给管理权限）
-```
-
-CLI 改完 `config.json` **无需重启服务**（AuthManager 按 mtime 自动重载）。
-
-恢复码形如 `XXXX-XXXX-XXXX-XXXX`（去掉易混字符 I/O/0/1），只哈希存储、只在生成时显示一次；
-登录/注册/重置共用同一限流（单 IP 连续失败 5 次锁 5 分钟）。
+- **保留三种主体**：`device-login`（本机 Agent 自证，自动管理员）、`guest`（未装 Agent 默认访客）、
+  `Bearer API Token`（CLI/Skill 通道，`/api/tokens` 动态管理）。
+- **已移除路由**：`/api/auth/login|register|reset|password|users|invite|logout|policy`（返回 404）；
+  `server/scripts/passwd.js` 已删除。
+- **旧配置兼容**：`config.json` 里残留的 `users`/`admin` 字段启动时直接忽略，不报错、不迁移。
+- **会话失效（401）**：前端静默重走「探测本机 Agent 免登 → 访客会话」，绝不弹登录框。
 
 ## 下一阶段能力（Skills 分发 + 聊天工作台）
 
@@ -143,8 +112,8 @@ skills/locallink/
 
 ```text
 web/
-├── app.js                 # 入口（登录、SSE、三栏布局、双视图、发送、新增设备）
-├── store.js               # 统一状态（devices/messages/transfers/localDeviceId/viewMode）
+├── app.js                 # 入口（自动免登/访客、SSE、三栏布局、双视图、发送、执行权限开关）
+├── store.js               # 统一状态（devices/messages/transfers/loopbackDeviceId/viewMode）
 └── components/
     ├── ui.js              # escapeHtml / toast / segmentedTabs / copyButton 等原子件
     ├── installGuide.js    # 右侧 AI Skill 安装引导（三步：凭证 → 安装命令 → 示例提问）
@@ -153,7 +122,7 @@ web/
     └── dropZone.js        # 整区拖拽 + Ctrl+V 粘贴发文件
 ```
 
-- 左侧设备栏：自动识别「本机」（`clientIp` 与 `localIps`/`remoteIp` 匹配）并置顶，手动可改标记；未读红点 + 最新消息摘要。
+- 左侧设备栏：自动识别「本机」（仅 `127.0.0.1` Agent 自证）并置顶标注「本机」，无手动认领；未读红点 + 最新消息摘要。
 - 中央工作区：`💬 聊天视图 | 📋 列表视图` 共享同一状态；聊天底部统一输入栏 `文本 | PS | CMD`。
 - 右侧可折叠侧栏：生成 Token、复制一行安装命令、下载 ZIP、按当前设备生成可复制的提问示例。
 
@@ -181,9 +150,9 @@ API：`POST /api/devices/:deviceId/exec`（**仅 admin scope**）
 { "shell": "powershell", "script": "whoami; hostname", "timeoutMs": 30000, "workDir": "" }
 ```
 
-开关：执行器**默认关闭**。只有「新增设备」时勾选「允许远程执行」，`execEnabled=true` 才会写进被控端
-`config.json`；否则 `capabilities` 不含 `exec`（Web 自动隐藏面板）、任何 `exec.*` 信令一律 `E_DENY`。
-服务端与协议层**没有**远程开关接口（见 ADR-003）。
+开关：安装时不再勾选执行器，默认 `receive-only`（仅收发文本/文件）。每台电脑在自己网页的工作区分段开关
+`仅收发文本/文件 | 可执行命令` 随时切换（`ttlMinutes:0` 持久生效，也可随时切回）；被控端以**实时 presence**
+为唯一执行闸门。**别人不能远程替你打开**（管理员只能替你关，安全阀）。
 
 安全与鲁棒性要点：
 - 脚本落盘（UTF-8 BOM `.ps1` / GBK `.cmd`）后用 `-File` 执行，不拼命令行、不用 `-EncodedCommand`；

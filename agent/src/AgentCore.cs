@@ -197,8 +197,7 @@ namespace LocalLinkAgent
                 await ws.ConnectAsync(new Uri(_config.ServerWssUrl), connCts.Token);
                 _lastServerActivityUtc = DateTime.UtcNow;
 
-                var caps = new List<string> { "file", "text" };
-                if (_config.ExecEnabled) caps.Add("exec");
+                var caps = new List<string> { "file", "text", "exec" };
                 var helloData = new Dictionary<string, object>
                 {
                     { "deviceId", _config.DeviceId },
@@ -386,12 +385,8 @@ namespace LocalLinkAgent
                 }
                 else if (type.StartsWith("exec.", StringComparison.Ordinal))
                 {
-                    if (!_config.ExecEnabled)
-                    {
-                        errCode = "E_DENY";
-                        errMsg = "执行器已禁用（execEnabled=false，需在本机 config.json 里开启）";
-                    }
-                    else if (type == "exec.run")
+                    // 铁律 3（设计 07）：执行闸门唯一以实时 presence 为准，不再看安装期 execEnabled
+                    if (type == "exec.run")
                     {
                         // 执行可能很长：不阻塞控制面收包循环（心跳/其他信令照常处理），
                         // 结果由后台任务自行回传同一个 id
@@ -483,16 +478,15 @@ namespace LocalLinkAgent
                     else if (string.Equals(raw, PresenceReceiveOnly, StringComparison.OrdinalIgnoreCase)) _presence = PresenceReceiveOnly;
                     else if (string.Equals(raw, PresencePaused, StringComparison.OrdinalIgnoreCase)) _presence = PresencePaused;
                 }
-                // 安全默认：重启后一律回到「仅收件」（暂停也复位），避免上次开着忘关
-                if (_presence == PresenceAvailable || _presence == PresencePaused)
+                // 铁律 3（设计 07）：presence 持久化生效——本机切到 available 后重启服务仍然保持，
+                // 直到本机主动切回（避免「切了执行过一会儿莫名失效」）；没有记录则默认仅收件
+                if (_presence == PresenceAvailable)
                 {
-                    _presence = PresenceReceiveOnly;
-                    SavePresence();
-                    _log.Info("presence: 重启后重置为仅收件（需在本机重新开启远程执行）");
+                    _log.Info("presence: 上次保留的可执行模式持久生效（可随时在本机网页切回仅收件）");
                 }
                 else
                 {
-                    _log.Info("presence: 仅收件（默认）");
+                    _log.Info("presence: " + (_presence == PresencePaused ? "暂停接入" : "仅收件（默认）"));
                 }
             }
             catch (Exception ex)
@@ -573,8 +567,7 @@ namespace LocalLinkAgent
             return new Dictionary<string, object>
             {
                 { "mode", _presence },
-                { "expiresAt", _presenceExpiresAtMs },
-                { "execEnabled", _config.ExecEnabled }
+                { "expiresAt", _presenceExpiresAtMs }
             };
         }
 
@@ -888,12 +881,9 @@ namespace LocalLinkAgent
             {
                 throw new AgentCodedException("E_INTERNAL", "mode 只能是 available / receive-only / paused");
             }
-            if (mode == PresenceAvailable && !_config.ExecEnabled)
-            {
-                throw new AgentCodedException("E_DENY", "本机安装包未开启执行器（execEnabled=false），无法进入可执行模式");
-            }
 
-            int ttlMinutes = GetInt(data, "ttlMinutes", 120); // 0 = 不自动回退
+            // ttl=0 表示常驻有效直到本机主动切回（设计 07 铁律 3）；正数则限时自动回退
+            int ttlMinutes = GetInt(data, "ttlMinutes", 0);
             _presence = mode;
             SavePresence();
 
@@ -971,7 +961,6 @@ namespace LocalLinkAgent
                             { "deviceId", _config.DeviceId },
                             { "hostname", Environment.MachineName },
                             { "agentVer", AgentVersion },
-                            { "execEnabled", _config.ExecEnabled },
                             { "webLoginKey", _webLoginKey },
                             { "identityPort", _identityServer != null ? _identityServer.Port : 0 }
                         };
@@ -1200,13 +1189,9 @@ namespace LocalLinkAgent
 
         private Dictionary<string, object> HandleExecRun(Dictionary<string, object> data)
         {
-            if (!_config.ExecEnabled)
-            {
-                throw new AgentCodedException("E_DENY", "执行器已禁用（execEnabled=false）");
-            }
             if (_presence != PresenceAvailable)
             {
-                throw new AgentCodedException("E_UNAVAILABLE", "本机当前为「仅收件」模式，需在本机网页上开启「允许远程执行」");
+                throw new AgentCodedException("E_UNAVAILABLE", "本机当前仅允许收发文本和文件（仅收件模式），需在本机网页上切到「可执行命令」");
             }
 
             string script = GetStr(data, "script", "");

@@ -118,7 +118,6 @@ export function buildAgentConfigObject({
   deviceId,
   deviceToken,
   installBaseDir = 'C:\\primary\\project\\locallink',
-  execEnabled = false,
 }) {
   const certSha256 = computeServerCertSha256(config.tls.certPath);
   const wssUrl = config.publicBaseUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:') + '/agent';
@@ -136,7 +135,6 @@ export function buildAgentConfigObject({
       allowedRoots: [`${normalizedBase}\\inbox`, `${normalizedBase}\\scripts`],
       logsDir: `${normalizedBase}\\logs`,
       maxConcurrentTransfers: 3,
-      execEnabled: !!execEnabled,
     },
   };
 }
@@ -159,7 +157,6 @@ export function buildAgentInstallZip({
   deviceToken,
   label,
   installBaseDir = 'C:\\primary\\project\\locallink',
-  execEnabled = false,
 }) {
   const projectRoot = path.resolve(SERVER_ROOT, '..');
   const agentExePath = getAgentExePath();
@@ -175,7 +172,6 @@ export function buildAgentInstallZip({
     deviceId,
     deviceToken,
     installBaseDir,
-    execEnabled,
   });
 
   const installPs1 = fs.readFileSync(installPs1Path, 'utf8');
@@ -239,14 +235,12 @@ export function buildOnlineInstallPs1({
   deviceToken,
   label,
   installBaseDir = 'C:\\primary\\project\\locallink',
-  execEnabled = false,
 }) {
   const { certSha256, normalizedBase, agentConfig } = buildAgentConfigObject({
     config,
     deviceId,
     deviceToken,
     installBaseDir,
-    execEnabled,
   });
 
   const agentExeUrl = `${config.publicBaseUrl}/setup/${setupToken}/agent.exe`;
