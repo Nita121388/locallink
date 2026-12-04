@@ -569,6 +569,9 @@ function renderDevices() {
     const node = el('div', {
       class: `device-item${dev.deviceId === store.state.selectedDeviceId ? ' active' : ''}${dev.online ? '' : ' offline'}`,
       'data-id': dev.deviceId,
+      title: dev.hostname
+        ? `主机 ${dev.hostname}${dev.remoteIp ? ` · 出口 IP ${dev.remoteIp}` : ''}${isLocal ? ' · 本机' : ''}`
+        : '',
     });
     const title = el('div', { class: 'device-title' });
     title.append(avatarNode(dev.avatar));
@@ -579,10 +582,14 @@ function renderDevices() {
     node.appendChild(title);
 
     const sub = el('div', { class: 'device-sub muted small-text' });
+    // 随机名（形容词+名词）背后是哪台机器：直接带出主机名，避免「一机两名」时认不出
+    const sameName = dev.hostname && dev.hostname === (dev.label || dev.name);
     if (latest) {
       sub.textContent = summarize(latest);
+    } else if (dev.online) {
+      sub.textContent = `${(dev.capabilities || []).join(' · ') || 'online'}${dev.hostname && !sameName ? ` · 主机 ${dev.hostname}` : ''}`;
     } else {
-      sub.textContent = dev.online ? `${(dev.capabilities || []).join(' · ') || 'online'}` : '离线';
+      sub.textContent = `${dev.hostname ? `主机 ${dev.hostname}` : '未知主机'} · 离线`;
     }
     node.appendChild(sub);
     node.onclick = () => {
@@ -1544,7 +1551,12 @@ $('btn-enroll').onclick = async () => {
   btn.disabled = true;
   btn.textContent = '生成中…';
   try {
-    const data = await api('/api/devices/self-enroll', { method: 'POST', body: JSON.stringify({}) });
+    // 一台机器只要一个身份：先探测本机 Agent，把自证信息带给服务端；已有接入会被 409 拒绝
+    const identities = await probeLocalAgents();
+    const proof = identities.length
+      ? { deviceId: identities[0].deviceId, key: identities[0].webLoginKey }
+      : {};
+    const data = await api('/api/devices/self-enroll', { method: 'POST', body: JSON.stringify(proof) });
     store.state.provision = { deviceId: data.deviceId, label: data.label };
     const link = document.createElement('a');
     link.href = data.cmdDownloadUrl;

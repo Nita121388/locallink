@@ -1034,6 +1034,17 @@ try {
   console.log('[PASS 19/26] 匿名访客：免注册发文本/文件、强制隔离目录、脱敏可见性、拉黑与名片改名');
 
   // ========== 测试 20：一键接入 + 生命周期（pause 软暂停 / resume） ==========
+  // 一台机器只要一个身份：本机已有在线 Agent 时，带自证来重复接入必须被拒绝（409 E_EXISTS）
+  {
+    const ownIdent = await probeTestIdentity();
+    const dupEnroll = await httpsReq('POST', '/api/devices/self-enroll', {
+      headers: jsonHeaders,
+      body: JSON.stringify({ deviceId: ownIdent.deviceId, key: ownIdent.webLoginKey }),
+    });
+    assert.equal(dupEnroll.status, 409, `已有 Agent 的机器不应能重复接入: ${dupEnroll.body.toString('utf8')}`);
+    assert.equal(dupEnroll.json.code, 'E_EXISTS');
+    assert.ok(/一台机器只需要一个身份/.test(dupEnroll.json.msg), dupEnroll.json.msg);
+  }
   const selfEnroll = await httpsReq('POST', '/api/devices/self-enroll', {
     headers: jsonHeaders,
     body: JSON.stringify({}),

@@ -546,6 +546,26 @@ export function createServerApp(configPathArg) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '自助接入已关闭，请让管理员生成安装包' });
     }
 
+    // 一台机器只要一个身份：浏览器把本机 Agent 自证（deviceId + webLoginKey）带上来，
+    // 如果这台机器已经有连着服务器的 Agent，就拒绝再生成第二个身份（否则同一台机器会出现两个“用户”）
+    const knownDeviceId = String(req.body?.deviceId || '').trim();
+    const knownKey = String(req.body?.key || '');
+    if (knownDeviceId && knownKey) {
+      const expected = hub.getWebLoginKey(knownDeviceId);
+      if (
+        expected &&
+        expected.length === knownKey.length &&
+        crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(knownKey))
+      ) {
+        const known = config.devices.find((d) => d.deviceId === knownDeviceId) || {};
+        return res.status(409).json({
+          ok: false,
+          code: 'E_EXISTS',
+          msg: `本机已接入为「${known.label || knownDeviceId}」，一台机器只需要一个身份；如需重装，请先在该设备网页上点「移除」`,
+        });
+      }
+    }
+
     const deviceId = crypto.randomUUID();
     const label = randomName();
     const deviceToken = crypto.randomBytes(32).toString('hex');
