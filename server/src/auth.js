@@ -93,8 +93,16 @@ export class AuthManager {
       };
     }
     // 设备免登录（每台装了 agent 的电脑＝一个用户，打开网页即进入）
+    // autoAdmin !== false 时本机连服默认即管理员（免密跨设备管理，铁律 2）
     if (!this.config.auth.deviceLogin || typeof this.config.auth.deviceLogin !== 'object') {
-      this.config.auth.deviceLogin = { enabled: true, scopes: ['read', 'transfer', 'exec'] };
+      this.config.auth.deviceLogin = { enabled: true, scopes: ['read', 'transfer', 'exec', 'admin'] };
+    } else if (
+      this.config.auth.deviceLogin.autoAdmin !== false &&
+      Array.isArray(this.config.auth.deviceLogin.scopes) &&
+      !this.config.auth.deviceLogin.scopes.includes('admin')
+    ) {
+      // 旧版配置只写了 ['read','transfer','exec']：平滑升级，自动合并 admin
+      this.config.auth.deviceLogin.scopes = [...this.config.auth.deviceLogin.scopes, 'admin'];
     }
     if (this.config.auth.inviteCode === undefined) {
       this.config.auth.inviteCode = null;
@@ -480,9 +488,12 @@ export class AuthManager {
   get deviceLoginPolicy() {
     this._reloadIfChanged();
     const cfg = this.config.auth.deviceLogin || {};
+    // autoAdmin !== false：本机连服即管理员（旧配置未显式关闭时自动合并 admin）
+    let scopes = Array.isArray(cfg.scopes) && cfg.scopes.length ? cfg.scopes : ['read', 'transfer', 'exec'];
+    if (cfg.autoAdmin !== false && !scopes.includes('admin')) scopes = [...scopes, 'admin'];
     return {
       enabled: cfg.enabled !== false,
-      scopes: Array.isArray(cfg.scopes) && cfg.scopes.length ? cfg.scopes : ['read', 'transfer', 'exec'],
+      scopes,
     };
   }
 
@@ -654,7 +665,7 @@ export class AuthManager {
           if (requiredScope && !scopes.includes(requiredScope) && !scopes.includes('admin')) {
             return { ok: false, status: 403, code: 'E_DENY', msg: `Token 缺少权限: ${requiredScope}` };
           }
-          return { ok: true, actor: `token:${item.name}`, authType: 'bearer', scopes };
+          return { ok: true, actor: `token:${item.name}`, authType: 'bearer', scopes, isAdmin: scopes.includes('admin') };
         }
       }
       return { ok: false, status: 401, code: 'E_AUTH', msg: '无效的 API Token' };
@@ -679,6 +690,7 @@ export class AuthManager {
               : `user:${user.username}`,
           authType: 'cookie',
           scopes,
+          isAdmin: scopes.includes('admin'),
           username: user.username,
           deviceId: user.deviceId || null,
           guestId: user.guestId || null,

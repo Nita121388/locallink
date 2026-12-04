@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const MAX_IN_MEMORY = 4000;
 const LOAD_TAIL_LINES = 800;
+const COMPACT_DIRTY_THRESHOLD = 50;
 
 /**
  * 统一消息流（text / file / exec）持久化。
@@ -21,6 +22,7 @@ export class MessageStore {
 
     this.messages = []; // 时间序（旧 -> 新）
     this.byId = new Map(); // msgId -> record
+    this._dirtyCount = 0; // 自上次 compact 以来追加的删除/更新冗余行数
     this._load();
   }
 
@@ -40,6 +42,16 @@ export class MessageStore {
           continue;
         }
         if (!rec || !rec.msgId) continue;
+        // 删除墓碑：回放时把对应消息从内存与索引中剔除（重启后不死灰复燃）
+        if (rec.__delete) {
+          const target = this.byId.get(rec.msgId);
+          if (target) {
+            this.byId.delete(rec.msgId);
+            const idx = this.messages.indexOf(target);
+            if (idx >= 0) this.messages.splice(idx, 1);
+          }
+          continue;
+        }
         if (rec.__update) {
           const target = this.byId.get(rec.msgId);
           if (target) {
@@ -63,6 +75,104 @@ export class MessageStore {
 
   _append(line) {
     fs.appendFile(this.file, JSON.stringify(line) + '\n', 'utf8', () => {});
+  }
+
+  _appendTombstone(msgId) {
+    this._append({ __delete: true, msgId, deletedAt: Date.now() });
+    this._dirtyCount += 1;
+    if (this._dirtyCount >= COMPACT_DIRTY_THRESHOLD) {
+      try {
+        this.compact();
+      } catch {
+        // 压缩失败不影响删除语义（墓碑已落盘）
+      }
+    }
+  }
+
+  /**
+   * 删除单条消息（仅限该设备自己的消息）。
+   * 内存立即移除 + 追加墓碑；累计冗余超过阈值自动 compact。
+   */
+  deleteMessage(deviceId, msgId) {
+    const target = this.byId.get(msgId);
+    if (!target || target.deviceId !== deviceId) return null;
+    this.byId.delete(msgId);
+    const idx = this.messages.indexOf(target);
+    if (idx >= 0) this.messages.splice(idx, 1);
+    this._appendTombstone(msgId);
+    return target;
+  }
+
+  /**
+   * 一键清空某设备聊天框：返回被删消息数组（含 transferId / finalPath / savedPath，供清理暂存与本地文件）+ 压缩结果。
+   */
+  clearDevice(deviceId) {
+    const removed = [];
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.deviceId !== deviceId) continue;
+      removed.push(m);
+      this.byId.delete(m.msgId);
+      this.messages.splice(i, 1);
+    }
+    removed.reverse();
+    // 立即原子重写：清空后磁盘占用立刻下降，且重启不会把已清消息回放回来
+    this._dirtyCount = 0;
+    const compactInfo = this.compact();
+    return { removed, compact: compactInfo };
+  }
+
+  /**
+   * 原子重写 messages.jsonl：只写当前有效消息，让磁盘占用真实下降。
+   */
+  compact() {
+    const beforeBytes = fs.existsSync(this.file) ? fs.statSync(this.file).size : 0;
+    const tmpPath = `${this.file}.tmp.${process.pid}`;
+    const lines = this.messages.map((m) => JSON.stringify(m)).join('\n');
+    const content = lines ? `${lines}\n` : '';
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, this.file);
+    const afterBytes = fs.existsSync(this.file) ? fs.statSync(this.file).size : 0;
+    this._dirtyCount = 0;
+    return {
+      beforeBytes,
+      afterBytes,
+      savedBytes: Math.max(0, beforeBytes - afterBytes),
+      messageCount: this.messages.length,
+    };
+  }
+
+  /** 消息库占用统计（物理体积 / 有效消息 / 冗余可压缩 / 按设备） */
+  stats() {
+    let fileBytes = 0;
+    try {
+      if (fs.existsSync(this.file)) fileBytes = fs.statSync(this.file).size;
+    } catch {
+      fileBytes = 0;
+    }
+    let estimatedActiveBytes = 0;
+    const byDevice = {};
+    for (const m of this.messages) {
+      const bytes = Buffer.byteLength(JSON.stringify(m) + '\n', 'utf8');
+      estimatedActiveBytes += bytes;
+      const key = m.deviceId || 'unknown';
+      if (!byDevice[key]) {
+        byDevice[key] = { count: 0, textCount: 0, fileCount: 0, execCount: 0, estimatedBytes: 0 };
+      }
+      const d = byDevice[key];
+      d.count += 1;
+      d.estimatedBytes += bytes;
+      if (m.kind === 'text') d.textCount += 1;
+      else if (m.kind === 'file') d.fileCount += 1;
+      else if (m.kind === 'exec') d.execCount += 1;
+    }
+    return {
+      fileBytes,
+      totalCount: this.messages.length,
+      estimatedActiveBytes,
+      reclaimableBytes: Math.max(0, fileBytes - estimatedActiveBytes),
+      byDevice,
+    };
   }
 
   _trim() {

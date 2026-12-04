@@ -28,8 +28,9 @@ function progressOf(d) {
 /**
  * @param msg 消息记录（kind === 'file'）
  * @param opts.onSave 下载到本机（入向文件 ready 时可用）
+ * @param opts.onDelete 删除这条文件消息（聊天记录 + 可选暂存/本地文件）
  */
-export function renderFileCard(msg, { onSave } = {}) {
+export function renderFileCard(msg, { onSave, onDelete } = {}) {
   const d = msg.data || {};
   const inbound = d.transferDirection === 'download';
   const status = d.transferStatus || msg.status;
@@ -48,6 +49,14 @@ export function renderFileCard(msg, { onSave } = {}) {
     const save = el('button', { class: 'btn ghost small', type: 'button', text: '保存到本机' });
     save.onclick = () => onSave?.(d);
     actions.appendChild(save);
+  }
+  if (onDelete) {
+    const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条文件消息', text: '🗑' });
+    del.onclick = (ev) => {
+      ev.stopPropagation();
+      onDelete(msg);
+    };
+    actions.appendChild(del);
   }
   head.appendChild(actions);
   card.appendChild(head);

@@ -23,7 +23,7 @@ function firstLine(script, max = 96) {
   return line.length > max ? `${line.slice(0, max)}…` : line;
 }
 
-export function renderExecCard(msg, { onRerun, compact = false } = {}) {
+export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {}) {
   const d = msg.data || {};
   const status = statusOf(msg);
   const exit = d.exitCode;
@@ -74,7 +74,16 @@ export function renderExecCard(msg, { onRerun, compact = false } = {}) {
   };
   const toggle = el('button', { class: 'icon-btn', type: 'button', title: '展开/折叠', text: shouldOpen ? '▾' : '▸' });
 
-  actions.append(copyCmd, copyOut, rerun, toggle);
+  if (onDelete) {
+    const delBtn = el('button', { class: 'icon-btn', type: 'button', title: '删除这条命令记录', text: '🗑' });
+    delBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      onDelete(msg);
+    };
+    actions.append(copyCmd, copyOut, rerun, toggle, delBtn);
+  } else {
+    actions.append(copyCmd, copyOut, rerun, toggle);
+  }
   head.append(icon, shell, summary, meta, actions);
   card.appendChild(head);
 

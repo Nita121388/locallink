@@ -533,6 +533,205 @@ export class TransferManager extends EventEmitter {
     return null;
   }
 
+  // ---------------------------------------------------------------- 存储清理
+
+  /** 正在传输的任务：暂存文件一律不得被清理（铁律） */
+  _isHardActive(transfer) {
+    return !!transfer && (transfer.status === 'staging' || transfer.status === 'transferring');
+  }
+
+  /** 刚拉取、尚未超时的下载任务：默认不清理，只有显式删单条消息（force）才允许 */
+  _isSoftActive(transfer) {
+    return !!transfer && transfer.status === 'ready';
+  }
+
+  _stagingPathOf(transferId, transfer) {
+    if (transfer && transfer.stagingPath) return transfer.stagingPath;
+    return path.join(this.config.storage.stagingDir, `${transferId}.bin`);
+  }
+
+  _rmCounting(fullPath) {
+    try {
+      if (!fs.existsSync(fullPath)) return 0;
+      const size = fs.statSync(fullPath).size;
+      fs.rmSync(fullPath, { force: true });
+      return size;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * 删除单条消息关联的服务端暂存（撤销一次性 token）。
+   * staging/transferring 中的活跃任务即使 force 也不删；ready 只在 force 时删。
+   */
+  deleteStagingByTransferId(transferId, { force = false } = {}) {
+    if (!transferId) return { deleted: false, freedBytes: 0, protected: false, reason: 'no-transfer' };
+    const transfer = this.transfers.get(transferId) || null;
+    if (this._isHardActive(transfer)) {
+      return { deleted: false, freedBytes: 0, protected: true, reason: 'active' };
+    }
+    if (this._isSoftActive(transfer) && !force) {
+      return { deleted: false, freedBytes: 0, protected: true, reason: 'ready' };
+    }
+    if (transfer) this._revokeTokenForTransfer(transfer);
+    const target = this._stagingPathOf(transferId, transfer);
+    const existed = fs.existsSync(target);
+    const freedBytes = this._rmCounting(target);
+    // 同时清掉可能残留的半成品
+    this._rmCounting(`${target}.part`);
+    return { deleted: existed, freedBytes, protected: false, reason: null };
+  }
+
+  /** 清理某台设备已结束传输的暂存文件（跳过活跃任务） */
+  purgeDeviceStaging(deviceId) {
+    let deletedFiles = 0;
+    let freedBytes = 0;
+    const seen = new Set();
+
+    for (const [transferId, t] of this.transfers) {
+      if (t.deviceId !== deviceId) continue;
+      seen.add(transferId);
+      if (this._isHardActive(t) || this._isSoftActive(t)) continue;
+      this._revokeTokenForTransfer(t);
+      const before = fs.existsSync(this._stagingPathOf(transferId, t));
+      const freed = this._rmCounting(this._stagingPathOf(transferId, t));
+      this._rmCounting(`${this._stagingPathOf(transferId, t)}.part`);
+      if (before) deletedFiles += 1;
+      freedBytes += freed;
+    }
+
+    // 已在内存中淘汰、只剩历史记录的任务：按命名约定尝试清理
+    for (const h of this.history) {
+      if (h.deviceId !== deviceId) continue;
+      if (!h.transferId || seen.has(h.transferId)) continue;
+      if (h.status === 'staging' || h.status === 'transferring' || h.status === 'ready') continue;
+      seen.add(h.transferId);
+      const target = this._stagingPathOf(h.transferId, null);
+      const existed = fs.existsSync(target);
+      freedBytes += this._rmCounting(target);
+      this._rmCounting(`${target}.part`);
+      if (existed) deletedFiles += 1;
+    }
+
+    if (deletedFiles) {
+      this.audit.write({ action: 'storage.purge_device_staging', deviceId, deletedFiles, freedBytes });
+    }
+    return { deletedFiles, freedBytes };
+  }
+
+  /** 服务端全局清理：删除所有非活跃暂存（保留 staging / transferring / ready） */
+  purgeIdleStaging() {
+    const keep = new Set();
+    for (const [, t] of this.transfers) {
+      if (!t.stagingPath) continue;
+      if (this._isHardActive(t) || this._isSoftActive(t)) {
+        const base = path.basename(t.stagingPath);
+        keep.add(base);
+        keep.add(`${base}.part`);
+      }
+    }
+
+    let deletedFiles = 0;
+    let freedBytes = 0;
+    let skippedFiles = 0;
+    let names = [];
+    try {
+      names = fs.readdirSync(this.config.storage.stagingDir);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      if (keep.has(name)) {
+        skippedFiles += 1;
+        continue;
+      }
+      const freed = this._rmCounting(path.join(this.config.storage.stagingDir, name));
+      if (freed > 0 || !fs.existsSync(path.join(this.config.storage.stagingDir, name))) {
+        deletedFiles += 1;
+        freedBytes += freed;
+      }
+    }
+    if (deletedFiles) {
+      this.audit.write({ action: 'storage.purge_idle_staging', deletedFiles, freedBytes, skippedFiles });
+    }
+    return { deletedFiles, freedBytes, skippedFiles };
+  }
+
+  /** 服务端中转暂存占用概览（总/活跃/可释放 + 按设备） */
+  getStorageStats() {
+    const deviceOf = new Map();
+    const activeIds = new Set();
+    for (const [transferId, t] of this.transfers) {
+      deviceOf.set(transferId, t.deviceId);
+      if (this._isHardActive(t) || this._isSoftActive(t)) activeIds.add(transferId);
+    }
+    for (const h of this.history) {
+      if (!h.transferId) continue;
+      if (!deviceOf.has(h.transferId)) deviceOf.set(h.transferId, h.deviceId);
+    }
+
+    const stats = {
+      stagingTotalBytes: 0,
+      stagingFileCount: 0,
+      stagingActiveBytes: 0,
+      stagingActiveCount: 0,
+      stagingReclaimableBytes: 0,
+      stagingReclaimableCount: 0,
+      byDevice: {},
+      historyFileBytes: 0,
+    };
+
+    let names = [];
+    try {
+      names = fs.readdirSync(this.config.storage.stagingDir);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      const full = path.join(this.config.storage.stagingDir, name);
+      let size = 0;
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        size = st.size;
+      } catch {
+        continue;
+      }
+      const base = name.replace(/\.part$/, '').replace(/\.bin$/, '');
+      const isPart = name.endsWith('.part');
+      const active = isPart || activeIds.has(base);
+      const deviceId = deviceOf.get(base) || 'unknown';
+
+      stats.stagingTotalBytes += size;
+      stats.stagingFileCount += 1;
+      if (active) {
+        stats.stagingActiveBytes += size;
+        stats.stagingActiveCount += 1;
+      } else {
+        stats.stagingReclaimableBytes += size;
+        stats.stagingReclaimableCount += 1;
+      }
+      if (!stats.byDevice[deviceId]) {
+        stats.byDevice[deviceId] = { stagingBytes: 0, reclaimableBytes: 0, fileCount: 0 };
+      }
+      const d = stats.byDevice[deviceId];
+      d.stagingBytes += size;
+      d.fileCount += 1;
+      if (!active) d.reclaimableBytes += size;
+    }
+
+    try {
+      if (fs.existsSync(this.config.storage.historyFile)) {
+        stats.historyFileBytes = fs.statSync(this.config.storage.historyFile).size;
+      }
+    } catch {
+      stats.historyFileBytes = 0;
+    }
+
+    return stats;
+  }
+
   listTransfers() {
     const map = new Map();
     for (const item of this.history) {

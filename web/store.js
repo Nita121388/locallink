@@ -57,6 +57,8 @@ export const state = {
   browsePath: '',
   browsePattern: '',
   files: [],
+  deviceStorage: null, // 当前设备的双端存储占用（/api/devices/:id/storage）
+  serverStorage: null, // 服务端全局交互数据占用（/api/storage/stats）
   execMode: 'text', // text | powershell | cmd
   composerSettings: { destPath: '', conflict: 'rename', workDir: '' },
   provision: { deviceId: null, label: '' },
@@ -181,6 +183,21 @@ export function upsertMessage(msg) {
   state.messages.set(msg.deviceId, list);
   if (msg.direction === 'inbound' && state.selectedDeviceId !== msg.deviceId) markUnread(msg.deviceId, msg.ts);
   emit('messages', msg.deviceId);
+}
+
+export function removeMessage(deviceId, msgId) {
+  const list = state.messages.get(deviceId);
+  if (!list) return false;
+  const idx = list.findIndex((m) => m.msgId === msgId);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  emit('messages', deviceId);
+  return true;
+}
+
+export function clearMessages(deviceId) {
+  state.messages.set(deviceId, []);
+  emit('messages', deviceId);
 }
 
 export function markRead(deviceId) {

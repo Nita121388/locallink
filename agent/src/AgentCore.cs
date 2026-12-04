@@ -376,6 +376,14 @@ namespace LocalLinkAgent
                 {
                     okData = HandlePresenceGet();
                 }
+                else if (type == "storage.stat")
+                {
+                    okData = HandleStorageStat();
+                }
+                else if (type == "storage.clean")
+                {
+                    okData = HandleStorageClean(data);
+                }
                 else if (type.StartsWith("exec.", StringComparison.Ordinal))
                 {
                     if (!_config.ExecEnabled)
@@ -568,6 +576,309 @@ namespace LocalLinkAgent
                 { "expiresAt", _presenceExpiresAtMs },
                 { "execEnabled", _config.ExecEnabled }
             };
+        }
+
+        // ================= 本机交互数据统计与清理（storage.stat / storage.clean） =================
+
+        private static void StatDirectoryInternal(DirectoryInfo di, ref long bytes, ref int files)
+        {
+            try
+            {
+                foreach (FileInfo fi in di.EnumerateFiles())
+                {
+                    try
+                    {
+                        bytes += fi.Length;
+                        files++;
+                    }
+                    catch
+                    {
+                        // 单文件被占用/无权限：忽略，不影响总量估算
+                    }
+                }
+            }
+            catch
+            {
+                // 目录列举失败（权限异常）：忽略
+            }
+            try
+            {
+                foreach (DirectoryInfo sub in di.EnumerateDirectories())
+                {
+                    StatDirectoryInternal(sub, ref bytes, ref files);
+                }
+            }
+            catch
+            {
+                // 子目录列举失败：忽略
+            }
+        }
+
+        private static void StatDirectory(string dir, ref long bytes, ref int files)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
+            try
+            {
+                var di = new DirectoryInfo(dir);
+                if (!di.Exists) return;
+                StatDirectoryInternal(di, ref bytes, ref files);
+            }
+            catch
+            {
+                // 目录不存在/不可读：保持 0
+            }
+        }
+
+        /// <summary>
+        /// 本机交互数据占用统计：inbox（不含 guests 子目录）/ guests 隔离区 / logs + 所在盘余量。
+        /// </summary>
+        private Dictionary<string, object> HandleStorageStat()
+        {
+            string inbox = _pathGuard.ValidateAndResolve(_config.InboxDir, false);
+            string logs = _pathGuard.ValidateAndResolve(_config.LogsDir, false);
+            string guestsDir = Path.Combine(inbox, "guests");
+
+            long inboxBytes = 0;
+            int inboxFiles = 0;
+            long guestsBytes = 0;
+            int guestsFiles = 0;
+            long logsBytes = 0;
+            int logsFiles = 0;
+
+            // inbox：只统计根目录文件 + 除 guests 以外的子目录（guests 单独统计）
+            try
+            {
+                var di = new DirectoryInfo(inbox);
+                if (di.Exists)
+                {
+                    foreach (FileInfo fi in di.EnumerateFiles())
+                    {
+                        try
+                        {
+                            inboxBytes += fi.Length;
+                            inboxFiles++;
+                        }
+                        catch { }
+                    }
+                    foreach (DirectoryInfo sub in di.EnumerateDirectories())
+                    {
+                        if (string.Equals(sub.Name, "guests", StringComparison.OrdinalIgnoreCase)) continue;
+                        StatDirectoryInternal(sub, ref inboxBytes, ref inboxFiles);
+                    }
+                }
+            }
+            catch { }
+
+            StatDirectory(guestsDir, ref guestsBytes, ref guestsFiles);
+            StatDirectory(logs, ref logsBytes, ref logsFiles);
+
+            long driveFreeBytes = 0;
+            long driveTotalBytes = 0;
+            try
+            {
+                string root = Path.GetPathRoot(inbox);
+                if (!string.IsNullOrEmpty(root))
+                {
+                    DriveInfo drv = new DriveInfo(root);
+                    driveFreeBytes = drv.AvailableFreeSpace;
+                    driveTotalBytes = drv.TotalSize;
+                }
+            }
+            catch
+            {
+                // 网络盘/无权限：余量返回 0
+            }
+
+            long total = inboxBytes + guestsBytes + logsBytes;
+            var inboxStat = new Dictionary<string, object>();
+            inboxStat["bytes"] = inboxBytes;
+            inboxStat["files"] = inboxFiles;
+            var guestsStat = new Dictionary<string, object>();
+            guestsStat["bytes"] = guestsBytes;
+            guestsStat["files"] = guestsFiles;
+            var logsStat = new Dictionary<string, object>();
+            logsStat["bytes"] = logsBytes;
+            logsStat["files"] = logsFiles;
+
+            return new Dictionary<string, object>
+            {
+                { "inbox", inboxStat },
+                { "guests", guestsStat },
+                { "logs", logsStat },
+                { "totalBytes", total },
+                { "driveFreeBytes", driveFreeBytes },
+                { "driveTotalBytes", driveTotalBytes }
+            };
+        }
+
+        private bool IsPartTransferName(string name)
+        {
+            return !string.IsNullOrEmpty(name) &&
+                   name.StartsWith(".part.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>递归删除目录下全部文件与空子目录（跳过 .part.* 活跃临时文件）</summary>
+        private static void CleanTree(DirectoryInfo di, bool keepRoot, ref int deletedFiles, ref long freedBytes, ref int skippedFiles)
+        {
+            try
+            {
+                foreach (FileInfo fi in di.EnumerateFiles())
+                {
+                    if (fi.Name.StartsWith(".part.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        skippedFiles++;
+                        continue;
+                    }
+                    long size = 0;
+                    try { size = fi.Length; } catch { }
+                    try
+                    {
+                        File.Delete(fi.FullName);
+                        deletedFiles++;
+                        freedBytes += size;
+                    }
+                    catch
+                    {
+                        // 删除失败（占用）：跳过
+                    }
+                }
+                foreach (DirectoryInfo sub in di.EnumerateDirectories())
+                {
+                    CleanTree(sub, false, ref deletedFiles, ref freedBytes, ref skippedFiles);
+                }
+                if (!keepRoot)
+                {
+                    try { di.Delete(false); } catch { } // 目录非空或被占用时保留
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 本机目录清理：scope=file 删单个文件（拒绝目录与 .part.*）；
+        /// scope=guests 清空访客隔离区；scope=inbox 清空收件目录（绝不触碰 guests / agent / scripts / logs）。
+        /// </summary>
+        private Dictionary<string, object> HandleStorageClean(Dictionary<string, object> data)
+        {
+            string scope = GetStr(data, "scope", "");
+
+            if (string.Equals(scope, "file", StringComparison.Ordinal))
+            {
+                string raw = GetStr(data, "path", "");
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    throw new AgentCodedException("E_INTERNAL", "scope=file 需要提供 path");
+                }
+                string p = _pathGuard.ValidateAndResolve(raw, false);
+                if (Directory.Exists(p))
+                {
+                    throw new AgentCodedException("E_DENY", "path 是目录，仅支持删除单个文件");
+                }
+                if (IsPartTransferName(Path.GetFileName(p)))
+                {
+                    throw new AgentCodedException("E_DENY", "文件正在传输中（.part.*），禁止删除");
+                }
+                if (!File.Exists(p))
+                {
+                    // 幂等：文件已不存在不报错
+                    return new Dictionary<string, object>
+                    {
+                        { "deletedFiles", 0 },
+                        { "freedBytes", 0L },
+                        { "skippedFiles", 0 }
+                    };
+                }
+                long size = 0;
+                try { size = new FileInfo(p).Length; } catch { }
+                File.Delete(p);
+                _log.Info("storage.clean(file): 已删除 " + p + " (" + size + "B)");
+                return new Dictionary<string, object>
+                {
+                    { "deletedFiles", 1 },
+                    { "freedBytes", size },
+                    { "skippedFiles", 0 }
+                };
+            }
+
+            string inbox = _pathGuard.ValidateAndResolve(_config.InboxDir, false);
+
+            if (string.Equals(scope, "guests", StringComparison.Ordinal))
+            {
+                string guestsDir = Path.Combine(inbox, "guests");
+                int deleted = 0;
+                long freed = 0;
+                int skipped = 0;
+                if (Directory.Exists(guestsDir))
+                {
+                    var di = new DirectoryInfo(guestsDir);
+                    CleanTree(di, true, ref deleted, ref freed, ref skipped);
+                }
+                _log.Info(string.Format("storage.clean(guests): 删除 {0} 个文件，释放 {1}B", deleted, freed));
+                return new Dictionary<string, object>
+                {
+                    { "deletedFiles", deleted },
+                    { "freedBytes", freed },
+                    { "skippedFiles", skipped }
+                };
+            }
+
+            if (string.Equals(scope, "inbox", StringComparison.Ordinal))
+            {
+                int deleted = 0;
+                long freed = 0;
+                int skipped = 0;
+                try
+                {
+                    var di = new DirectoryInfo(inbox);
+                    if (di.Exists)
+                    {
+                        foreach (FileInfo fi in di.EnumerateFiles())
+                        {
+                            if (fi.Name.StartsWith(".part.", StringComparison.OrdinalIgnoreCase))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            long size = 0;
+                            try { size = fi.Length; } catch { }
+                            try
+                            {
+                                File.Delete(fi.FullName);
+                                deleted++;
+                                freed += size;
+                            }
+                            catch { }
+                        }
+                        foreach (DirectoryInfo sub in di.EnumerateDirectories())
+                        {
+                            if (IsProtectedInboxSubdir(sub.Name))
+                            {
+                                // guests 隔离区与安装目录绝不触碰
+                                continue;
+                            }
+                            CleanTree(sub, false, ref deleted, ref freed, ref skipped);
+                        }
+                    }
+                }
+                catch { }
+                _log.Info(string.Format("storage.clean(inbox): 删除 {0} 个文件，释放 {1}B，跳过 {2}", deleted, freed, skipped));
+                return new Dictionary<string, object>
+                {
+                    { "deletedFiles", deleted },
+                    { "freedBytes", freed },
+                    { "skippedFiles", skipped }
+                };
+            }
+
+            throw new AgentCodedException("E_INTERNAL", "scope 只能是 file / guests / inbox");
+        }
+
+        private static bool IsProtectedInboxSubdir(string name)
+        {
+            return string.Equals(name, "guests", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "agent", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "scripts", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "logs", StringComparison.OrdinalIgnoreCase);
         }
 
         private Dictionary<string, object> HandlePresenceSet(Dictionary<string, object> data)

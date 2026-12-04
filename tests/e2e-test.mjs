@@ -159,6 +159,7 @@ async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
 
 const bearerHeaders = { Authorization: `Bearer ${apiToken}` };
 const jsonHeaders = { 'Content-Type': 'application/json' };
+let restartedServer = null;
 
 try {
   // 测试 1：等待真实 LocalLinkAgent.exe 通过 TLS 指纹校验并上线
@@ -167,7 +168,7 @@ try {
     const dev = r.json?.devices?.find((d) => d.deviceId === deviceId);
     return dev?.online ? dev : null;
   }, 15000, 'Agent 上线');
-  console.log('[PASS 1/20] 真实 Agent 通过 TLS 指纹校验并成功上线');
+  console.log('[PASS 1/26] 真实 Agent 通过 TLS 指纹校验并成功上线');
 
   // 设备免登录 + 接单状态（后续 exec 用例依赖「可执行」）
   const bootIdentity = await fetch('http://127.0.0.1:8137/identity').then((r) => r.json());
@@ -199,7 +200,7 @@ try {
   const meRes = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: cookieHeader } });
   assert.equal(meRes.status, 200);
   assert.equal(meRes.json.authenticated, true);
-  console.log('[PASS 2/20] Web 管理员 scrypt 登录与 HttpOnly Cookie 鉴权通过');
+  console.log('[PASS 2/26] Web 管理员 scrypt 登录与 HttpOnly Cookie 鉴权通过');
 
   // 测试 3：文本收件箱 UTF-8 收发 + GBK 落盘自动探测转码（ADR-006）
   const sampleText = '你好 LocalLink！中文 UTF-8 测试 🚀 第1行\n第2行';
@@ -218,7 +219,7 @@ try {
   const gbkReadRes = await httpsReq('GET', `/api/devices/${deviceId}/text?target=inbox`, { headers: bearerHeaders });
   assert.equal(gbkReadRes.status, 200);
   assert.equal(gbkReadRes.json.data.text, '中文GBK测试');
-  console.log('[PASS 3/20] 文本收件箱 UTF-8 收发 + GBK 字节自动转 UTF-8 零乱码通过');
+  console.log('[PASS 3/26] 文本收件箱 UTF-8 收发 + GBK 字节自动转 UTF-8 零乱码通过');
 
   // 测试 4：Session 0 剪贴板显式报错 E_NO_SESSION（不静默失败）
   const clipRes = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
@@ -226,7 +227,7 @@ try {
     body: JSON.stringify({ text: 'hi', target: 'clipboard' }),
   });
   assert.equal(clipRes.json.code, 'E_NO_SESSION');
-  console.log('[PASS 4/20] 剪贴板在无桌面助手时显式返回 E_NO_SESSION');
+  console.log('[PASS 4/26] 剪贴板在无桌面助手时显式返回 E_NO_SESSION');
 
   // 测试 5：1.5MB 二进制中文名文件上传 + SHA-256 逐字节校验
   const payload = crypto.randomBytes(1536 * 1024);
@@ -257,7 +258,7 @@ try {
   assert.ok(fs.existsSync(landedPath), '上传文件未落盘');
   const landedSha = crypto.createHash('sha256').update(fs.readFileSync(landedPath)).digest('hex');
   assert.equal(landedSha, expectedSha);
-  console.log('[PASS 5/20] 1.5MB 中文名文件通过 HTTPS 数据面流式上传 + SHA-256 校验一致');
+  console.log('[PASS 5/26] 1.5MB 中文名文件通过 HTTPS 数据面流式上传 + SHA-256 校验一致');
 
   // 测试 6：同名冲突策略 rename 与 reject
   const upRename = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
@@ -290,14 +291,14 @@ try {
     body: Buffer.from('third-copy'),
   });
   assert.equal(upReject.json.code, 'E_EXISTS');
-  console.log('[PASS 6/20] 文件冲突策略（rename 自动重命名 + reject 拒绝）通过');
+  console.log('[PASS 6/26] 文件冲突策略（rename 自动重命名 + reject 拒绝）通过');
 
   // 测试 7：file.list + glob 过滤 + limit 上限
   const listRes = await httpsReq('GET', `/api/devices/${deviceId}/files?pattern=*.bin&limit=1`, { headers: bearerHeaders });
   assert.equal(listRes.status, 200);
   assert.equal(listRes.json.data.entries.length, 1);
   assert.equal(listRes.json.data.truncated, true);
-  console.log('[PASS 7/20] file.list 通配符过滤与 limit 截断通过');
+  console.log('[PASS 7/26] file.list 通配符过滤与 limit 截断通过');
 
   // 测试 8：从被控端流式下载文件 + SHA-256 校验
   const dlStart = await httpsReq('POST', `/api/devices/${deviceId}/download`, {
@@ -317,7 +318,7 @@ try {
   assert.equal(dlFile.status, 200);
   const downloadedSha = crypto.createHash('sha256').update(dlFile.body).digest('hex');
   assert.equal(downloadedSha, expectedSha);
-  console.log('[PASS 8/20] 1.5MB 文件从被控端流式回传 + 浏览器下载 + SHA-256 校验一致');
+  console.log('[PASS 8/26] 1.5MB 文件从被控端流式回传 + 浏览器下载 + SHA-256 校验一致');
 
   // 测试 9：Windows 5 步路径白名单防护（越界 / 前缀绕过 / ADS / 保留设备名）
   const badPaths = [
@@ -334,7 +335,7 @@ try {
     assert.equal(r.status, 403, `路径未被拦截: ${bp} -> status=${r.status}`);
     assert.equal(r.json.code, 'E_DENY', `路径错误码非 E_DENY: ${bp}`);
   }
-  console.log('[PASS 9/20] Windows 5 步路径安全校验（越界/前缀绕过/ADS/保留名/UNC）全部拦截');
+  console.log('[PASS 9/26] Windows 5 步路径安全校验（越界/前缀绕过/ADS/保留名/UNC）全部拦截');
 
   // 测试 10：重连顶号竞态保护 + 登录防爆破限流
   const ws2 = new WebSocket(`wss://127.0.0.1:${port}/agent`, { rejectUnauthorized: false });
@@ -360,7 +361,7 @@ try {
   const afterRace = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
   assert.equal(afterRace.json.devices[0].online, true);
   ws2.close();
-  console.log('[PASS 10/20] 重连顶号竞态保护通过（登录限流已移到测试 17，避免锁住后续登录）');
+  console.log('[PASS 10/26] 重连顶号竞态保护通过（登录限流已移到测试 17，避免锁住后续登录）');
 
   // 测试 11：网页直装全流程（生成 15 分钟安装会话 → 免登录落地页 / 单文件 .cmd / .ps1 / .zip → 上线自动作废链接）
   const oneClickBase = path.join(tmpDir, 'primary', 'project', 'locallink');
@@ -489,7 +490,7 @@ try {
     headers: { Cookie: cookieHeader },
   });
   assert.equal(delRes.status, 200);
-  console.log('[PASS 11/20] 网页直装（语法/提权防竞态/单文件.cmd/.ps1/zip/上线作废/移除设备）全部通过');
+  console.log('[PASS 11/26] 网页直装（语法/提权防竞态/单文件.cmd/.ps1/zip/上线作废/移除设备）全部通过');
 
   // ========== 测试 12：API Token 动态 CRUD + Skill 分发包 ==========
   const tokenCreate = await httpsReq('POST', '/api/tokens', {
@@ -578,7 +579,7 @@ try {
   const skillCfg = JSON.parse(fs.readFileSync(path.join(skillExtract, 'locallink/config.json'), 'utf8'));
   assert.equal(skillCfg.token, cliToken);
   assert.equal(skillCfg.certSha256, certFingerprint);
-  console.log('[PASS 12/20] Token CRUD + Skill 分发包（ps1/sh 语法、raw 白名单、ZIP 结构、无 EncodedCommand）通过');
+  console.log('[PASS 12/26] Token CRUD + Skill 分发包（ps1/sh 语法、raw 白名单、ZIP 结构、无 EncodedCommand）通过');
 
   // ========== 测试 13：零依赖 CLI ll.mjs 全子命令 ==========
   const llPath = path.join(projectRoot, 'skills', 'locallink', 'scripts', 'll.mjs');
@@ -631,7 +632,7 @@ try {
   const cliExec = await cli('exec', 'E2E-WIN-HOST', 'echo cli-exec-ok', '--shell', 'cmd');
   assert.equal(cliExec.exitCode, 0, `CLI exec 失败: ${JSON.stringify(cliExec)}`);
   assert.ok(cliExec.stdout.includes('cli-exec-ok'), 'CLI exec 应回传 stdout');
-  console.log('[PASS 13/20] ll.mjs 全子命令（doctor/devices/send-text/get-text/ls/push/pull/exec）通过');
+  console.log('[PASS 13/26] ll.mjs 全子命令（doctor/devices/send-text/get-text/ls/push/pull/exec）通过');
 
   // ========== 测试 14：统一消息流持久化 + SSE 实时推送 ==========
   const sseBlocks = [];
@@ -689,7 +690,7 @@ try {
   const jsonlLines = fs.readFileSync(messagesFile, 'utf8').split(/\r?\n/).filter(Boolean);
   assert.ok(jsonlLines.length >= 1, 'messages.jsonl 应有记录');
   assert.ok(jsonlLines.some((l) => l.includes(sseText)), 'messages.jsonl 应包含该文本记录');
-  console.log('[PASS 14/20] 统一消息流（SSE 实时推送 + messages.jsonl 持久化 + 查询接口）通过');
+  console.log('[PASS 14/26] 统一消息流（SSE 实时推送 + messages.jsonl 持久化 + 查询接口）通过');
 
   // ========== 测试 15：exec 多条独立记录（不互相覆盖）+ 状态流转 ==========
   const execPayloads = ['echo exec-first', 'echo exec-second'];
@@ -713,7 +714,7 @@ try {
   }
   const hasStdout = execMsgs.slice(-2).some((m) => (m.data?.stdout || '').includes('exec-'));
   assert.ok(hasStdout, 'exec 记录应含 stdout');
-  console.log('[PASS 15/20] exec 多条独立记录 + 状态/退出码/耗时/stdout 回传通过');
+  console.log('[PASS 15/26] exec 多条独立记录 + 状态/退出码/耗时/stdout 回传通过');
 
   // ========== 测试 16：被控端 inbox 主动上行（FileSystemWatcher -> inbox.inbound） ==========
   const inboundName = `inbound-from-agent-${Date.now()}.txt`;
@@ -735,7 +736,7 @@ try {
     (m) => m.data?.inboundLocal && ['.inbox-latest.txt'].includes(m.data?.filename || '')
   );
   assert.equal(noisy.length, 0, '.inbox-latest.txt 不应上报为收到文件');
-  console.log('[PASS 16/20] 被控端 inbox 变更主动上行（inbox.inbound，忽略内部临时文件）通过');
+  console.log('[PASS 16/26] 被控端 inbox 变更主动上行（inbox.inbound，忽略内部临时文件）通过');
 
   // ========== 测试 17：接单状态（presence）门禁 ==========
   // 管理员可以强制关闭（安全阀）
@@ -759,12 +760,10 @@ try {
   });
   assert.equal(textStill.status, 200, '仅收件模式必须仍可收文本');
 
-  // 设备身份只能操作自己
-  const otherId = crypto.randomUUID();
-  const crossDevice = await httpsReq('GET', `/api/devices/${otherId}/files`, { headers: { Cookie: deviceCookie } });
-  assert.equal(crossDevice.status, 403, '设备身份不得操作其他设备');
+  // 本机连服即管理员（铁律 2）：设备会话可见完整设备列表，不再被限制成单台；
+  // 安全底线（presence/lifecycle 只能本机操作）在测试 17 后半段与测试 21 验证
   const myDevices = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
-  assert.equal(myDevices.json.devices.length, 1, '设备身份只应看到自己');
+  assert.equal(myDevices.json.devices.length, 1, '当前仅登记 1 台设备，设备管理员应看到完整列表');
   assert.equal(myDevices.json.devices[0].presence, 'receive-only');
 
   // 本机自己开启 -> 可执行
@@ -788,7 +787,7 @@ try {
     body: JSON.stringify({ mode: 'available' }),
   });
   assert.equal(adminEnable.status, 403, '管理员不得远程开启可执行');
-  console.log('[PASS 17/20] 接单状态：仅收件拒执行但可收文本 / 本机开启后可执行 / 管理员只能关不能开 / 设备身份只限本机');
+  console.log('[PASS 17/26] 接单状态：仅收件拒执行但可收文本 / 本机开启后可执行 / 管理员只能关不能开 / 设备身份只限本机');
 
   // ========== 测试 18：账号体系（自助注册 / 改密 / 恢复码重置 / 邀请码 / 限流） ==========
   // 管理员生成邀请码
@@ -956,7 +955,7 @@ try {
   });
   assert.equal(locked.status, 429);
   assert.equal(locked.json.code, 'E_LIMIT');
-  console.log('[PASS 18/20] 账号体系（注册/邀请码/开放注册/改密/恢复码重置/本机免密重置/用户管理/限流）通过');
+  console.log('[PASS 18/26] 账号体系（注册/邀请码/开放注册/改密/恢复码重置/本机免密重置/用户管理/限流）通过');
 
   // ========== 测试 19：匿名访客（免注册发消息 + 隔离 + 脱敏） ==========
   const guestId = `g-${crypto.randomUUID()}`;
@@ -1064,7 +1063,7 @@ try {
   assert.equal(profile.status, 200);
   assert.equal(profile.json.name, '害羞的向日葵');
   assert.ok(profile.json.avatar && profile.json.avatar.emoji);
-  console.log('[PASS 19/20] 匿名访客：免注册发文本/文件、强制隔离目录、脱敏可见性、拉黑与名片改名');
+  console.log('[PASS 19/26] 匿名访客：免注册发文本/文件、强制隔离目录、脱敏可见性、拉黑与名片改名');
 
   // ========== 测试 20：一键接入 + 生命周期（pause 软暂停 / resume） ==========
   const selfEnroll = await httpsReq('POST', '/api/devices/self-enroll', {
@@ -1118,17 +1117,387 @@ try {
     body: JSON.stringify({ action: 'pause' }),
   });
   assert.equal(foreignLifecycle.status, 403, '管理员也不能远程暂停别人的机器');
-  console.log('[PASS 20/20] 一键接入（自动建号+安装包）与生命周期（软暂停 E_PAUSED/恢复/仅限本机）通过');
+  console.log('[PASS 20/26] 一键接入（自动建号+安装包）与生命周期（软暂停 E_PAUSED/恢复/仅限本机）通过');
+
+  // ========== 测试 21：自动管理员免登（本机连服即管理员，跨设备访问，安全底线保留） ==========
+  {
+    // 新一轮设备免登录：scopes 必须包含 admin（铁律 2）
+    const ident2 = await fetch('http://127.0.0.1:8137/identity').then((r) => r.json());
+    assert.equal(ident2.deviceId, deviceId);
+    const devLogin2 = await httpsReq('POST', '/api/auth/device-login', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: ident2.deviceId, key: ident2.webLoginKey }),
+    });
+    assert.equal(devLogin2.status, 200, devLogin2.body.toString('utf8'));
+    assert.ok((devLogin2.json.scopes || []).includes('admin'), `设备免登 scopes 应含 admin: ${JSON.stringify(devLogin2.json.scopes)}`);
+    assert.equal(devLogin2.json.loginMode, 'device');
+
+    // /api/auth/me 标记 isAdmin
+    const devMe = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: deviceCookie } });
+    assert.equal(devMe.json.isAdmin, true, '设备会话应被标记为管理员');
+    assert.equal(devMe.json.deviceId, deviceId);
+
+    // 跨设备访问：设备管理员可见完整设备列表（≥2：本机 + 测试 20 自助接入登记的设备）
+    const allDevices = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
+    assert.ok(allDevices.json.devices.length >= 2, `设备管理员应看到完整设备列表，实际 ${allDevices.json.devices.length}`);
+    const otherDevice = allDevices.json.devices.find((d) => d.deviceId !== deviceId);
+    assert.ok(otherDevice, '应存在另一台设备');
+
+    // 设备管理员可访问全局存储统计
+    const devStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: deviceCookie } });
+    assert.equal(devStats.status, 200, `设备管理员应可访问 /api/storage/stats: ${devStats.body.toString('utf8')}`);
+
+    // 安全底线：非本机会话不能打开他人设备的 presence=available（即使拥有 admin scope）
+    const otherEnable = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'available', ttlMinutes: 120 }),
+    });
+    assert.equal(otherEnable.status, 403, '非本机会话不得打开他人设备的远程执行');
+    assert.equal(otherEnable.json.code, 'E_DENY');
+    // 本机自己开启仍然可以
+    const ownEnable2 = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'receive-only' }),
+    });
+    assert.equal(ownEnable2.status, 200, ownEnable2.body.toString('utf8'));
+  }
+  console.log('[PASS 21/26] 自动管理员免登：device-login 授予 admin / 跨设备访问 / 他人设备 available 仍被拒');
+
+  // ========== 测试 22：访客边界（可发可删自己的，别人的删不掉、清不掉、看不了全局） ==========
+  {
+    const guestId2 = `g-${crypto.randomUUID()}`;
+    const guest2 = await httpsReq('POST', '/api/auth/guest', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestId: guestId2, name: '边界访客' }),
+    });
+    assert.equal(guest2.status, 200, guest2.body.toString('utf8'));
+    const guest2Cookie = (guest2.headers['set-cookie'] || [])[0].split(';')[0];
+
+    // 访客可发文本
+    const g2Text = `访客边界文本 ${Date.now()}`;
+    const g2Send = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+      headers: { Cookie: guest2Cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: g2Text, target: 'inbox' }),
+    });
+    assert.equal(g2Send.status, 200, '访客应可发文本');
+
+    // 访客可删自己发的消息
+    const g2Msgs = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=50`, {
+      headers: { Cookie: guest2Cookie },
+    });
+    const g2Own = g2Msgs.json.messages.find((m) => m.data?.text === g2Text);
+    assert.ok(g2Own, '访客应能看到自己发的文本');
+    const g2Del = await httpsReq('DELETE', `/api/devices/${deviceId}/messages/${g2Own.msgId}`, {
+      headers: { Cookie: guest2Cookie },
+    });
+    assert.equal(g2Del.status, 200, `访客应可删除自己的消息: ${g2Del.body.toString('utf8')}`);
+
+    // 访客不能删他人的消息
+    const adminMsgs = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=50`, {
+      headers: bearerHeaders,
+    });
+    const othersMsg = adminMsgs.json.messages.find((m) => m.msgId !== g2Own.msgId);
+    assert.ok(othersMsg, '应存在他人的消息');
+    const g2DelOther = await httpsReq('DELETE', `/api/devices/${deviceId}/messages/${othersMsg.msgId}`, {
+      headers: { Cookie: guest2Cookie },
+    });
+    assert.equal(g2DelOther.status, 403, '访客不得删除他人消息');
+    assert.equal(g2DelOther.json.code, 'E_DENY');
+
+    // 访客不能清空聊天框 / 不能访问全局存储统计 / 不能看设备存储
+    const g2Clear = await httpsReq('DELETE', `/api/devices/${deviceId}/messages`, {
+      headers: { Cookie: guest2Cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(g2Clear.status, 403, '访客不得清空聊天框');
+    assert.equal(g2Clear.json.code, 'E_DENY');
+    const g2Stats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: guest2Cookie } });
+    assert.equal(g2Stats.status, 403, '访客不得访问全局存储统计');
+    assert.equal(g2Stats.json.code, 'E_DENY');
+    const g2DevStorage = await httpsReq('GET', `/api/devices/${deviceId}/storage`, {
+      headers: { Cookie: guest2Cookie },
+    });
+    assert.equal(g2DevStorage.status, 403, '访客不得查看设备存储');
+    assert.equal(g2DevStorage.json.code, 'E_DENY');
+
+    // 访客上传自己的文件后，deleteLocal=1 必须被 403 E_DENY（即使删自己的消息）
+    const g2FileName = `guest-boundary-${Date.now()}.txt`;
+    const g2Up = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+      headers: {
+        Cookie: guest2Cookie,
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(g2FileName),
+        'X-Dest-Path': encodeURIComponent(g2FileName),
+        'X-Conflict': 'rename',
+      },
+      body: Buffer.from('guest boundary payload'),
+    });
+    assert.equal(g2Up.status, 202, g2Up.body.toString('utf8'));
+    const g2UpId = g2Up.json.transfer.transferId;
+    await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+      const t = r.json.transfers.find((x) => x.transferId === g2UpId);
+      return t && (t.status === 'completed' || t.status === 'failed') ? t : null;
+    }, 15000, '访客边界上传完成');
+    const g2UpMsgs = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=50`, {
+      headers: { Cookie: guest2Cookie },
+    });
+    const g2OwnFile = g2UpMsgs.json.messages.find(
+      (m) => m.kind === 'file' && m.data?.transferId === g2UpId && m.sender?.id === `guest:${guestId2}`
+    );
+    assert.ok(g2OwnFile, '访客应看到自己上传的文件消息');
+    const g2DelLocal = await httpsReq(
+      'DELETE',
+      `/api/devices/${deviceId}/messages/${g2OwnFile.msgId}?deleteLocal=1`,
+      { headers: { Cookie: guest2Cookie } }
+    );
+    assert.equal(g2DelLocal.status, 403, '访客 deleteLocal=1 必须被拒绝');
+    assert.equal(g2DelLocal.json.code, 'E_DENY');
+  }
+  console.log('[PASS 22/26] 访客边界：可发可删自己消息；他人消息/清空/deleteLocal/全局与设备存储均 403 E_DENY');
+
+  // ========== 测试 23：单条删除 + 暂存/本地文件联动 + PathGuard 越界拒绝 ==========
+  {
+    // 23a. 默认删除（deleteStaging=1, deleteLocal=0）：暂存被释放，被控机本地文件保留
+    const f1Name = `del-default-${Date.now()}.bin`;
+    const f1 = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+      headers: {
+        ...bearerHeaders,
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(f1Name),
+        'X-Dest-Path': encodeURIComponent(f1Name),
+        'X-Conflict': 'rename',
+      },
+      body: crypto.randomBytes(256 * 1024),
+    });
+    assert.equal(f1.status, 202, f1.body.toString('utf8'));
+    const f1Id = f1.json.transfer.transferId;
+    const f1Done = await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+      const t = r.json.transfers.find((x) => x.transferId === f1Id);
+      return t && (t.status === 'completed' || t.status === 'failed') ? t : null;
+    }, 15000, 'f1 上传完成');
+    assert.equal(f1Done.status, 'completed');
+    assert.ok(fs.existsSync(path.join(stagingDir, `${f1Id}.bin`)), '上传完成后暂存 .bin 应仍在（供回归验证）');
+
+    const msgs1 = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+    const f1Msg = msgs1.json.messages.find((m) => m.kind === 'file' && m.data?.transferId === f1Id);
+    assert.ok(f1Msg, '应存在 f1 的文件消息');
+    const f1Final = f1Done.finalPath;
+
+    const f1Del = await httpsReq('DELETE', `/api/devices/${deviceId}/messages/${f1Msg.msgId}`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(f1Del.status, 200, f1Del.body.toString('utf8'));
+    assert.ok(f1Del.json.ok && f1Del.json.localDeleted === false, '默认不删被控机本地文件');
+    assert.ok(f1Del.json.freedStagingBytes >= 256 * 1024, `应释放暂存 ≥256KB，实际 ${f1Del.json.freedStagingBytes}`);
+    assert.ok(!fs.existsSync(path.join(stagingDir, `${f1Id}.bin`)), '暂存 .bin 应被删除');
+    assert.ok(fs.existsSync(f1Final), '被控机 inbox 文件必须完好保留');
+    const msgs1b = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+    assert.ok(!msgs1b.json.messages.some((m) => m.msgId === f1Msg.msgId), '删除后消息流应消失');
+
+    // 23b. 显式 deleteLocal=1：被控机 inbox 对应文件被安全删除
+    const f2Name = `del-local-${Date.now()}.bin`;
+    const f2 = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+      headers: {
+        ...bearerHeaders,
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(f2Name),
+        'X-Dest-Path': encodeURIComponent(f2Name),
+        'X-Conflict': 'rename',
+      },
+      body: crypto.randomBytes(128 * 1024),
+    });
+    assert.equal(f2.status, 202, f2.body.toString('utf8'));
+    const f2Id = f2.json.transfer.transferId;
+    const f2Done = await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+      const t = r.json.transfers.find((x) => x.transferId === f2Id);
+      return t && (t.status === 'completed' || t.status === 'failed') ? t : null;
+    }, 15000, 'f2 上传完成');
+    assert.equal(f2Done.status, 'completed');
+    const msgs2 = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+    const f2Msg = msgs2.json.messages.find((m) => m.kind === 'file' && m.data?.transferId === f2Id);
+    assert.ok(f2Msg, '应存在 f2 的文件消息');
+    assert.ok(fs.existsSync(f2Done.finalPath), 'f2 应已落盘');
+
+    const f2Del = await httpsReq(
+      'DELETE',
+      `/api/devices/${deviceId}/messages/${f2Msg.msgId}?deleteLocal=1`,
+      { headers: { Cookie: cookieHeader } }
+    );
+    assert.equal(f2Del.status, 200, f2Del.body.toString('utf8'));
+    assert.equal(f2Del.json.localDeleted, true, 'deleteLocal=1 应删除被控机本地文件');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(!fs.existsSync(f2Done.finalPath), '被控机 inbox 对应文件应被删除');
+    assert.ok(!fs.existsSync(path.join(stagingDir, `${f2Id}.bin`)), '暂存 .bin 同时应被删除');
+
+    // 23c. storage.clean scope=file 越界路径：PathGuard 必须拒绝（E_DENY）
+    await assert.rejects(
+      () => srv.hub.sendRpc(deviceId, 'storage.clean', { scope: 'file', path: 'C:\\Windows\\win.ini' }, 10000),
+      (err) => err.code === 'E_DENY',
+      '越界路径必须被 PathGuard 拒绝'
+    );
+    // 被控端本机 inbox 内合法路径仍可删（幂等：不存在的文件返回 0 不报错）
+    const idem = await srv.hub.sendRpc(deviceId, 'storage.clean', { scope: 'file', path: f2Done.finalPath }, 10000);
+    assert.equal(Number(idem.deletedFiles) || 0, 0, '已删除文件再次清理应幂等返回 0');
+  }
+  console.log('[PASS 23/26] 单条删除：默认只删记录+释放暂存（本地保留）；deleteLocal=1 联动删本机；越界路径 E_DENY');
+
+  // ========== 测试 24：一键清空 + 物理压缩 + 重启不复活 ==========
+  {
+    // 先补几条消息，保证 messages.jsonl 有实际体积
+    for (let i = 0; i < 5; i++) {
+      await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+        headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: `压缩回归填充文本 ${i} ${'x'.repeat(200)}`, target: 'inbox' }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 600)); // 等 appendFile 刷盘
+    const beforeSize = fs.statSync(messagesFile).size;
+    assert.ok(beforeSize > 1000, `messages.jsonl 应有体积，实际 ${beforeSize}B`);
+
+    const clear = await httpsReq('DELETE', `/api/devices/${deviceId}/messages`, {
+      headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deleteStaging: true }),
+    });
+    assert.equal(clear.status, 200, clear.body.toString('utf8'));
+    assert.ok(clear.json.deletedMessages >= 5, `应清空 ≥5 条消息，实际 ${clear.json.deletedMessages}`);
+    assert.ok(clear.json.compactAfterBytes < clear.json.compactBeforeBytes, '清空后 messages.jsonl 物理体积必须真实缩小');
+    assert.ok(fs.statSync(messagesFile).size < beforeSize, '磁盘体积必须下降');
+    assert.deepEqual(clear.json.warnings, []);
+
+    const afterMsgs = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+    assert.equal(afterMsgs.json.messages.length, 0, '消息列表应为空');
+
+    // 重启服务端：被删消息不得死灰复燃
+    srv.shutdown();
+    await new Promise((r) => setTimeout(r, 1500));
+    const srv2 = createServerApp(serverCfgPath);
+    srv2.config.publicBaseUrl = `https://127.0.0.1:${port}`;
+    await new Promise((r) => srv2.httpsServer.listen(port, '127.0.0.1', r));
+    restartedServer = srv2;
+    await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
+      const dev = r.json?.devices?.find((d) => d.deviceId === deviceId);
+      return dev?.online ? dev : null;
+    }, 30000, '重启后 Agent 重连上线');
+    const afterRestart = await httpsReq('GET', `/api/devices/${deviceId}/messages?limit=200`, { headers: bearerHeaders });
+    assert.equal(afterRestart.json.messages.length, 0, '重启后被清空的消息不得复活');
+    assert.ok(fs.statSync(messagesFile).size < beforeSize, '重启后 messages.jsonl 体积不得回升');
+  }
+  console.log('[PASS 24/26] 一键清空 + compact 物理缩小 + 重启服务端后消息不复活');
+
+  // ========== 测试 25：双端存储统计 + 全局清理（不影响活跃传输） ==========
+  {
+    // 上传一个新文件（服务端暂存 + 被控端各一份占用）
+    const sName = `stats-probe-${Date.now()}.bin`;
+    const sUp = await httpsReq('POST', `/api/devices/${deviceId}/upload`, {
+      headers: {
+        ...bearerHeaders,
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(sName),
+        'X-Dest-Path': encodeURIComponent(sName),
+        'X-Conflict': 'rename',
+      },
+      body: crypto.randomBytes(192 * 1024),
+    });
+    assert.equal(sUp.status, 202, sUp.body.toString('utf8'));
+    const sUpId = sUp.json.transfer.transferId;
+    const sUpDone = await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+      const t = r.json.transfers.find((x) => x.transferId === sUpId);
+      return t && (t.status === 'completed' || t.status === 'failed') ? t : null;
+    }, 15000, 'stats-probe 上传完成');
+    assert.equal(sUpDone.status, 'completed');
+
+    // 单设备存储：服务端占用 + 被控端 inbox/guests/logs + 磁盘余量
+    const devStorage = await httpsReq('GET', `/api/devices/${deviceId}/storage`, { headers: { Cookie: deviceCookie } });
+    assert.equal(devStorage.status, 200, devStorage.body.toString('utf8'));
+    assert.equal(devStorage.json.agent.available, true, '新版 Agent 应支持 storage.stat');
+    assert.ok(devStorage.json.agent.inbox.bytes >= 192 * 1024, `agent inbox 应含刚传文件，实际 ${devStorage.json.agent.inbox.bytes}`);
+    assert.ok(typeof devStorage.json.agent.inbox.files === 'number' && devStorage.json.agent.inbox.files >= 1);
+    assert.ok(typeof devStorage.json.agent.guests.bytes === 'number');
+    assert.ok(typeof devStorage.json.agent.logs.bytes === 'number');
+    assert.ok(devStorage.json.agent.driveFreeBytes > 0 && devStorage.json.agent.driveTotalBytes > 0, '应返回磁盘余量');
+    assert.ok(devStorage.json.server.stagingBytes >= 192 * 1024, `服务端暂存应计入，实际 ${devStorage.json.server.stagingBytes}`);
+    assert.ok(devStorage.json.server.messageCount >= 1, '刚上传的文件应计入消息条数');
+
+    // 全局存储统计：分类 + 磁盘 + 审计日志只读
+    const gStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: cookieHeader } });
+    assert.equal(gStats.status, 200, gStats.body.toString('utf8'));
+    assert.ok(gStats.json.disk.totalBytes > 0 && gStats.json.disk.freeBytes > 0, '磁盘总/余量必须合法');
+    assert.ok(gStats.json.disk.usedBytes > 0);
+    assert.ok(gStats.json.staging.reclaimableBytes >= 192 * 1024, `应存在可释放暂存，实际 ${gStats.json.staging.reclaimableBytes}`);
+    assert.equal(gStats.json.auditLogs.readonly, true, '审计日志必须只读');
+    assert.ok(gStats.json.auditLogs.files >= 1 && gStats.json.auditLogs.bytes > 0, '审计日志占用应被统计');
+    assert.ok(gStats.json.totalInteractiveBytes > 0);
+
+    // 发起一个下载（ready 态）作为「活跃暂存」，验证 cleanup 不动它
+    const dlProbe = await httpsReq('POST', `/api/devices/${deviceId}/download`, {
+      headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ srcPath: sUpDone.finalPath }),
+    });
+    assert.equal(dlProbe.status, 202, dlProbe.body.toString('utf8'));
+    const dlId = dlProbe.json.transfer.transferId;
+    await waitFor(async () => {
+      const r = await httpsReq('GET', '/api/transfers', { headers: bearerHeaders });
+      const t = r.json.transfers.find((x) => x.transferId === dlId);
+      return t && (t.status === 'ready' || t.status === 'failed') ? t : null;
+    }, 15000, '下载就绪（保护验证）');
+
+    // 全局清理：释放空闲暂存 + 压缩消息库；ready 态下载文件必须保留
+    const cleanup = await httpsReq('POST', '/api/storage/cleanup', {
+      headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purgeIdleStaging: true, compactMessages: true }),
+    });
+    assert.equal(cleanup.status, 200, cleanup.body.toString('utf8'));
+    assert.ok(cleanup.json.freedBytes > 0, `清理应释放空间，实际 ${cleanup.json.freedBytes}`);
+    const stats2 = await httpsReq('GET', '/api/storage/stats?refresh=1', { headers: { Cookie: cookieHeader } });
+    assert.equal(stats2.json.staging.reclaimableBytes, 0, '清理后空闲暂存应为 0');
+    assert.ok(stats2.json.staging.activeBytes >= 192 * 1024, 'ready 下载文件必须被保留（活跃暂存）');
+    const dlFile2 = await httpsReq('GET', `/api/transfers/${dlId}/file`, { headers: bearerHeaders });
+    assert.equal(dlFile2.status, 200, '清理后 ready 下载仍可正常下载');
+    assert.equal(dlFile2.body.length, 192 * 1024);
+  }
+  console.log('[PASS 25/26] 双端存储统计准确；全局清理释放空闲暂存且不影响活跃传输与审计日志');
+
+  // ========== 测试 26：前端无残留入口 + 新增交互入口齐备 ==========
+  {
+    const html = fs.readFileSync(path.join(projectRoot, 'web', 'index.html'), 'utf8');
+    assert.ok(!html.includes('provision-overlay'), '不得残留管理员手动新增设备弹窗');
+    assert.ok(!html.includes('btn-provision'), '不得残留手动新增设备按钮');
+    assert.ok(!html.includes('点左上「+ 新增」'), '不得残留过期引导文案');
+    assert.ok(html.includes('⚡ 一键接入'), '应保留「一键接入」入口');
+    assert.ok(html.includes('在本机或目标电脑打开本网页，点击顶部「⚡ 一键接入」即可自动上线'), '空状态引导语应为自服务指引');
+    assert.ok(html.includes('auth-badge'), '顶栏应有身份徽标');
+    assert.ok(html.includes('btn-device-storage'), '应有本设备存储胶囊');
+    assert.ok(html.includes('btn-clear-device'), '应有快捷清空按钮');
+    assert.ok(html.includes('server-storage-bar'), '应有服务端占用指示条');
+    assert.ok(html.includes('device-storage-overlay'), '应有本设备存储与清理弹窗');
+    assert.ok(html.includes('server-storage-overlay'), '应有服务端存储概览弹窗');
+    assert.ok(html.includes('file-delete-overlay'), '应有单条文件删除确认弹窗');
+    assert.ok(html.includes('<input id="fd-del-local" type="checkbox" />'), '「同时删除被控机本地文件」默认不得勾选');
+    const appJs = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
+    assert.ok(appJs.includes('device.message.deleted'), '前端应监听单条删除 SSE');
+    assert.ok(appJs.includes('device.messages.cleared'), '前端应监听清空 SSE');
+    assert.ok(appJs.includes('🛡️ 管理员 ·'), '管理员徽标文案应为「🛡️ 管理员 · 设备名」');
+    assert.ok(!appJs.includes("btn-provision"), 'app.js 不得引用已移除的新增设备弹窗');
+  }
+  console.log('[PASS 26/26] 前端无残留入口：无手动新增弹窗/文案；徽标、存储胶囊、清理弹窗齐备');
 
   const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: cookieHeader } });
   assert.equal(tokenDel.status, 200);
   const revokedSkill = await httpsReq('GET', `${skillBase}/install.ps1`);
   assert.equal(revokedSkill.status, 410, '删除 Token 后 Skill 安装会话应作废');
 
-  console.log('\n🎉 全部 20 项端到端联调测试通过！');
+  console.log('\n🎉 全部 26 项端到端联调测试通过！');
 } finally {
   try { agentProc.kill(); } catch {}
-  srv.shutdown();
+  try { srv.shutdown(); } catch {}
+  if (restartedServer) {
+    try { restartedServer.shutdown(); } catch {}
+  }
   await new Promise((r) => setTimeout(r, 300));
   if (!process.env.KEEP_E2E_TMP) {
     fs.rmSync(tmpDir, { recursive: true, force: true });

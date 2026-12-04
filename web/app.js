@@ -253,6 +253,39 @@ async function boot() {
   }
 }
 
+// ---------------------------------------------------------------- 身份徽标（铁律 2：本机连服即管理员并醒目标识）
+
+function renderAuthBadge() {
+  const badge = $('auth-badge');
+  if (!badge) return;
+  const me = store.state.me;
+  if (!me || !me.authenticated) {
+    badge.classList.add('hidden');
+    return;
+  }
+  badge.classList.remove('hidden');
+  if (me.loginMode === 'device') {
+    const label = me.deviceLabel || me.deviceId || '本机设备';
+    if ((me.scopes || []).includes('admin')) {
+      badge.className = 'pill auth-badge admin-badge';
+      badge.textContent = `🛡️ 管理员 · ${label}`;
+      badge.title = '已通过本机 Agent 自动认证，免密管理';
+    } else {
+      badge.className = 'pill auth-badge device-badge';
+      badge.textContent = `💻 ${label}`;
+      badge.title = '本机设备身份（免登录，未授予管理员）';
+    }
+  } else if (me.actorKind === 'guest') {
+    badge.className = 'pill auth-badge guest-badge';
+    badge.textContent = `👤 访客 · ${me.displayName || '未命名'}`;
+    badge.title = '匿名访客：可发文本与隔离文件，仅能删除自己发出的消息';
+  } else {
+    badge.className = 'pill auth-badge';
+    badge.textContent = `🔑 ${me.username || me.actor || ''}`;
+    badge.title = '已登录账号';
+  }
+}
+
 async function onLoggedIn(me) {
   store.state.me = me;
   store.state.isAdmin = (me.scopes || []).includes('admin');
@@ -265,17 +298,16 @@ async function onLoggedIn(me) {
     store.state.deviceLogin = true;
   }
   store.state.clientIp = me.clientIp || '';
-  // actor 标签只在此处赋值（设备会话显示「设备名（免登录）」，其它显示身份）
-  $('actor-label').textContent =
-    me.loginMode === 'device'
-      ? `${me.deviceLabel || '本机'}（免登录）`
-      : me.actorKind === 'guest'
-        ? `${me.displayName || '访客'}（未验证）`
-        : me.username || me.actor || '';
+  // 顶栏身份徽标：管理员 / 访客 / 账号，醒目可辨
+  renderAuthBadge();
   $('client-ip').textContent = me.clientIp ? `出口 IP: ${me.clientIp}` : '';
   document.querySelectorAll('.admin-only').forEach((n) => n.classList.toggle('hidden', !store.state.isAdmin));
   hideLogin();
-  await Promise.all([refreshDevices(), store.state.isAdmin ? refreshTokens() : Promise.resolve()]);
+  await Promise.all([
+    refreshDevices(),
+    store.state.isAdmin ? refreshTokens() : Promise.resolve(),
+    refreshServerStorage(),
+  ]);
   connectSse();
   renderAll();
 }
@@ -470,7 +502,7 @@ $('btn-account').onclick = async () => {
       });
       store.state.me = { ...me, displayName: data.name, avatar: data.avatar };
       if (data.name) localStorage.setItem('locallink_guest_name', data.name);
-      $('actor-label').textContent = `${data.name || '访客'}（未验证）`;
+      renderAuthBadge();
       renderTimeline();
       toast('已更新访客名片', 'info');
     } catch (err) {
@@ -561,6 +593,17 @@ $('btn-logout').onclick = async () => {
   store.state.transfers.clear();
   store.state.skill = null;
   store.state.tokens = [];
+  store.state.me = null;
+  store.state.isAdmin = false;
+  store.state.deviceStorage = null;
+  store.state.serverStorage = null;
+  renderAuthBadge();
+  const pillBtn = document.getElementById('btn-device-storage');
+  if (pillBtn) pillBtn.classList.add('hidden');
+  const clearBtn = document.getElementById('btn-clear-device');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  const serverBar = document.getElementById('server-storage-bar');
+  if (serverBar) serverBar.classList.add('hidden');
   $('device-view').classList.add('hidden');
   $('no-device-hint').classList.remove('hidden');
   $('recovery-overlay').classList.add('hidden');
@@ -671,6 +714,26 @@ function connectSse() {
       renderListView();
     }
     renderDevices();
+  });
+  es.addEventListener('device.message.deleted', (ev) => {
+    const { deviceId, msgId } = JSON.parse(ev.data);
+    store.removeMessage(deviceId, msgId);
+    if (deviceId === store.state.selectedDeviceId) {
+      renderTimeline();
+      renderListView();
+    }
+    renderDevices();
+  });
+  es.addEventListener('device.messages.cleared', (ev) => {
+    const { deviceId } = JSON.parse(ev.data);
+    store.clearMessages(deviceId);
+    if (deviceId === store.state.selectedDeviceId) {
+      renderTimeline();
+      renderListView();
+    }
+    renderDevices();
+    scheduleDeviceStorageRefresh();
+    refreshServerStorage();
   });
   es.addEventListener('transfer.update', (ev) => {
     store.upsertTransfer(JSON.parse(ev.data));
@@ -942,6 +1005,9 @@ function renderWorkspaceHead() {
     );
     $('mode-switch').appendChild(modeSwitchEl);
   }
+
+  // 双端占用胶囊（防抖拉取，访客自动隐藏）
+  scheduleDeviceStorageRefresh();
 }
 
 function renderViewSwitch() {
@@ -1023,8 +1089,40 @@ function renderTimeline() {
   for (const msg of messages) box.appendChild(renderMessage(msg));
 }
 
+/** 是否有权删除这条消息：管理员任意；其他会话仅限自己发出的 */
+function canDeleteMessage(msg) {
+  if (store.state.isAdmin) return true;
+  const my = mySenderId();
+  return !!(my && msg.sender && msg.sender.id === my);
+}
+
+/** 删除单条消息（文本/命令直接删，文件走确认弹窗） */
+async function deleteMessageRecord(msg, { deleteStaging = true, deleteLocal = false } = {}) {
+  const qs = new URLSearchParams();
+  qs.set('deleteStaging', deleteStaging ? '1' : '0');
+  qs.set('deleteLocal', deleteLocal ? '1' : '0');
+  try {
+    await api(
+      `/api/devices/${encodeURIComponent(msg.deviceId)}/messages/${encodeURIComponent(msg.msgId)}?${qs.toString()}`,
+      { method: 'DELETE' }
+    );
+    store.removeMessage(msg.deviceId, msg.msgId);
+    if (msg.deviceId === store.state.selectedDeviceId) {
+      renderTimeline();
+      renderListView();
+    }
+    renderDevices();
+    toast('已删除', 'info');
+    scheduleDeviceStorageRefresh();
+    refreshServerStorage();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 function renderMessage(msg) {
   const dev = store.selectedDevice();
+  const deletable = canDeleteMessage(msg);
   if (msg.kind === 'exec') {
     // 命令卡片按整行左对齐（居中会显得漂浮、和气泡对不齐）
     const wrap = el('div', { class: 'tl-row exec-row' });
@@ -1038,6 +1136,11 @@ function renderMessage(msg) {
     wrap.appendChild(
       renderExecCard(msg, {
         onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir),
+        onDelete: deletable
+          ? (m) => {
+              if (window.confirm('删除这条命令记录？')) deleteMessageRecord(m);
+            }
+          : null,
       })
     );
     return wrap;
@@ -1051,6 +1154,7 @@ function renderMessage(msg) {
     holder.appendChild(
       renderFileCard(msg, {
         onSave: (d) => saveInboundFile(d),
+        onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
       })
     );
     wrap.appendChild(holder);
@@ -1077,6 +1181,11 @@ function renderMessage(msg) {
   const copy = el('button', { class: 'icon-btn tiny', type: 'button', title: '复制文本', text: '⧉' });
   copy.onclick = async () => toast((await copyText(msg.data?.text || '')) ? '已复制' : '复制失败', 'info');
   foot.appendChild(copy);
+  if (deletable) {
+    const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条消息', text: '🗑' });
+    del.onclick = () => deleteMessageRecord(msg);
+    foot.appendChild(del);
+  }
   bubble.appendChild(foot);
   holder.appendChild(bubble);
   wrap.appendChild(holder);
@@ -1323,6 +1432,305 @@ function renderBrowse() {
     tbody.appendChild(tr);
   }
 }
+
+// ---------------------------------------------------------------- 双端交互数据占用与清理
+
+/** 防抖：工作区/设备状态频繁重绘时不轰炸 storage.stat RPC */
+let deviceStorageTimer = null;
+function scheduleDeviceStorageRefresh() {
+  clearTimeout(deviceStorageTimer);
+  deviceStorageTimer = setTimeout(() => refreshDeviceStorage(), 1200);
+}
+
+function storageRows(pairs) {
+  const box = el('div', { class: 'storage-rows' });
+  for (const [k, v] of pairs) {
+    box.appendChild(
+      el('div', { class: 'storage-row' }, [
+        el('span', { class: 'muted small-text', text: k }),
+        el('span', { class: 'small-text', text: v }),
+      ])
+    );
+  }
+  return box;
+}
+
+function diskBar(label, used, total) {
+  const wrap = el('div', { class: 'disk-bar-wrap' });
+  wrap.appendChild(el('div', { class: 'muted small-text', text: label }));
+  const track = el('div', { class: 'progress-track' });
+  const fill = el('div', { class: 'progress-fill' });
+  fill.style.width = total > 0 ? `${Math.min(100, Math.round((used / total) * 100))}%` : '0%';
+  track.appendChild(fill);
+  wrap.appendChild(track);
+  return wrap;
+}
+
+function renderDeviceStorageModal(data) {
+  const agentBox = $('ds-agent-block');
+  const serverBox = $('ds-server-block');
+  if (!agentBox || !data) return;
+  agentBox.innerHTML = '';
+  const a = data.agent || {};
+  if (a.available) {
+    agentBox.appendChild(
+      storageRows([
+        ['inbox 收件', `${fmtBytes(a.inbox?.bytes)} · ${a.inbox?.files || 0} 个文件`],
+        ['guests 隔离', `${fmtBytes(a.guests?.bytes)} · ${a.guests?.files || 0} 个文件`],
+        ['logs 日志', `${fmtBytes(a.logs?.bytes)} · ${a.logs?.files || 0} 个文件`],
+        ['本机合计', fmtBytes(a.totalBytes)],
+      ])
+    );
+    if (a.driveTotalBytes) {
+      const used = Math.max(0, a.driveTotalBytes - a.driveFreeBytes);
+      agentBox.appendChild(
+        diskBar(`磁盘 ${fmtBytes(used)} / ${fmtBytes(a.driveTotalBytes)} · 余 ${fmtBytes(a.driveFreeBytes)}`, used, a.driveTotalBytes)
+      );
+    }
+  } else {
+    const reason =
+      a.reason === 'unsupported'
+        ? '本机组件版本较旧，暂不支持统计（升级 Agent 后可用）'
+        : a.reason === 'timeout'
+          ? '本机组件响应超时'
+          : '本机离线，暂无法统计';
+    agentBox.appendChild(el('div', { class: 'muted small-text', text: `（${reason}）` }));
+  }
+  serverBox.innerHTML = '';
+  const s = data.server || {};
+  serverBox.appendChild(
+    storageRows([
+      ['聊天消息', `${s.messageCount || 0} 条 · 约 ${fmtBytes(s.messageBytes || 0)}`],
+      ['服务端暂存', `${fmtBytes(s.stagingBytes || 0)} · ${s.stagingFileCount || 0} 个文件`],
+      ['其中可释放', fmtBytes(s.stagingReclaimableBytes || 0)],
+    ])
+  );
+}
+
+async function refreshDeviceStorage({ force = false } = {}) {
+  const pillBtn = $('btn-device-storage');
+  const clearBtn = $('btn-clear-device');
+  const dev = store.selectedDevice();
+  const isGuest = store.state.me?.actorKind === 'guest';
+  if (!dev || isGuest || !pillBtn) {
+    if (pillBtn) pillBtn.classList.add('hidden');
+    if (clearBtn) clearBtn.classList.add('hidden');
+    return;
+  }
+  pillBtn.classList.remove('hidden');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !store.state.isAdmin);
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/storage`);
+    store.state.deviceStorage = { deviceId: dev.deviceId, ...data };
+    const s = data.server || {};
+    const serverBytes = (s.messageBytes || 0) + (s.stagingBytes || 0);
+    const a = data.agent || {};
+    pillBtn.textContent = a.available
+      ? `💾 本机 ${fmtBytes(a.totalBytes || 0)} · 服务端 ${fmtBytes(serverBytes)}`
+      : `💾 服务端 ${fmtBytes(serverBytes)}（本机离线）`;
+    renderDeviceStorageModal(store.state.deviceStorage);
+  } catch {
+    pillBtn.textContent = '💾 占用未知';
+  }
+}
+
+function renderServerStorageModal(data) {
+  const box = $('ss-stats-block');
+  if (!box || !data) return;
+  box.innerHTML = '';
+  const st = data.staging || {};
+  const msg = data.messages || {};
+  box.appendChild(
+    storageRows([
+      ['中转暂存（可释放）', `${fmtBytes(st.reclaimableBytes || 0)} · ${st.reclaimableCount || 0} 个文件`],
+      ['中转暂存（活跃中）', `${fmtBytes(st.activeBytes || 0)} · ${st.activeCount || 0} 个文件（传输中，不可清理）`],
+      ['中转暂存合计', `${fmtBytes(st.totalBytes || 0)} · ${st.fileCount || 0} 个文件`],
+      ['聊天消息库', `${fmtBytes(msg.fileBytes || 0)} · 有效 ${msg.totalCount || 0} 条 · 可压缩 ${fmtBytes(msg.reclaimableBytes || 0)}`],
+      ['传输历史', fmtBytes(data.transfersHistory?.bytes || 0)],
+      ['审计日志（只读合规保留）', `${fmtBytes(data.auditLogs?.bytes || 0)} · ${data.auditLogs?.files || 0} 个文件`],
+      ['交互数据合计', fmtBytes(data.totalInteractiveBytes || 0)],
+    ])
+  );
+  const disk = data.disk || {};
+  if (disk.totalBytes) {
+    box.appendChild(
+      diskBar(`磁盘 ${fmtBytes(disk.usedBytes)} / ${fmtBytes(disk.totalBytes)} · 余 ${fmtBytes(disk.freeBytes)}`, disk.usedBytes, disk.totalBytes)
+    );
+  }
+}
+
+async function refreshServerStorage({ force = false } = {}) {
+  const bar = $('server-storage-bar');
+  if (!bar) return;
+  if (!store.state.isAdmin) {
+    bar.classList.add('hidden');
+    return;
+  }
+  try {
+    const data = await api(`/api/storage/stats${force ? '?refresh=1' : ''}`);
+    store.state.serverStorage = data;
+    bar.classList.remove('hidden');
+    bar.textContent = `🖥️ 服务端占用 ${fmtBytes(data.totalInteractiveBytes || 0)} · 余 ${fmtBytes(data.disk?.freeBytes || 0)}`;
+    renderServerStorageModal(data);
+  } catch {
+    bar.classList.add('hidden');
+  }
+}
+
+// —— 本设备存储胶囊 / 清理弹窗 ——
+$('btn-device-storage').onclick = async () => {
+  $('device-storage-overlay').classList.remove('hidden');
+  await refreshDeviceStorage({ force: true });
+};
+$('btn-device-storage-close').onclick = () => $('device-storage-overlay').classList.add('hidden');
+$('btn-device-storage-refresh').onclick = () => refreshDeviceStorage({ force: true });
+
+// 快捷「清空」：清空聊天记录 + 释放服务端暂存（不动被控机本地文件）
+$('btn-clear-device').onclick = async () => {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  if (!window.confirm(`清空「${dev.label || dev.name}」的聊天记录并释放服务端暂存？\n（不影响被控机本地已落盘的文件）`)) return;
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/messages`, {
+      method: 'DELETE',
+      body: JSON.stringify({ deleteStaging: true }),
+    });
+    store.clearMessages(dev.deviceId);
+    renderTimeline();
+    renderListView();
+    renderDevices();
+    const freed = (data.freedStagingBytes || 0) + (data.compactedSavedBytes || 0);
+    toast(`已清空 ${data.deletedMessages} 条${freed ? ` · 释放 ${fmtBytes(freed)}` : ''}`, 'info');
+    for (const w of data.warnings || []) toast(w, 'error');
+    refreshDeviceStorage({ force: true });
+    refreshServerStorage({ force: true });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+// 「执行清理」：清空聊天记录 / 释放暂存 / 清理 guests / 清空 inbox（分步组合）
+$('btn-device-storage-clean').onclick = async () => {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  const clearMsgs = $('ds-clean-messages').checked;
+  const clearStaging = $('ds-clean-staging').checked;
+  const cleanGuests = $('ds-clean-guests').checked;
+  const cleanInbox = $('ds-clean-inbox').checked;
+  if (!clearMsgs && !cleanGuests && !cleanInbox) {
+    return toast('请先勾选至少一项清理内容', 'error');
+  }
+  if (!clearMsgs && clearStaging) {
+    return toast('释放服务端暂存需要勾选「清空聊天记录」（二者一并清除）', 'error');
+  }
+  const summary = [];
+  try {
+    if (clearMsgs) {
+      const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/messages`, {
+        method: 'DELETE',
+        body: JSON.stringify({
+          deleteStaging: clearStaging,
+          deleteGuestFiles: cleanGuests,
+          deleteInboxFiles: cleanInbox,
+        }),
+      });
+      store.clearMessages(dev.deviceId);
+      summary.push(`消息 ${data.deletedMessages} 条`);
+      if (data.freedStagingBytes) summary.push(`暂存 ${fmtBytes(data.freedStagingBytes)}`);
+      if (data.compactedSavedBytes) summary.push(`压缩 ${fmtBytes(data.compactedSavedBytes)}`);
+      if (data.localCleaned && (data.localCleaned.deletedFiles || data.localCleaned.freedBytes)) {
+        summary.push(`本机 ${data.localCleaned.deletedFiles} 文件 ${fmtBytes(data.localCleaned.freedBytes)}`);
+      }
+      for (const w of data.warnings || []) toast(w, 'error');
+    } else {
+      for (const scope of ['guests', 'inbox'].filter((s) => (s === 'guests' ? cleanGuests : cleanInbox))) {
+        if (scope === 'inbox' && !window.confirm('清空本机 inbox 全部收件文件？此操作不可恢复。')) return;
+        const r = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/storage/clean`, {
+          method: 'POST',
+          body: JSON.stringify({ scope }),
+        });
+        summary.push(`${scope} ${r.result?.deletedFiles || 0} 文件 ${fmtBytes(r.result?.freedBytes || 0)}`);
+      }
+    }
+    renderTimeline();
+    renderListView();
+    renderDevices();
+    toast(`清理完成：${summary.join(' · ')}`, 'info');
+    refreshDeviceStorage({ force: true });
+    refreshServerStorage({ force: true });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+// —— 服务端全局占用指示条 / 概览弹窗 ——
+$('server-storage-bar').onclick = async () => {
+  $('server-storage-overlay').classList.remove('hidden');
+  await refreshServerStorage({ force: true });
+};
+$('btn-server-storage-close').onclick = () => $('server-storage-overlay').classList.add('hidden');
+$('btn-server-storage-refresh').onclick = () => refreshServerStorage({ force: true });
+
+const serverCleanup = async (body, label) => {
+  try {
+    const data = await api('/api/storage/cleanup', { method: 'POST', body: JSON.stringify(body) });
+    toast(`${label}：释放 ${fmtBytes(data.freedBytes || 0)}`, 'info');
+    store.state.serverStorage = data.stats;
+    renderServerStorageModal(data.stats);
+    const bar = $('server-storage-bar');
+    if (bar && data.stats) {
+      bar.textContent = `🖥️ 服务端占用 ${fmtBytes(data.stats.totalInteractiveBytes || 0)} · 余 ${fmtBytes(data.stats.disk?.freeBytes || 0)}`;
+    }
+    refreshDeviceStorage({ force: true });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+$('btn-purge-staging').onclick = () => serverCleanup({ purgeIdleStaging: true, compactMessages: false }, '已释放空闲暂存');
+$('btn-compact-messages').onclick = () => serverCleanup({ purgeIdleStaging: false, compactMessages: true }, '已压缩消息库');
+
+// —— 单条文件消息删除确认弹窗（默认仅删记录+释放暂存，本机文件默认不勾） ——
+let fdTargetMsg = null;
+function openFileDeleteModal(msg) {
+  fdTargetMsg = msg;
+  const d = msg.data || {};
+  const info = $('fd-info');
+  info.innerHTML = '';
+  info.appendChild(
+    storageRows([
+      ['文件', d.filename || '(未命名)'],
+      ['大小', fmtBytes(d.size || 0)],
+      ['落盘路径', d.finalPath || d.savedPath || d.destPath || d.srcPath || '—'],
+    ])
+  );
+  $('fd-del-staging').checked = true;
+  const dev = store.deviceById(msg.deviceId);
+  const canLocal = store.state.isAdmin && dev && dev.online && !!(d.finalPath || d.savedPath);
+  const localBox = $('fd-del-local');
+  localBox.checked = false;
+  localBox.disabled = !canLocal;
+  $('fd-del-local-label').textContent = canLocal
+    ? '同时删除被控机本地文件'
+    : store.state.isAdmin
+      ? '同时删除被控机本地文件（设备离线或无落盘路径，暂不可用）'
+      : '同时删除被控机本地文件（仅管理员可用）';
+  $('file-delete-overlay').classList.remove('hidden');
+}
+const closeFileDeleteModal = () => {
+  $('file-delete-overlay').classList.add('hidden');
+  fdTargetMsg = null;
+};
+$('btn-file-del-close').onclick = closeFileDeleteModal;
+$('btn-file-del-cancel').onclick = closeFileDeleteModal;
+$('btn-file-del-ok').onclick = async () => {
+  const msg = fdTargetMsg;
+  if (!msg) return;
+  const deleteStaging = $('fd-del-staging').checked;
+  const deleteLocal = $('fd-del-local').checked && !$('fd-del-local').disabled;
+  closeFileDeleteModal();
+  await deleteMessageRecord(msg, { deleteStaging, deleteLocal });
+  refreshDeviceStorage({ force: true });
+};
 
 // ---------------------------------------------------------------- 新增设备弹窗
 

@@ -46,6 +46,74 @@ export function createServerApp(configPathArg) {
     return rec;
   };
 
+  // 服务端交互数据占用缓存（10 秒，传 refresh=1 强制刷新；清理操作后自动失效）
+  const storageStatsCache = { at: 0, data: null };
+  const invalidateStorageCache = () => {
+    storageStatsCache.at = 0;
+    storageStatsCache.data = null;
+  };
+
+  const auditLogStats = () => {
+    let bytes = 0;
+    let files = 0;
+    try {
+      for (const name of fs.readdirSync(config.storage.logsDir)) {
+        if (!/^audit-.*\.jsonl$/.test(name)) continue;
+        const full = path.join(config.storage.logsDir, name);
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        files += 1;
+        bytes += st.size;
+      }
+    } catch {
+      // 日志目录不可读时保持 0
+    }
+    // 审计日志为合规保留，仅展示占用，严禁一键清理
+    return { bytes, files, readonly: true };
+  };
+
+  const diskStats = () => {
+    try {
+      const st = fs.statfsSync(config.storage.stagingDir);
+      const totalBytes = Number(st.blocks) * Number(st.bsize);
+      const freeBytes = Number(st.bavail) * Number(st.bsize);
+      return { totalBytes, freeBytes, usedBytes: Math.max(0, totalBytes - freeBytes) };
+    } catch {
+      return { totalBytes: 0, freeBytes: 0, usedBytes: 0 };
+    }
+  };
+
+  /** 服务端全局交互数据占用（staging / messages / transfers 历史 / audit / 磁盘） */
+  const collectServerStorageStats = () => {
+    const msgStats = messageStore.stats();
+    const tStats = transfers.getStorageStats();
+    const auditStats = auditLogStats();
+    return {
+      ok: true,
+      time: Date.now(),
+      staging: {
+        totalBytes: tStats.stagingTotalBytes,
+        fileCount: tStats.stagingFileCount,
+        activeBytes: tStats.stagingActiveBytes,
+        activeCount: tStats.stagingActiveCount,
+        reclaimableBytes: tStats.stagingReclaimableBytes,
+        reclaimableCount: tStats.stagingReclaimableCount,
+      },
+      messages: {
+        fileBytes: msgStats.fileBytes,
+        totalCount: msgStats.totalCount,
+        estimatedActiveBytes: msgStats.estimatedActiveBytes,
+        reclaimableBytes: msgStats.reclaimableBytes,
+        byDevice: msgStats.byDevice,
+      },
+      transfersHistory: { bytes: tStats.historyFileBytes },
+      auditLogs: auditStats,
+      totalInteractiveBytes:
+        tStats.stagingTotalBytes + msgStats.fileBytes + tStats.historyFileBytes,
+      disk: diskStats(),
+    };
+  };
+
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
@@ -586,6 +654,7 @@ export function createServerApp(configPathArg) {
       authenticated: true,
       actor: result.actor,
       username: result.username || null,
+      isAdmin: (result.scopes || []).includes('admin'),
       loginMode: String(result.username || '').startsWith('device:')
         ? 'device'
         : String(result.username || '').startsWith('guest:')
@@ -630,13 +699,12 @@ export function createServerApp(configPathArg) {
   // ========== 设备与业务 API ==========
 
   /**
-   * 设备身份（免登录）只能操作自己那台设备：
-   * 会话里绑定的 deviceId 与路由里的不一致就拒绝。
-   * 这是「一台机器=一个用户」的核心安全约束。
+   * 设备身份只能操作自己那台设备 —— 但 admin 设备会话（本机连服即管理员）
+   * 允许跨设备访问（仅非 admin 的受限设备会话才会被限制在自身 deviceId）。
    */
   const assertDeviceAccess = (req, res, deviceId) => {
     const bound = req.auth && req.auth.deviceId;
-    if (bound && bound !== deviceId) {
+    if (bound && bound !== deviceId && !(req.auth.scopes || []).includes('admin')) {
       res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机身份只能操作本机设备' });
       return false;
     }
@@ -645,12 +713,14 @@ export function createServerApp(configPathArg) {
 
   app.get('/api/devices', auth.middleware('read'), (req, res) => {
     const bound = req.auth && req.auth.deviceId;
+    const isAdminSession = (req.auth.scopes || []).includes('admin');
     let devices = hub.listDevices().map((d) => ({
       ...d,
       avatar: avatarFor(`device:${d.deviceId}`),
       name: d.label || nameFromSeed(`device:${d.deviceId}`),
     }));
-    if (bound) devices = devices.filter((d) => d.deviceId === bound);
+    // 仅非 admin 的受限设备会话才过滤成单台；admin 设备会话可见完整设备列表
+    if (bound && !isAdminSession) devices = devices.filter((d) => d.deviceId === bound);
     // 访客只见名字/头像/在线/接单状态，不暴露主机名与内网 IP
     if (req.auth.guestId) {
       devices = devices.map((d) => ({
@@ -1516,6 +1586,284 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       ok: true,
       messages: messages.map((m) => visibleMessageFor(req.auth, m) || m).filter(Boolean),
     });
+  });
+
+  // ---------- 聊天框数据删除（单条 / 一键清空） ----------
+
+  /** 当前会话有权删除该消息吗：admin 任意；其他会话仅限自己发出的 */
+  const canDeleteMessage = (authInfo, msg) => {
+    if ((authInfo.scopes || []).includes('admin')) return true;
+    const owner = authInfo.guestId
+      ? `guest:${authInfo.guestId}`
+      : authInfo.deviceId
+        ? `device:${authInfo.deviceId}`
+        : authInfo.actor;
+    return !!(msg.sender && msg.sender.id === owner);
+  };
+
+  // 删除单条消息：默认释放服务端暂存（deleteStaging=1），默认不删被控机本地文件（deleteLocal=0）
+  app.delete('/api/devices/:deviceId/messages/:msgId', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    const msgId = String(req.params.msgId || '');
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    const isAdmin = (req.auth.scopes || []).includes('admin');
+    const target = messageStore.byId.get(msgId);
+    if (!target || target.deviceId !== deviceId) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '消息不存在' });
+    }
+    if (!canDeleteMessage(req.auth, target)) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '无权删除他人消息' });
+    }
+
+    const deleteStaging = String(req.query.deleteStaging ?? '1') !== '0';
+    // 防误删：只有管理员才允许「同时删除被控机本地文件」，其他会话显式拒绝
+    const deleteLocal = String(req.query.deleteLocal ?? '0') === '1';
+    if (deleteLocal && !isAdmin) {
+      return res.status(403).json({
+        ok: false,
+        code: 'E_DENY',
+        msg: '只有管理员可以同时删除被控机本地文件（默认保留本机文件）',
+      });
+    }
+
+    messageStore.deleteMessage(deviceId, msgId);
+
+    let freedStagingBytes = 0;
+    let stagingProtected = false;
+    if (deleteStaging && target.data?.transferId) {
+      const r = transfers.deleteStagingByTransferId(target.data.transferId, { force: true });
+      freedStagingBytes = r.freedBytes || 0;
+      stagingProtected = !!r.protected;
+    }
+
+    let localDeleted = false;
+    let localWarning = null;
+    const localPath = target.data?.finalPath || target.data?.savedPath || null;
+    if (deleteLocal) {
+      if (!localPath) {
+        localWarning = '该消息没有可删除的本机文件路径';
+      } else if (!hub.isOnline(deviceId)) {
+        localWarning = '设备离线，已保留被控机本地文件';
+      } else {
+        try {
+          await hub.sendRpc(deviceId, 'storage.clean', { scope: 'file', path: localPath }, 10000);
+          localDeleted = true;
+        } catch (err) {
+          localWarning = `本机文件删除失败: ${err.message}`;
+        }
+      }
+    }
+
+    audit.write({
+      action: 'message.deleted',
+      actor: req.auth.actor,
+      deviceId,
+      msgId,
+      kind: target.kind,
+      deleteStaging,
+      deleteLocal,
+      freedStagingBytes,
+      localDeleted,
+    });
+    invalidateStorageCache();
+    broadcastSse('device.message.deleted', { deviceId, msgId });
+    res.json({ ok: true, msgId, freedStagingBytes, localDeleted, localWarning, stagingProtected });
+  });
+
+  // 一键清空某设备的聊天框（仅 admin），消息库原子 compact 让磁盘占用真实下降
+  app.delete('/api/devices/:deviceId/messages', auth.middleware('admin'), async (req, res) => {
+    const { deviceId } = req.params;
+    const body = req.body || {};
+    const deleteStaging = body.deleteStaging !== false;
+    const deleteGuestFiles = body.deleteGuestFiles === true;
+    const deleteInboxFiles = body.deleteInboxFiles === true;
+
+    const { removed, compact } = messageStore.clearDevice(deviceId);
+
+    let staged = { deletedFiles: 0, freedBytes: 0 };
+    if (deleteStaging) staged = transfers.purgeDeviceStaging(deviceId);
+
+    const warnings = [];
+    const localCleaned = { deletedFiles: 0, freedBytes: 0 };
+    const scopes = [];
+    if (deleteGuestFiles) scopes.push('guests');
+    if (deleteInboxFiles) scopes.push('inbox');
+
+    if (scopes.length) {
+      if (!hub.isOnline(deviceId)) {
+        warnings.push('设备离线，未执行被控机本地目录清理');
+      } else {
+        for (const scope of scopes) {
+          try {
+            const r = await hub.sendRpc(deviceId, 'storage.clean', { scope }, 30000);
+            localCleaned.deletedFiles += Number(r.deletedFiles || 0);
+            localCleaned.freedBytes += Number(r.freedBytes || 0);
+            if (r.skippedFiles) warnings.push(`本机 ${scope} 跳过 ${r.skippedFiles} 个活跃临时文件`);
+          } catch (err) {
+            warnings.push(`清理本机 ${scope} 失败: ${err.message}`);
+          }
+        }
+      }
+    }
+
+    audit.write({
+      action: 'messages.cleared',
+      actor: req.auth.actor,
+      deviceId,
+      deletedMessages: removed.length,
+      compactedSavedBytes: compact.savedBytes,
+      freedStagingBytes: staged.freedBytes,
+      localCleaned,
+      warnings,
+    });
+    invalidateStorageCache();
+    broadcastSse('device.messages.cleared', { deviceId, deletedCount: removed.length });
+    res.json({
+      ok: true,
+      deletedMessages: removed.length,
+      compactedSavedBytes: compact.savedBytes,
+      compactBeforeBytes: compact.beforeBytes,
+      compactAfterBytes: compact.afterBytes,
+      freedStagingBytes: staged.freedBytes,
+      localCleaned,
+      warnings,
+    });
+  });
+
+  // ---------- 双端交互数据占用展示与清理 ----------
+
+  /** 被控端 storage.stat 结果归一化（旧版 Agent 无此 RPC 时平滑降级） */
+  const normalizeAgentStorage = (data) => {
+    const pick = (v) => ({
+      bytes: Number(v && v.bytes) || 0,
+      files: Number(v && v.files) || 0,
+    });
+    const inbox = pick(data && data.inbox);
+    const guests = pick(data && data.guests);
+    const logs = pick(data && data.logs);
+    return {
+      inbox,
+      guests,
+      logs,
+      totalBytes: Number(data && data.totalBytes) || inbox.bytes + guests.bytes + logs.bytes,
+      driveFreeBytes: Number(data && data.driveFreeBytes) || 0,
+      driveTotalBytes: Number(data && data.driveTotalBytes) || 0,
+    };
+  };
+
+  app.get('/api/devices/:deviceId/storage', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (req.auth.guestId) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能查看存储占用' });
+    }
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+
+    const msgStats = messageStore.stats();
+    const devMsg = msgStats.byDevice[deviceId] || {
+      count: 0,
+      textCount: 0,
+      fileCount: 0,
+      execCount: 0,
+      estimatedBytes: 0,
+    };
+    const tStats = transfers.getStorageStats();
+    const devStaging = tStats.byDevice[deviceId] || { stagingBytes: 0, reclaimableBytes: 0, fileCount: 0 };
+
+    let agent = { available: false, reason: 'offline' };
+    if (hub.isOnline(deviceId)) {
+      try {
+        const data = await hub.sendRpc(deviceId, 'storage.stat', {}, 5000);
+        agent = { available: true, ...normalizeAgentStorage(data) };
+      } catch (err) {
+        // 旧版 Agent 返回 E_INTERNAL「不支持的消息类型」——不报错，优雅降级
+        agent = {
+          available: false,
+          reason: err.code === 'E_TIMEOUT' ? 'timeout' : 'unsupported',
+          msg: err.message,
+        };
+      }
+    }
+
+    res.json({
+      ok: true,
+      deviceId,
+      server: {
+        messageCount: devMsg.count,
+        messageTextCount: devMsg.textCount,
+        messageFileCount: devMsg.fileCount,
+        messageExecCount: devMsg.execCount,
+        messageBytes: devMsg.estimatedBytes,
+        stagingBytes: devStaging.stagingBytes,
+        stagingReclaimableBytes: devStaging.reclaimableBytes,
+        stagingFileCount: devStaging.fileCount,
+      },
+      agent,
+    });
+  });
+
+  app.get('/api/storage/stats', auth.middleware('admin'), (req, res) => {
+    const force = String(req.query.refresh || '') === '1';
+    const now = Date.now();
+    if (!force && storageStatsCache.data && now - storageStatsCache.at < 10000) {
+      return res.json({ ...storageStatsCache.data, cached: true });
+    }
+    const data = collectServerStorageStats();
+    storageStatsCache.data = data;
+    storageStatsCache.at = now;
+    res.json({ ...data, cached: false });
+  });
+
+  app.post('/api/storage/cleanup', auth.middleware('admin'), (req, res) => {
+    const body = req.body || {};
+    try {
+      let freedBytes = 0;
+      let stagingResult = null;
+      let compactResult = null;
+      if (body.purgeIdleStaging !== false) {
+        stagingResult = transfers.purgeIdleStaging();
+        freedBytes += stagingResult.freedBytes || 0;
+      }
+      if (body.compactMessages !== false) {
+        compactResult = messageStore.compact();
+        freedBytes += compactResult.savedBytes || 0;
+      }
+      invalidateStorageCache();
+      audit.write({
+        action: 'storage.cleanup',
+        actor: req.auth.actor,
+        freedBytes,
+        stagingResult,
+        compactResult,
+      });
+      res.json({ ok: true, freedBytes, staging: stagingResult, messages: compactResult, stats: collectServerStorageStats() });
+    } catch (err) {
+      res.status(500).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  app.post('/api/devices/:deviceId/storage/clean', auth.middleware('admin'), async (req, res) => {
+    const { deviceId } = req.params;
+    const scope = String(req.body?.scope || '');
+    if (scope !== 'guests' && scope !== 'inbox') {
+      return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'scope 只能是 guests / inbox' });
+    }
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    try {
+      const data = await hub.sendRpc(deviceId, 'storage.clean', { scope }, 30000);
+      invalidateStorageCache();
+      audit.write({
+        action: 'storage.clean_device',
+        actor: req.auth.actor,
+        deviceId,
+        scope,
+        deletedFiles: data?.deletedFiles || 0,
+        freedBytes: data?.freedBytes || 0,
+      });
+      res.json({ ok: true, deviceId, scope, result: data });
+    } catch (err) {
+      const status = err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
   });
 
   app.get('/api/transfers', auth.middleware('read'), (_req, res) => {

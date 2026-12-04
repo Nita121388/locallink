@@ -50,6 +50,23 @@ namespace LocalLinkAgent
                 cfg.AllowedRoots.Add(cfg.InboxDir);
             }
 
+            // logs 目录也纳入白名单（storage.stat / storage.clean 需要经由 PathGuard 校验）
+            string logsFull = Path.GetFullPath(cfg.LogsDir).TrimEnd('\\', '/');
+            bool logsAllowed = false;
+            for (int i = 0; i < cfg.AllowedRoots.Count; i++)
+            {
+                string rootFull = Path.GetFullPath(cfg.AllowedRoots[i]).TrimEnd('\\', '/');
+                if (string.Equals(rootFull, logsFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    logsAllowed = true;
+                    break;
+                }
+            }
+            if (!logsAllowed)
+            {
+                cfg.AllowedRoots.Add(cfg.LogsDir);
+            }
+
             // 规范化指纹（去空格/冒号，转小写）
             for (int i = 0; i < cfg.PinnedCertSha256.Count; i++)
             {
