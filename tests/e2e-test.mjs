@@ -420,10 +420,15 @@ try {
   const dotnetEntries = dotnetList.split(String.fromCharCode(10)).map((x) => x.trim().replace(String.fromCharCode(13), '')).filter(Boolean);
   assert.ok(dotnetEntries.length >= 6, `.NET 读到的条目数异常: ${dotnetEntries.length} -> ${JSON.stringify(dotnetEntries)}`);
 
-  execFileSync('powershell', [
-    '-NoProfile', '-Command',
-    `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force -ErrorAction Stop`,
-  ], { stdio: 'pipe' });
+  try {
+    execFileSync('powershell', [
+      '-NoProfile', '-Command',
+      `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force -ErrorAction Stop`,
+    ], { stdio: 'pipe' });
+  } catch (err) {
+    const stderr = (err.stderr || '').toString().slice(0, 1200);
+    assert.fail(`Expand-Archive 失败: ${err.message} | entries=${JSON.stringify(dotnetEntries)} | stderr=${stderr}`);
+  }
 
   const pkgDir = path.join(extractDir, 'LocalLink-Lab-OneClick');
   const requiredFiles = ['LocalLinkAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat'];
