@@ -399,6 +399,14 @@ try {
 
   const zipRes = await httpsReq('GET', provJson.zipDownloadUrl);
   assert.equal(zipRes.status, 200);
+  // 诊断：体积与 EOCD 中声明的条目数（Windows Expand-Archive 解不出内容时用于定位）
+  assert.ok(zipRes.body.length > 1000, `一键包体积过小: ${zipRes.body.length} bytes`);
+  {
+    const eocdOffset = zipRes.body.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    assert.ok(eocdOffset > 0, '一键包缺少 EOCD 结尾');
+    const declared = zipRes.body.readUInt16LE(eocdOffset + 10);
+    assert.ok(declared >= 6, `一键包声明条目数异常: ${declared}（体积 ${zipRes.body.length}B）`);
+  }
   const zipPath = path.join(tmpDir, 'oneclick.zip');
   const extractDir = path.join(tmpDir, 'oneclick-extracted');
   fs.writeFileSync(zipPath, zipRes.body);
@@ -527,6 +535,7 @@ try {
   assert.equal(traversalRes.status, 404, 'raw 路径穿越必须被拒');
 
   const skillZip = await httpsReq('GET', `${skillBase}/package.zip`);
+  assert.ok(skillZip.body.length > 1000, `Skill 包体积过小: ${skillZip.body.length}`);
   assert.equal(skillZip.status, 200);
   const skillZipPath = path.join(tmpDir, 'skill.zip');
   const skillExtract = path.join(tmpDir, 'skill-extracted');
