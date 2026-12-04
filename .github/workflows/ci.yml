@@ -68,11 +68,12 @@ jobs:
       - name: 修正 PSModulePath（避免 Windows PowerShell 5.1 加载 PowerShell 7 版 Archive 模块）
         shell: pwsh
         run: |
-          $clean = @(
-            "$env:USERPROFILE\Documents\WindowsPowerShell\Modules",
-            "C:\Program Files\WindowsPowerShell\Modules",
-            "C:\Windows\system32\WindowsPowerShell1.0\Modules"
-          ) -join ';'
+          $paths = @(
+            [IO.Path]::Combine($env:USERPROFILE, 'Documents', 'WindowsPowerShell', 'Modules'),
+            [IO.Path]::Combine($env:ProgramFiles, 'WindowsPowerShell', 'Modules'),
+            [IO.Path]::Combine($env:SystemRoot, 'system32', 'WindowsPowerShell', 'v1.0', 'Modules')
+          )
+          $clean = $paths -join ';'
           "PSModulePath=$clean" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "PSModulePath -> $clean"
 
