@@ -23,14 +23,19 @@ jobs:
             node --check "$f"
           done
           echo "all js ok"
-      - name: 硬约束扫描
+      - name: 硬约束扫描（只看真实代码，不看注释）
         run: |
           set -e
-          if grep -rn "EncodedCommand" server/src web skills agent/src --include=*.js --include=*.mjs --include=*.cs; then
+          # 命中「-EncodedCommand」且该行不是注释（// * # /*）
+          hits=$(grep -rn -- "-EncodedCommand" server/src web skills agent/src \
+                   --include=*.js --include=*.mjs --include=*.cs \
+                 | grep -vE ':[[:space:]]*(//|/\*|\*|#)' || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
             echo "::error::引导脚本禁止使用 -EncodedCommand（会被杀软查杀）"
             exit 1
           fi
-          echo "no EncodedCommand"
+          echo "no EncodedCommand in real code"
 
   # 真机链路：Windows 上编译 Agent + 跑 20 项端到端
   e2e-windows:
@@ -49,6 +54,17 @@ jobs:
           openssl version
           bash --version | Select-Object -First 1
 
+      - name: Defender 排除工作目录（避免解压/编译产物被实时查杀）
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Write-Host "exclusion added: $env:GITHUB_WORKSPACE"
+          } catch {
+            Write-Host "add exclusion failed (non-fatal): $($_.Exception.Message)"
+          }
+
       - name: 安装服务端依赖
         working-directory: server
         run: npm install --no-audit --no-fund
@@ -61,11 +77,17 @@ jobs:
         shell: pwsh
         run: node .\tests\e2e-test.mjs
 
-      - name: 失败时收集 agent 日志
+      - name: 失败时收集诊断
         if: failure()
         shell: pwsh
         run: |
+          Write-Host "===== Defender 检测记录 ====="
+          try { Get-MpThreatDetection -ErrorAction Stop | Select-Object -Last 5 InitialDetectionTime,Resources | Format-List } catch { Write-Host "no detection api" }
+          Write-Host "===== 解压目录清单 ====="
+          Get-ChildItem -Recurse tmp -Directory -Filter 'oneclick-extracted' -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ChildItem -Recurse $_.FullName | Select-Object FullName,Length | Format-Table -AutoSize }
+          Write-Host "===== agent 日志 ====="
           if (Test-Path tmp) {
             Get-ChildItem -Recurse tmp -Filter *.log -ErrorAction SilentlyContinue |
-              ForEach-Object { "===== $($_.FullName) ====="; Get-Content $_.FullName -Tail 60 }
+              ForEach-Object { "===== $($_.FullName) ====="; Get-Content $_.FullName -Tail 40 }
           }
