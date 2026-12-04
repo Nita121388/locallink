@@ -218,22 +218,25 @@ async function boot() {
     store.state.bootstrap = !!me.bootstrap;
     if (me.rememberTtlDays) $('remember-label').textContent = `记住我（${me.rememberTtlDays} 天免登录）`;
 
-    // 未登录时：先看是不是「装了 agent 的本机」→ 直接以设备身份进入，不用输密码
+    // 无论当前是否已登录，都先探测本机 agent：横幅的「已接入/未接入」必须以此为准，
+    // 否则「已登录账号 + 本机装了 agent」会误报“尚未接入”（真实踩过的 bug）。
+    const identity = await probeLocalAgent();
+    if (identity) {
+      store.state.agentPresent = true;
+      store.state.agentIdentity = identity;
+      store.state.loopbackDeviceId = identity.deviceId;
+    }
+
+    // 未登录时：装了 agent 就免登录进工作台；没有 agent 就以匿名访客身份进入
     if (!me.authenticated) {
-      const identity = await probeLocalAgent();
-      if (identity) {
-        store.state.loopbackDeviceId = identity.deviceId;
-        store.state.agentPresent = true;
-        if (me.deviceLoginEnabled !== false) {
-          try {
-            await deviceLogin(identity);
-            me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
-          } catch (err) {
-            console.warn('设备免登录未生效:', err.message);
-          }
+      if (identity && me.deviceLoginEnabled !== false) {
+        try {
+          await deviceLogin(identity);
+          me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
+        } catch (err) {
+          console.warn('设备免登录未生效:', err.message);
         }
       }
-      // 本机没有 agent 且未登录 → 自动以「匿名访客」身份进入（不注册、可发文本/文件）
       if (!me.authenticated) {
         await ensureGuestSession();
         me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
@@ -1328,7 +1331,13 @@ function renderBrowse() {
 function renderEnrollBanner() {
   const banner = $('enroll-banner');
   if (!banner) return;
-  const dev = store.state.loopbackDeviceId ? store.deviceById(store.state.loopbackDeviceId) : null;
+
+  // 本机设备：① loopback 自证 ② 设备列表里被判为本机的那台（localIps/手动标记）
+  const selected = store.selectedDevice();
+  const dev =
+    (store.state.loopbackDeviceId && store.deviceById(store.state.loopbackDeviceId)) ||
+    store.detectLocalDevice() ||
+    (selected && store.isLocalDevice(selected) ? selected : null);
   const isDeviceSession = store.state.me?.loginMode === 'device';
   const agentPresent = !!store.state.agentPresent || !!store.state.loopbackDeviceId;
   const show = (btn, on) => $(btn).classList.toggle('hidden', !on);
@@ -1358,6 +1367,18 @@ function renderEnrollBanner() {
   if (!agentPresent) {
     banner.classList.remove('hidden');
     $('enroll-text').textContent = '本机尚未接入 LocalLink';
+    show('btn-enroll', true);
+    show('btn-enroll-later', true);
+    show('btn-lifecycle-pause', false);
+    show('btn-lifecycle-resume', false);
+    show('btn-lifecycle-uninstall', false);
+    return;
+  }
+
+  // 装了组件但服务端查不到这台设备（被移除/换了服务器）→ 提示重新登记
+  if (agentPresent && !dev) {
+    banner.classList.remove('hidden');
+    $('enroll-text').textContent = '本机已安装组件，但服务端没有登记这台设备（可能被移除或换了服务器）';
     show('btn-enroll', true);
     show('btn-enroll-later', true);
     show('btn-lifecycle-pause', false);
@@ -1561,7 +1582,10 @@ function renderAll() {
   renderGuideState();
 }
 
-store.on('devices', renderDevices);
+store.on('devices', () => {
+  renderDevices();
+  renderEnrollBanner();
+});
 store.on('selected', () => {
   renderWorkspaceHead();
   renderTimeline();

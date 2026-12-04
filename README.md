@@ -1,5 +1,7 @@
 # LocalLink
 
+[![ci](https://github.com/Nita121388/locallink/actions/workflows/ci.yml/badge.svg)](https://github.com/Nita121388/locallink/actions/workflows/ci.yml)
+
 内网禁 SSH、入站端口被封前提下的**被控端主动出站自连通道**（WSS 控制面 + HTTPS 文件数据面 + Web/CLI 操作 + 被控端傻瓜式一键安装包）。
 
 - 完整架构设计、协议规范、安全模型与 ADR 决策记录：见 `E:\primary\work\2026-12-设备自连通道\`

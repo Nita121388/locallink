@@ -429,6 +429,20 @@ try {
   const provisionGone = await evaluate(`!document.getElementById('provision-overlay') && !document.getElementById('btn-provision')`);
   check('「新增设备」弹窗与入口已移除', provisionGone === true);
 
+  // 关键回归：已登录账号刷新页面（不再走免登录）后，横幅仍必须判定「已接入」
+  await evaluate(`location.reload(); true`).catch(() => {});
+  await sleep(2500);
+  await waitFor(`!!document.getElementById('enroll-text')`, 10000, '刷新后页面就绪');
+  await waitFor(`document.getElementById('login-overlay').classList.contains('hidden')`, 10000, '刷新后仍是已登录状态');
+  const bannerAfterReload = await evaluate(`({
+    visible: !document.getElementById('enroll-banner').classList.contains('hidden'),
+    text: document.getElementById('enroll-text').textContent
+  })`);
+  check('已登录账号刷新后横幅仍是「已接入」', bannerAfterReload.visible && /已接入/.test(bannerAfterReload.text), JSON.stringify(bannerAfterReload));
+  check('横幅不再误报「尚未接入」', !/尚未接入/.test(bannerAfterReload.text), bannerAfterReload.text);
+  // 重新进入设备（刷新后需重新选中）
+  await waitFor(`document.querySelectorAll('.device-item').length > 0`, 10000, '刷新后设备列表');
+
   // ---------- 11b. 头像 / 参与者条 / 名片浮层 ----------
   const avatarCount = await evaluate(`document.querySelectorAll('.device-item .avatar').length`);
   check('设备列表带头像', avatarCount >= 1, String(avatarCount));
