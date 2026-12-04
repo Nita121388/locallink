@@ -408,8 +408,18 @@ try {
   ], { stdio: 'pipe' });
 
   const pkgDir = path.join(extractDir, 'LocalLink-Lab-OneClick');
-  for (const required of ['LocalLinkAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat']) {
-    assert.ok(fs.existsSync(path.join(pkgDir, required)), `一键包缺少文件: ${required}`);
+  const requiredFiles = ['LocalLinkAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat'];
+  const missing = requiredFiles.filter((f) => !fs.existsSync(path.join(pkgDir, f)));
+  if (missing.length) {
+    const dump = fs.existsSync(extractDir)
+      ? fs.readdirSync(extractDir, { withFileTypes: true }).map((d) => `${d.isDirectory() ? '[dir]' : '[file]'} ${d.name}`)
+      : ['(解压目录不存在)'];
+    const inner = fs.existsSync(pkgDir)
+      ? fs.readdirSync(pkgDir, { withFileTypes: true }).map(
+          (d) => `${d.isDirectory() ? '[dir]' : '[file]'} ${d.name} ${d.isFile() ? fs.statSync(path.join(pkgDir, d.name)).size : 0}B`
+        )
+      : ['(包目录不存在)'];
+    assert.fail(`一键包缺少文件: ${missing.join(', ')} | 解压根: ${JSON.stringify(dump)} | 包内: ${JSON.stringify(inner)}`);
   }
   const provCfg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'config.json'), 'utf8'));
   assert.equal(provCfg.inboxDir, `${oneClickBase}\\inbox`);
@@ -1083,5 +1093,9 @@ try {
   try { agentProc.kill(); } catch {}
   srv.shutdown();
   await new Promise((r) => setTimeout(r, 300));
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  if (!process.env.KEEP_E2E_TMP) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  } else {
+    console.log(`[e2e] KEEP_E2E_TMP=1，保留临时目录: ${tmpDir}`);
+  }
 }

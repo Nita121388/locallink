@@ -27,8 +27,8 @@ jobs:
         run: |
           set -e
           # 命中「-EncodedCommand」且该行不是注释（// * # /*）
-          hits=$(grep -rn -- "-EncodedCommand" server/src web skills agent/src \
-                   --include=*.js --include=*.mjs --include=*.cs \
+          hits=$(grep -rn --include=*.js --include=*.mjs --include=*.cs -e "-EncodedCommand" \
+                   server/src web skills agent/src \
                  | grep -vE ':[[:space:]]*(//|/\*|\*|#)' || true)
           if [ -n "$hits" ]; then
             echo "$hits"
@@ -75,6 +75,8 @@ jobs:
 
       - name: 端到端联调（20 项）
         shell: pwsh
+        env:
+          KEEP_E2E_TMP: '1'
         run: node .\tests\e2e-test.mjs
 
       - name: 失败时收集诊断
