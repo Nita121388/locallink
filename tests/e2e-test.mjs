@@ -569,7 +569,8 @@ try {
   fs.writeFileSync(skillZipPath, skillZip.body);
   execFileSync('powershell', [
     '-NoProfile', '-Command',
-    `Expand-Archive -Path '${skillZipPath}' -DestinationPath '${skillExtract}' -Force`,
+    `Add-Type -AssemblyName System.IO.Compression.FileSystem; ` +
+      `[IO.Compression.ZipFile]::ExtractToDirectory('${skillZipPath}', '${skillExtract}')`,
   ], { stdio: 'pipe' });
   for (const rel of ['locallink/SKILL.md', 'locallink/scripts/ll.mjs', 'locallink/references/api.md', 'locallink/config.json', 'install.ps1', 'install.sh']) {
     assert.ok(fs.existsSync(path.join(skillExtract, rel)), `Skill 包缺少 ${rel}`);
