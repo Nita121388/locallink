@@ -243,6 +243,20 @@ async function boot() {
       }
     }
 
+    // 铁律 2：本机连服即管理员。已有「访客」会话且本机 agent 在线时，自动升级为设备管理员；
+    // 账号会话是显式登录，不覆盖。
+    if (me.authenticated && me.loginMode === 'guest' && identity && me.deviceLoginEnabled !== false) {
+      try {
+        await deviceLogin(identity);
+        const upgraded = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
+        if (upgraded && upgraded.authenticated && upgraded.loginMode === 'device') {
+          me = upgraded;
+        }
+      } catch (err) {
+        console.warn('访客会话升级为设备身份失败（保持访客）:', err.message);
+      }
+    }
+
     if (!me.authenticated) {
       showLogin(me.bootstrap ? 'register' : 'login');
       return;
@@ -251,6 +265,37 @@ async function boot() {
   } catch {
     showLogin();
   }
+}
+
+/**
+ * 访客会话巡检升级：页面开着不动、期间装好了 Agent（或 Agent 上线）时，
+ * 自动探测 → device-login → 刷新身份，免去手动刷新页面。
+ */
+let guestUpgradeTimer = null;
+function startGuestUpgradeWatch() {
+  if (guestUpgradeTimer) return;
+  guestUpgradeTimer = setInterval(async () => {
+    const me = store.state.me;
+    if (!me || me.loginMode !== 'guest') {
+      clearInterval(guestUpgradeTimer);
+      guestUpgradeTimer = null;
+      return;
+    }
+    const identity = await probeLocalAgent();
+    if (!identity) return;
+    try {
+      await deviceLogin(identity);
+      const fresh = await fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.json());
+      if (fresh && fresh.authenticated && fresh.loginMode === 'device') {
+        clearInterval(guestUpgradeTimer);
+        guestUpgradeTimer = null;
+        await onLoggedIn(fresh);
+        toast('已识别本机 Agent，自动切换为管理员身份', 'info');
+      }
+    } catch {
+      // device-login 未生效（如设备未登记/离线）：下次巡检再试
+    }
+  }, 8000);
 }
 
 // ---------------------------------------------------------------- 身份徽标（铁律 2：本机连服即管理员并醒目标识）
@@ -310,6 +355,8 @@ async function onLoggedIn(me) {
   ]);
   connectSse();
   renderAll();
+  // 访客态时开启巡检：期间装好 Agent / Agent 上线，自动升级为设备管理员
+  if (me.loginMode === 'guest') startGuestUpgradeWatch();
 }
 
 for (const btn of $('auth-tabs').children) {
