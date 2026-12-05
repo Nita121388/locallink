@@ -17,6 +17,7 @@
 | `web/` | 零构建原生前端（拖拽上传、两段进度、文本收件箱、远程文件浏览下载、**一键生成被控端安装包**） |
 | `agent/` | Windows .NET Framework 4.7.2/4.8 被控端（零 NuGet 依赖，可做 Windows 服务或 `--console` 运行） |
 | `deploy/` | TLS 证书生成（`gen-certs.sh`/`gen-certs.ps1`）、`systemd --user` 托管、Windows 双击自提权安装/卸载脚本 |
+| `scripts/` | 一键本地 Mock/演示环境（`run-mock.mjs`：脱离内网跑通全链路原型，可选拉起真 Agent） |
 | `tests/` | 自动化全链路端到端联调测试（`e2e-test.mjs`） |
 
 ## 生产部署（极简流程）
@@ -125,6 +126,33 @@ web/
 - 左侧设备栏：自动识别「本机」（仅 `127.0.0.1` Agent 自证）并置顶标注「本机」，无手动认领；未读红点 + 最新消息摘要。
 - 中央工作区：`💬 聊天视图 | 📋 列表视图` 共享同一状态；聊天底部统一输入栏 `文本 | PS | CMD`。
 - 右侧可折叠侧栏：生成 Token、复制一行安装命令、下载 ZIP、按当前设备生成可复制的提问示例。
+
+## 一键本地演示（脱离内网看原型）
+
+**不需要中心服务器、不需要内网、不需要 mock 数据**：整套是自包含的（依赖只有 `express` + `ws`），
+本机即可跑「真 HTTPS/WSS 服务端 + 真 Agent 自连 + 真文件/文本收发」。
+
+```bash
+double-click: scripts\run-mock.cmd          # Windows 双击即可
+node scripts/run-mock.mjs                   # 或命令行（自动开浏览器）
+node scripts/run-mock.mjs --no-agent        # 只起服务端（页面为访客视角，无设备）
+node scripts/run-mock.mjs --port 8200       # 换端口
+node scripts/run-mock.mjs --fresh           # 重建证书与配置（凭证轮换）
+```
+
+脚本自动完成：
+
+1. 用 openssl 自建 Root CA + `SAN=127.0.0.1,localhost` 服务端证书（落在 `tmp/mock/certs/`）；
+2. 生成演示配置与随机设备/API Token（`tmp/mock/config.json`，服务端只存哈希，明文仅供本机 Agent 自证）；
+3. 以 `LOCALLINK_CONFIG` 启动服务端，健康检查通过后（`/api/health`）；
+4. 若 `agent/bin/LocalLinkAgent.exe` 存在，则 `--console` 拉起 Agent 并等它 `online:true`；
+5. 打印地址并打开浏览器，`Ctrl+C` 按 PID 清理整棵子进程树。
+
+前置：Node 22 + `server/node_modules`（缺了跑 `cd server && npm install`）+ openssl
+（Windows 装 Git for Windows 即自带）；想要完整三栏工作台还需先编译 Agent
+（`powershell -ExecutionPolicy Bypass -File .\agent\build.ps1`）。
+
+所有产物在 `tmp/mock/`（已被 `.gitignore` 忽略），不污染仓库、不写系统临时目录。
 
 ## 本机编译与自测
 ```powershell

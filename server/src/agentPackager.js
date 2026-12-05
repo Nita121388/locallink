@@ -409,7 +409,7 @@ try {
         Write-Diag "握手成功！设备已在线。" "Green"
         Write-Host ""
         Write-Host "=========================================" -ForegroundColor Green
-        Write-Host "  安装并上线成功！本机已接入中心服务" -ForegroundColor Green
+        Write-Host "  安装并上线成功！本机已连接中心服务" -ForegroundColor Green
         Write-Host "  默认文件收件箱: $inboxDir" -ForegroundColor Green
         Write-Host "=========================================" -ForegroundColor Green
         Pause-Exit 0

@@ -58,14 +58,28 @@ export const NAME_WORDLISTS = { ADJECTIVES, NOUNS };
 
 // ---------------------------------------------------------------- 头像（emoji + 渐变底色）
 
+/**
+ * 精选单码位 Emoji 池（设计 08 §4）：跨 Windows/macOS 渲染清晰的高频 Emoji。
+ * 只收单码位（U+1F300+ 区间常见字符），避免多码字序列（VS16/ZWJ）在旧系统掉图。
+ */
 const AVATAR_EMOJIS = [
-  '🦦', '🐨', '🦥', '🐙', '🦔', '🪼', '🐿️', '🐧', '🐼', '🦭', '🦉', '🐕',
-  '🌻', '🫛', '🍄', '🌵', '🌾', '🌱', '🍓', '🫐', '🍋', '☕', '🍞', '🍮',
-  '🍡', '🍙', '🐬', '🐳', '🪰', '🍉', '🎃', '🌰', '🥜', '🍈', '🧸', '🫧',
-  '🦋', '🐝', '🐳', '🦩', '🐢', '🦭', '🌵', '🍇', '🍑', '🥝', '🧊', '🔮',
-];
+  // 动物
+  '🦊', '🐱', '🐶', '🐼', '🐨', '🦁', '🐯', '🐸', '🐙', '🦋', '🐢', '🦉',
+  '🦭', '🦔', '🐧', '🦄', '🐝', '🐬', '🐳', '🦈', '🦩', '🦖', '🦕', '🦡',
+  // 植物与自然
+  '🌵', '🌻', '🍄', '🌙', '⚡', '🔥', '🌈', '❄', '🌊', '🌱', '🍀', '🌸',
+  '🌵', '🌴', '🌲', '🍁', '🪴',
+  // 食物
+  '☕', '🍵', '🍉', '🍑', '🥑', '🥐', '🍇', '🍓', '🍋', '🍈', '🍬', '🍪',
+  '🍩', '🍙', '🍡', '🧁', '🥝', '🥜',
+  // 日常物件与符号
+  '🚀', '🎯', '🧩', '🎧', '📷', '🧭', '💡', '🔧', '🧲', '🔭', '🪀', '🎨',
+  '🎸', '☄', '🪁', '🧊', '🔮', '👑',
+]
+  // 去重（防止手滑重复）并固定顺序
+  .filter((e, i, arr) => arr.indexOf(e) === i);
 
-// 6 套渐变底色（CSS background 值）
+// 12 组柔和浅底色（CSS background 值，头像渐变底）
 const AVATAR_BACKGROUNDS = [
   'linear-gradient(135deg,#93c5fd,#3b82f6)',
   'linear-gradient(135deg,#86efac,#16a34a)',
@@ -73,6 +87,12 @@ const AVATAR_BACKGROUNDS = [
   'linear-gradient(135deg,#fca5a5,#ef4444)',
   'linear-gradient(135deg,#c4b5fd,#7c3aed)',
   'linear-gradient(135deg,#a5f3fc,#0891b2)',
+  'linear-gradient(135deg,#fbcfe8,#ec4899)',
+  'linear-gradient(135deg,#fde68a,#d97706)',
+  'linear-gradient(135deg,#bbf7d0,#22c55e)',
+  'linear-gradient(135deg,#a5b4fc,#6366f1)',
+  'linear-gradient(135deg,#fecaca,#dc2626)',
+  'linear-gradient(135deg,#99f6e4,#0d9488)',
 ];
 
 /**
@@ -90,3 +110,32 @@ export function avatarFor(id) {
 export function rotateAvatar(id, round = Date.now()) {
   return avatarFor(`${id}#${round}`);
 }
+
+/** 随机生成一个头像（设计 08 §4）：真随机 emoji + 底色，尽量避开 current 的 emoji */
+export function randomAvatar(current = null) {
+  let emoji = AVATAR_EMOJIS[crypto.randomInt(AVATAR_EMOJIS.length)];
+  if (AVATAR_EMOJIS.length > 1 && current) {
+    const curEmoji = String((current && current.emoji) || current || '').trim();
+    if (curEmoji) {
+      for (let i = 0; i < 8 && emoji === curEmoji; i++) {
+        emoji = AVATAR_EMOJIS[crypto.randomInt(AVATAR_EMOJIS.length)];
+      }
+    }
+  }
+  const bg = AVATAR_BACKGROUNDS[crypto.randomInt(AVATAR_BACKGROUNDS.length)];
+  return { emoji, bg };
+}
+
+/** 校验自定义 emoji：单码位、长度合理（防注入与多码字序列） */
+export function sanitizeAvatarEmoji(input) {
+  const s = String(input || '').trim();
+  if (!s) return null;
+  // 去 VS16 / ZWJ / 键帽等组合字符后必须仍是单字符
+  const bare = s.replace(/[\uFE0E\uFE0F\u200D]/g, '');
+  if (bare.length !== s.length) return null; // 含组合控制符，拒绝
+  if ([...s].length !== 1) return null; // 必须单码位
+  if (!/^\p{Extended_Pictographic}$/u.test(s)) return null; // 必须是 Emoji
+  return s;
+}
+
+export const AVATAR_POOL = { AVATAR_EMOJIS, AVATAR_BACKGROUNDS };

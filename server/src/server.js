@@ -5,11 +5,19 @@ import path from 'node:path';
 import express from 'express';
 import { loadConfig, SERVER_ROOT } from './config.js';
 import { AuditLogger } from './audit.js';
-import { AuthManager, parseCookies, sha256Hex } from './auth.js';
+import { AuthManager, parseCookies, sha256Hex, timingSafeEqualHex } from './auth.js';
 import { DeviceHub, normalizeIp } from './deviceHub.js';
 import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
-import { nameFromSeed, randomName, looksLikeHostname, avatarFor, rotateAvatar } from './names.js';
+import {
+  nameFromSeed,
+  randomName,
+  looksLikeHostname,
+  avatarFor,
+  rotateAvatar,
+  randomAvatar,
+  sanitizeAvatarEmoji,
+} from './names.js';
 import {
   assertSkillSourceReady,
   buildSkillInstallPs1,
@@ -33,6 +41,60 @@ export function createServerApp(configPathArg) {
   const hub = new DeviceHub(config, auth, audit);
   const transfers = new TransferManager(config, hub, audit);
   const messageStore = new MessageStore(config);
+
+  /**
+   * 设备视图（统一出口）：± 持久化的随机 Emoji 头像与友好名。
+   * GET /api/devices 与 SSE init/device.online 必须走同一份，否则前端列表会丢头像。
+   */
+  const withAvatar = (d) => {
+    const entry = (config.devices || []).find((x) => x.deviceId === d.deviceId) || {};
+    return {
+      ...d,
+      avatar: entry.avatar || avatarFor(`device:${d.deviceId}`),
+      name: d.label || nameFromSeed(`device:${d.deviceId}`),
+    };
+  };
+  const deviceViewList = () => hub.listDevices().map(withAvatar);
+
+  // =====================================================================
+  // SSH 免密管理员认证（设计 08 §3）：本地内部密钥 + 一次性挑战
+  // =====================================================================
+
+  /** 读取/生成本地内部密钥 server/data/.internal-secret（0600）：只有真正 SSH 登录服务器的人能读到 */
+  const internalSecretPath = path.join(SERVER_ROOT, 'data', '.internal-secret');
+  const ensureInternalSecret = () => {
+    try {
+      const existing = fs.readFileSync(internalSecretPath, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(existing)) return existing;
+    } catch {
+      // 不存在或不可读：重新生成
+    }
+    try {
+      fs.mkdirSync(path.dirname(internalSecretPath), { recursive: true });
+      const secret = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(internalSecretPath, secret + '\n', { encoding: 'utf8', mode: 0o600 });
+      try { fs.chmodSync(internalSecretPath, 0o600); } catch { /* Windows 无效，忽略 */ }
+      console.log('[LocalLink Server] 已生成内部密钥 server/data/.internal-secret（SSH 管理员认证用）');
+      return secret;
+    } catch {
+      // 生成失败（只读目录等）：退化为进程内随机密钥（重启后旧挑战失效，不影响核心功能）
+      return crypto.randomBytes(32).toString('hex');
+    }
+  };
+  const internalSecret = ensureInternalSecret();
+
+  // 一次性挑战（2 分钟过期，定期清理）
+  const SSH_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 无易混淆字符
+  const genSshCode = () =>
+    Array.from({ length: 8 }, () => SSH_CODE_ALPHABET[crypto.randomInt(SSH_CODE_ALPHABET.length)]).join('');
+  const sshChallenges = new Map(); // challengeId -> { challengeId, code, createdAt, expiresAt, status }
+  const sshSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [id, ch] of sshChallenges) {
+      if (now > ch.expiresAt + 60_000) sshChallenges.delete(id);
+    }
+  }, 30_000);
+  sshSweep.unref();
 
   // 消息 -> SSE（聊天视图实时滑动）
   const pushMessage = (rec) => {
@@ -160,17 +222,18 @@ export function createServerApp(configPathArg) {
         id: `guest:${authInfo.guestId}`,
         kind: 'user',
         name: gname,
-        avatar: avatarFor(`guest:${authInfo.guestId}`),
+        avatar: (auth.getGuest(authInfo.guestId) || {}).avatar || avatarFor(`guest:${authInfo.guestId}`),
         trust: 'guest',
         displayName: gname,
       };
     }
     if (authInfo.deviceId) {
+      const entry = (config.devices || []).find((x) => x.deviceId === authInfo.deviceId) || {};
       return {
         id: `device:${authInfo.deviceId}`,
         kind: 'device',
         name: deviceLabel || nameFromSeed(`device:${authInfo.deviceId}`),
-        avatar: avatarFor(`device:${authInfo.deviceId}`),
+        avatar: entry.avatar || avatarFor(`device:${authInfo.deviceId}`),
         trust: 'device',
       };
     }
@@ -192,13 +255,14 @@ export function createServerApp(configPathArg) {
         setupSessions.delete(tok);
       }
     }
-    broadcastSse('device.online', d);
+    broadcastSse('device.online', withAvatar(d));
   });
   hub.on('device.offline', (d) => broadcastSse('device.offline', d));
 
   // 被控端本机把文件放进 inbox 时主动上报（direction=inbound，聊天视图自动出现）
   hub.on('inbox.inbound', ({ deviceId, data }) => {
     for (const f of data?.files || []) {
+      const devEntry = config.devices.find((d) => d.deviceId === deviceId) || {};
       const rec = messageStore.add({
         deviceId,
         kind: 'file',
@@ -207,8 +271,8 @@ export function createServerApp(configPathArg) {
         sender: {
           id: `device:${deviceId}`,
           kind: 'device',
-          name: (config.devices.find((d) => d.deviceId === deviceId) || {}).label || nameFromSeed(`device:${deviceId}`),
-          avatar: avatarFor(`device:${deviceId}`),
+          name: devEntry.label || nameFromSeed(`device:${deviceId}`),
+          avatar: devEntry.avatar || avatarFor(`device:${deviceId}`),
           trust: 'device',
         },
         visibility: 'public',
@@ -344,26 +408,138 @@ export function createServerApp(configPathArg) {
     }
   });
 
-  // 访客改名字 / 轮换头像（签名 Cookie 鉴权；名字可改、头像只轮换）
+  // 访客改名字 / 换头像（设计 08 §4：支持随机换 Emoji 头像与自定义 Emoji）
   app.post('/api/auth/guest/profile', auth.middleware('read'), (req, res) => {
     if (!req.auth.guestId) {
       return res.status(400).json({ ok: false, code: 'E_DENY', msg: '仅访客可调用' });
     }
     const guestId = req.auth.guestId;
+    const prev = auth.getGuest(guestId) || {};
     const patch = {};
     const name = String(req.body?.name || '').trim();
     if (name) {
       if (name.length > 24) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '名字最长 24 字' });
       patch.name = name;
     }
-    if (req.body?.rotateAvatar) patch.avatarRound = Date.now();
+    const action = String(req.body?.action || '').trim();
+    if (action === 'randomAvatar') {
+      patch.avatar = randomAvatar(prev.avatar || null);
+    } else if (req.body && req.body.emoji != null) {
+      const emoji = sanitizeAvatarEmoji(req.body.emoji);
+      if (!emoji) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'emoji 必须是单个 Emoji 字符' });
+      patch.avatar = { emoji, bg: String(req.body.bg || prev.avatar?.bg || avatarFor(`guest:${guestId}`).bg) };
+    } else if (req.body?.rotateAvatar) {
+      // 旧接口兼容：轮换头像
+      patch.avatarRound = Date.now();
+    }
     const record = auth.upsertGuest(guestId, patch);
+    const avatar =
+      record.avatar ||
+      (record.avatarRound ? rotateAvatar(`guest:${guestId}`, record.avatarRound) : avatarFor(`guest:${guestId}`));
+    res.json({ ok: true, guestId, name: record.name, avatar });
+  });
+
+  // ========== SSH 免密管理员认证（设计 08 §3.2） ==========
+
+  // ① 发起认证：生成 2 分钟一次性校验码 + 完整 SSH 命令（公开，限流防刷）
+  app.post('/api/auth/ssh-challenge', (req, res) => {
+    if (!guardAuthRate(req, res, 'ssh-challenge')) return;
+    const sa = auth.config.auth.sshAdmin || {};
+    const challengeId = crypto.randomUUID();
+    const code = genSshCode();
+    const now = Date.now();
+    const expiresAt = now + 120_000;
+    sshChallenges.set(challengeId, { challengeId, code, createdAt: now, expiresAt, status: 'pending' });
+    audit.write({ action: 'auth.ssh_challenge_created', challengeId, ip: normalizeIp(req.socket?.remoteAddress) });
     res.json({
       ok: true,
-      guestId,
-      name: record.name,
-      avatar: record.avatarRound ? rotateAvatar(`guest:${guestId}`, record.avatarRound) : avatarFor(`guest:${guestId}`),
+      challengeId,
+      code,
+      expiresAt,
+      ttlSeconds: 120,
+      command: `ssh -o BatchMode=yes ${sa.sshUser}@${sa.host} "node ${sa.scriptPath} ${code}"`,
+      sshUser: sa.sshUser,
+      host: sa.host,
     });
+  });
+
+  // ② 终端核销（仅限服务器本机回环 + 内部密钥双保险；approve-admin.js 调用）
+  app.post('/api/internal/ssh-approve', (req, res) => {
+    const remote = normalizeIp(req.socket?.remoteAddress);
+    if (remote !== '127.0.0.1') {
+      audit.write({ action: 'auth.ssh_approve_rejected', reason: 'non-loopback', ip: remote });
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '仅允许在服务器本机（回环地址）调用' });
+    }
+    const provided = String(req.headers['x-internal-secret'] || '').trim();
+    if (!provided || !timingSafeEqualHex(provided, internalSecret)) {
+      audit.write({ action: 'auth.ssh_approve_rejected', reason: 'bad-secret', ip: remote });
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '内部密钥校验失败' });
+    }
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    if (!code) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '缺少校验码' });
+    for (const ch of sshChallenges.values()) {
+      if (ch.code === code) {
+        if (ch.status !== 'pending' || Date.now() > ch.expiresAt) {
+          sshChallenges.delete(ch.challengeId);
+          return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '校验码已过期或已使用，请重新发起认证' });
+        }
+        ch.status = 'approved';
+        ch.approvedAt = Date.now();
+        audit.write({ action: 'auth.ssh_admin_approved', challengeId: ch.challengeId, actor: 'ssh-admin', ip: remote });
+        return res.json({ ok: true, challengeId: ch.challengeId, status: 'approved' });
+      }
+    }
+    return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '校验码无效，请回到浏览器重新发起认证' });
+  });
+
+  // ③ 领取管理员会话（前端 1.5s 轮询；approved 即一次性消费并签发 1 年 Cookie）
+  app.post('/api/auth/ssh-claim', (req, res) => {
+    if (!guardAuthRate(req, res, 'ssh-claim')) return;
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const ch = sshChallenges.get(challengeId);
+    if (!ch) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '挑战不存在或已过期，请重新发起认证' });
+    }
+    if (Date.now() > ch.expiresAt) {
+      sshChallenges.delete(challengeId);
+      return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '校验码已过期，请重新发起认证' });
+    }
+    if (ch.status !== 'approved') {
+      return res.json({ ok: true, status: 'pending', expiresAt: ch.expiresAt });
+    }
+    // 一次性消费：领取即删除，同 challengeId 不能再次领取
+    sshChallenges.delete(challengeId);
+    // 当前浏览器若已绑定本机 Agent（有效设备会话），一并保留本机 deviceId
+    let deviceId = null;
+    const current = auth.authenticateRequest(req, 'read');
+    if (current.ok && current.deviceId && (config.devices || []).some((d) => d.deviceId === current.deviceId)) {
+      deviceId = current.deviceId;
+    }
+    const sess = auth.createAdminSession({ deviceId });
+    setSessionCookie(res, sess.token, sess.maxAgeSec);
+    audit.write({
+      action: 'auth.ssh_admin_claimed',
+      actor: sess.actor,
+      challengeId,
+      deviceId,
+      ip: normalizeIp(req.socket?.remoteAddress),
+    });
+    res.json({
+      ok: true,
+      status: 'approved',
+      actor: sess.actor,
+      scopes: sess.scopes,
+      maxAgeSec: sess.maxAgeSec,
+      deviceId,
+      isAdmin: true,
+    });
+  });
+
+  // ④ 退出管理员身份（清除 Cookie，前端自动回退为本机主人/访客）
+  app.post('/api/auth/admin-logout', (req, res) => {
+    res.setHeader('Set-Cookie', `${auth.cookieName}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`);
+    audit.write({ action: 'auth.admin_logout', actor: req.auth?.actor || 'unknown', ip: normalizeIp(req.socket?.remoteAddress) });
+    res.json({ ok: true });
   });
 
   // 本机/管理员查看来访者 + 拉黑
@@ -377,7 +553,7 @@ export function createServerApp(configPathArg) {
       ok: true,
       guests: auth.listGuests().map((g) => ({
         ...g,
-        avatar: avatarFor(`guest:${g.id}`),
+        avatar: auth.getGuest(g.id)?.avatar || avatarFor(`guest:${g.id}`),
         blocked: blocked.includes(g.id),
       })),
       blocked,
@@ -465,18 +641,20 @@ export function createServerApp(configPathArg) {
       authenticated: true,
       actor: result.actor,
       isAdmin: (result.scopes || []).includes('admin'),
-      // 去账号化后只有两种浏览器身份：device（本机管理员）/ guest（未装 Agent 的访客）
-      loginMode: result.deviceId ? 'device' : 'guest',
-      actorKind: result.deviceId ? 'device' : 'guest',
+      // 三层身份（设计 08 §2）：admin（SSH 认证）/ device（本机主人）/ guest（未装 Agent）
+      loginMode: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',
+      actorKind: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',
       guestId: result.guestId || null,
       displayName: result.guestId
         ? (auth.getGuest(result.guestId)?.name || nameFromSeed(`guest:${result.guestId}`))
         : null,
-      avatar: result.guestId
-        ? avatarFor(`guest:${result.guestId}`)
-        : result.deviceId
-          ? avatarFor(`device:${result.deviceId}`)
-          : null,
+      avatar:
+        result.guestId
+          ? (auth.getGuest(result.guestId)?.avatar || avatarFor(`guest:${result.guestId}`))
+          : result.deviceId
+            ? ((config.devices.find((d) => d.deviceId === result.deviceId) || {}).avatar ||
+                avatarFor(`device:${result.deviceId}`))
+            : null,
       deviceId: result.deviceId || null,
       deviceLabel: result.deviceId
         ? (config.devices.find((d) => d.deviceId === result.deviceId) || {}).label || ''
@@ -494,7 +672,7 @@ export function createServerApp(configPathArg) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
-    res.write(`event: init\ndata: ${JSON.stringify({ devices: hub.listDevices(), transfers: transfers.listTransfers(), clientIp: normalizeIp(req.socket?.remoteAddress) })}\n\n`);
+    res.write(`event: init\ndata: ${JSON.stringify({ devices: deviceViewList(), transfers: transfers.listTransfers(), clientIp: normalizeIp(req.socket?.remoteAddress) })}\n\n`);
     sseClients.set(res, { auth: req.auth });
     req.on('close', () => sseClients.delete(res));
   });
@@ -515,15 +693,9 @@ export function createServerApp(configPathArg) {
   };
 
   app.get('/api/devices', auth.middleware('read'), (req, res) => {
-    const bound = req.auth && req.auth.deviceId;
-    const isAdminSession = (req.auth.scopes || []).includes('admin');
-    let devices = hub.listDevices().map((d) => ({
-      ...d,
-      avatar: avatarFor(`device:${d.deviceId}`),
-      name: d.label || nameFromSeed(`device:${d.deviceId}`),
-    }));
-    // 仅非 admin 的受限设备会话才过滤成单台；admin 设备会话可见完整设备列表
-    if (bound && !isAdminSession) devices = devices.filter((d) => d.deviceId === bound);
+    let devices = deviceViewList();
+    // 设计 08：所有已登记的设备都能在左栏看到其他在线设备并向其发消息/传文件；
+    // 敏感操作（读文件/下载/存储/删除）由各接口的 assertDeviceAccess 另行限制。
     // 访客只见名字/头像/在线/接单状态，不暴露主机名与内网 IP
     if (req.auth.guestId) {
       devices = devices.map((d) => ({
@@ -539,11 +711,11 @@ export function createServerApp(configPathArg) {
     res.json({ ok: true, devices });
   });
 
-  // ========== 自助接入（打开网页即可装本机组件，管理员不用点「新增设备」）==========
+  // ========== 自助安装（打开网页即可装本机组件，管理员不用点「新增设备」）==========
   app.post('/api/devices/self-enroll', (req, res) => {
     if (!guardAuthRate(req, res, 'self-enroll')) return;
     if (auth.config.auth.allowSelfEnroll === false) {
-      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '自助接入已关闭，请让管理员生成安装包' });
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '自助安装已关闭，请让管理员生成安装包' });
     }
 
     // 一台机器只要一个身份：浏览器把本机 Agent 自证（deviceId + webLoginKey）带上来，
@@ -561,7 +733,7 @@ export function createServerApp(configPathArg) {
         return res.status(409).json({
           ok: false,
           code: 'E_EXISTS',
-          msg: `本机已接入为「${known.label || knownDeviceId}」，一台机器只需要一个身份；如需重装，请先在该设备网页上点「移除」`,
+          msg: `本机已登记为「${known.label || knownDeviceId}」，一台机器只需要一个身份；如需重装，请先在该设备网页上点「移除本机组件」`,
         });
       }
     }
@@ -1016,7 +1188,11 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
 
   app.post('/api/devices/:deviceId/text', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;
-    if (!assertDeviceAccess(req, res, deviceId)) return;
+    // 设计 08：任何主体（本机主人/管理员/访客）都可向任意在线设备发文本；
+    // 删除/读取等敏感操作才限制在「本机或管理员」。
+    if (!config.devices.some((d) => d.deviceId === deviceId)) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
     // 访客被该机器拉黑后一律拒收
     if (req.auth.guestId && auth.isGuestBlocked(deviceId, req.auth.guestId)) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机已将你加入黑名单' });
@@ -1227,13 +1403,49 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     res.json({ ok: true, deviceId, label });
   });
 
+  // 设备 Emoji 头像（设计 08 §4）：本机主人或管理员可一键随机换 / 自定义；持久化并 SSE 广播
+  app.post('/api/devices/:deviceId/avatar', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (req.auth.guestId) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能修改设备头像' });
+    }
+    const entry = config.devices.find((d) => d.deviceId === deviceId);
+    if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isAdmin = (req.auth.scopes || []).includes('admin');
+    if (!isOwnDevice && !isAdmin) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机主人或管理员可以修改设备头像' });
+    }
+    let avatar;
+    const action = String(req.body?.action || '').trim();
+    if (action === 'random') {
+      avatar = randomAvatar(entry.avatar || null);
+    } else {
+      const emoji = sanitizeAvatarEmoji(req.body?.emoji);
+      if (!emoji) {
+        return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'emoji 必须是单个 Emoji 字符' });
+      }
+      avatar = { emoji, bg: String(req.body?.bg || entry.avatar?.bg || avatarFor(`device:${deviceId}`).bg) };
+    }
+    entry.avatar = avatar;
+    auth._persistConfig();
+    audit.write({ action: 'device.avatar', actor: req.auth.actor, deviceId, avatar });
+    broadcastSse('device.avatar', { deviceId, avatar });
+    res.json({ ok: true, deviceId, avatar });
+  });
+
   // 接单状态：只能由该设备自己的会话开启（机器自己决定），管理员可关闭（安全阀）
+  // 接单状态三态（本机自己切换，管理员只能降级）：
+  //   paused       = 📤 仅发送（只出不进：自己不收文本/文件/命令，仍可向别人发）
+  //   receive-only = 🛡️ 可收发（默认，收发文本/文件，不执行命令）
+  //   available    = ⚡ 允许远程（收发 + 可执行命令）
   app.post('/api/devices/:deviceId/presence', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (!assertDeviceAccess(req, res, deviceId)) return;
     const isOwnDevice = req.auth.actor === `device:${deviceId}`;
     const isAdmin = (req.auth.scopes || []).includes('admin');
-    const mode = String(req.body?.mode || 'receive-only') === 'available' ? 'available' : 'receive-only';
+    const requested = String(req.body?.mode || 'receive-only');
+    const mode = ['available', 'paused', 'receive-only'].includes(requested) ? requested : 'receive-only';
 
     if (!isOwnDevice && !isAdmin) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机可以开启/关闭接单状态' });
@@ -1241,7 +1453,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     if (mode === 'available' && !isOwnDevice) {
       return res
         .status(403)
-        .json({ ok: false, code: 'E_DENY', msg: '「允许远程执行」只能在这台机器上自己开启（管理员只能关闭）' });
+        .json({ ok: false, code: 'E_DENY', msg: '「允许远程命令」只能在这台机器上自己开启（管理员只能关闭）' });
     }
 
     // ttlMinutes=0 表示常驻有效，直到本机主动切回（默认）；正数则为限时自动回退
@@ -1284,7 +1496,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   // 浏览器/CLI 流式上传到设备（Raw body，零整文件内存缓冲）
   app.post('/api/devices/:deviceId/upload', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;
-    if (!assertDeviceAccess(req, res, deviceId)) return;
+    // 设计 08：设备主人可向其他在线设备传文件（互传体验不断裂）；访客仍强制落到隔离目录
+    if (!config.devices.some((d) => d.deviceId === deviceId)) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
     const decodeHeader = (name, fallback = '') => {
       const val = req.headers[name];
       if (!val) return fallback;

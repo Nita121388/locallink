@@ -46,8 +46,8 @@ const codedError = (code, msg) => {
   return err;
 };
 
-/** 本机连服即管理员：设备免登录固定授予的权限（铁律 2） */
-export const DEVICE_SCOPES = Object.freeze(['read', 'transfer', 'exec', 'admin']);
+/** 本机设备主人：设备免登录固定授予的权限（设计 08 权限纠偏：不再自动含 admin） */
+export const DEVICE_SCOPES = Object.freeze(['read', 'transfer', 'exec']);
 
 /** 会话 Cookie：无状态签名 token（服务端重启不掉登录） */
 function b64url(buf) {
@@ -83,14 +83,31 @@ export class AuthManager {
     if (typeof this.config.auth.rememberTtlDays !== 'number') {
       this.config.auth.rememberTtlDays = 365; // 一年内免登录：电脑即用户
     }
-    // 设备免登录（每台装了 agent 的电脑＝一个用户，打开网页即进入）
-    // 固定授予 admin：本机连服即管理员，旧配置里缺 admin 时平滑补齐
+    // 设备免登录（每台装了 agent 的电脑＝本机主人，打开网页即进入）
+    // 权限纠偏（设计 08）：普通设备不再默认 admin，全局管理员改走 SSH 免密认证
     const dl = this.config.auth.deviceLogin && typeof this.config.auth.deviceLogin === 'object'
       ? this.config.auth.deviceLogin
       : {};
     dl.enabled = dl.enabled !== false;
     dl.scopes = DEVICE_SCOPES.slice();
     this.config.auth.deviceLogin = dl;
+
+    // SSH 免密管理员认证（设计 08 §3）：sshUser/host 用于拼挑战命令与核销脚本提示
+    if (!this.config.auth.sshAdmin || typeof this.config.auth.sshAdmin !== 'object') {
+      this.config.auth.sshAdmin = {};
+    }
+    const sa = this.config.auth.sshAdmin;
+    if (!sa.sshUser) sa.sshUser = 'mengzhonghua';
+    if (!sa.host) {
+      try {
+        const u = new URL(this.config.publicBaseUrl || '');
+        sa.host = u.hostname || '192.168.11.15';
+      } catch {
+        sa.host = '192.168.11.15';
+      }
+    }
+    if (!sa.scriptPath) sa.scriptPath = '~/primary/projects/locallink/server/scripts/approve-admin.js';
+    if (typeof sa.adminTtlDays !== 'number') sa.adminTtlDays = 365;
 
     // 匿名访客（任何内网用户打开网页即可发文本/文件，不注册）
     if (!this.config.auth.guest || typeof this.config.auth.guest !== 'object') {
@@ -207,7 +224,7 @@ export class AuthManager {
       return null;
     }
     if (!payload || !payload.exp || Date.now() > payload.exp) return null;
-    // 设备免登录会话
+    // 设备免登录会话（含 SSH 认证后绑定本机的管理员会话）
     if (payload.d) {
       const device = (this.config.devices || []).find((x) => x.deviceId === payload.d);
       if (!device) return null;
@@ -226,6 +243,14 @@ export class AuthManager {
         guestId: payload.g,
         displayName: payload.n || '',
         scopes: ['read', 'transfer', 'send'],
+      };
+    }
+    // SSH 免密认证的管理员会话（未绑定本机设备：纯管理员）
+    if (payload.admin) {
+      return {
+        username: 'admin:ssh',
+        isAdminSession: true,
+        scopes: Array.isArray(payload.s) ? payload.s : ['read', 'transfer', 'exec', 'admin'],
       };
     }
     // 账号会话已彻底移除：旧 Cookie 一律视为未认证
@@ -358,6 +383,26 @@ export class AuthManager {
     };
   }
 
+  /**
+   * SSH 免密认证后的管理员会话（设计 08 §3）：
+   * - 1 年免登（adminTtlDays，默认 365 天）；
+   * - 若当前浏览器同时绑定本机 Agent（deviceId），一并保留本机 deviceId
+   *   （既全局管理，又可在选中自己电脑时切换本机执行权限）；
+   */
+  createAdminSession({ deviceId = null, ttlDays = null } = {}) {
+    const days = Number(ttlDays) || Number(this.config.auth.sshAdmin?.adminTtlDays) || 365;
+    const scopes = ['read', 'transfer', 'exec', 'admin'];
+    const iat = Date.now();
+    const exp = iat + days * 24 * 3600 * 1000;
+    const payload = deviceId ? { d: deviceId, iat, exp, s: scopes } : { iat, exp, s: scopes, admin: true };
+    return {
+      token: this._sign(payload),
+      maxAgeSec: Math.floor(days * 24 * 3600),
+      scopes,
+      actor: deviceId ? `device:${deviceId}` : 'admin:ssh',
+    };
+  }
+
   verifyDevice(deviceId, token) {
     if (!deviceId || !token) return null;
     const entry = this.config.devices.find((d) => d.deviceId === deviceId);
@@ -398,7 +443,7 @@ export class AuthManager {
         }
         return {
           ok: true,
-          actor: user.isDevice ? `device:${user.deviceId}` : `guest:${user.guestId}`,
+          actor: user.isDevice ? `device:${user.deviceId}` : user.isGuest ? `guest:${user.guestId}` : 'admin:ssh',
           authType: 'cookie',
           scopes,
           isAdmin: scopes.includes('admin'),

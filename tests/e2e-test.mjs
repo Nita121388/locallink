@@ -198,6 +198,84 @@ try {
   assert.equal(bootDevLogin.status, 200, '设备免登录失败: ' + bootDevLogin.body.toString('utf8'));
   const deviceCookie = (bootDevLogin.headers['set-cookie'] || [])[0].split(';')[0];
 
+  // 把真实端口写回临时 config（approve-admin.js 从 config.json 读端口；不动其他字段以免丢 auth.secret）
+  {
+    const rawCfg = JSON.parse(fs.readFileSync(serverCfgPath, 'utf8'));
+    rawCfg.port = port;
+    fs.writeFileSync(serverCfgPath, JSON.stringify(rawCfg, null, 2));
+  }
+
+  // ========== 测试 1b：SSH 免密管理员认证全链路（权限纠偏后唯一获取 admin 的途径） ==========
+  let adminCookie = '';
+  {
+    // ① 普通设备会话（未认证）无权访问全局存储：403 E_DENY
+    const devStatsBefore = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: deviceCookie } });
+    assert.equal(devStatsBefore.status, 403, '权限纠偏：普通设备会话不得访问 /api/storage/stats');
+    assert.equal(devStatsBefore.json.code, 'E_DENY');
+
+    // ② 发起认证：一次性校验码 + 完整 SSH 命令
+    const challenge = await httpsReq('POST', '/api/auth/ssh-challenge', {
+      headers: jsonHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.equal(challenge.status, 200, challenge.body.toString('utf8'));
+    assert.ok(/^[A-Z0-9]{8}$/.test(challenge.json.code), `校验码应为 8 位大写字母数字: ${challenge.json.code}`);
+    assert.ok(challenge.json.command.includes('ssh -o BatchMode=yes '), 'SSH 命令必须带 BatchMode=yes');
+    assert.ok(challenge.json.command.includes('approve-admin.js'), 'SSH 命令应调用 approve-admin.js 核销脚本');
+    assert.ok(challenge.json.command.includes(challenge.json.code), 'SSH 命令应包含校验码');
+    assert.ok(challenge.json.expiresAt > Date.now(), '挑战 2 分钟内有效');
+
+    // ③ 非法审批：错误内部密钥 → 403
+    const badApprove = await httpsReq('POST', '/api/internal/ssh-approve', {
+      headers: { ...jsonHeaders, 'X-Internal-Secret': 'deadbeef' },
+      body: JSON.stringify({ code: challenge.json.code }),
+    });
+    assert.equal(badApprove.status, 403, '错误内部密钥必须 403');
+    assert.equal(badApprove.json.code, 'E_DENY');
+
+    // ④ 通过真实核销脚本 approve-admin.js（读服务器内部密钥 + 回环调用）核销
+    const approveRun = await execFileAsync(
+      process.execPath,
+      [path.join(projectRoot, 'server', 'scripts', 'approve-admin.js'), challenge.json.code],
+      { env: { ...process.env, LOCALLINK_CONFIG: serverCfgPath }, encoding: 'utf8' }
+    );
+    assert.ok(approveRun.stdout.includes('✅'), `approve-admin.js 应打印成功提示: ${approveRun.stdout}`);
+
+    // ⑤ 领取管理员会话（携带设备 Cookie：应同时绑定本机 deviceId）
+    const claim = await httpsReq('POST', '/api/auth/ssh-claim', {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ challengeId: challenge.json.challengeId }),
+    });
+    assert.equal(claim.status, 200, claim.body.toString('utf8'));
+    assert.equal(claim.json.status, 'approved');
+    assert.ok((claim.json.scopes || []).includes('admin'), 'SSH 认证后应含 admin scope');
+    assert.equal(claim.json.deviceId, deviceId, '携带本机设备 Cookie 认证时应保留本机 deviceId');
+    adminCookie = (claim.headers['set-cookie'] || [])[0].split(';')[0];
+
+    // ⑥ 管理员会话可访问全局存储；/api/auth/me 报告三层身份
+    const adminStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: adminCookie } });
+    assert.equal(adminStats.status, 200, 'SSH 认证的管理员应可访问 /api/storage/stats');
+    const adminMe = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: adminCookie } });
+    assert.equal(adminMe.json.isAdmin, true, 'SSH 认证会话应被标记为管理员');
+    assert.equal(adminMe.json.deviceId, deviceId, '管理员会话应保留本机 deviceId');
+    assert.equal(adminMe.json.loginMode, 'device', '绑定本机的管理员会话 loginMode 应为 device');
+
+    // ⑦ 一次性消费：同 challengeId 再次领取被拒
+    const claim2 = await httpsReq('POST', '/api/auth/ssh-claim', {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ challengeId: challenge.json.challengeId }),
+    });
+    assert.equal(claim2.status, 404, '同一挑战只能领取一次');
+
+    // ⑧ 校验码被消费后再审批同码 → 不得成功
+    const reApprove = await httpsReq('POST', '/api/internal/ssh-approve', {
+      headers: jsonHeaders,
+      body: JSON.stringify({ code: challenge.json.code }),
+    });
+    assert.notEqual(reApprove.status, 200, '校验码一次性：不得重复核销成功');
+  }
+  console.log('[PASS 1b] SSH 免密管理员认证：挑战/错误密钥 403/脚本核销/绑定本机/一次性消费全部通过');
+
   const bootDevices = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
   const bootDev = bootDevices.json.devices.find((d) => d.deviceId === deviceId);
   assert.equal(bootDev.presence, 'receive-only', '默认应为仅收件');
@@ -235,7 +313,9 @@ try {
     assert.equal(meRes.status, 200);
     assert.equal(meRes.json.authenticated, true);
     assert.equal(meRes.json.loginMode, 'device');
-    assert.equal(meRes.json.isAdmin, true, '本机连服应自动是管理员');
+    // 权限纠偏（设计 08）：普通设备会话不再自动拥有 admin，全局管理员需 SSH 免密认证
+    assert.equal(meRes.json.isAdmin, false, '普通设备会话不应自动是管理员（需 SSH 免密认证）');
+    assert.ok(!(meRes.json.scopes || []).includes('admin'), `device-login scopes 不得包含 admin: ${JSON.stringify(meRes.json.scopes)}`);
     for (const field of ['bootstrap', 'registrationOpen', 'openRegistration', 'hasRecovery', 'username']) {
       assert.ok(!(field in meRes.json), `/api/auth/me 不应再返回账号字段: ${field}`);
     }
@@ -410,7 +490,7 @@ try {
   // 测试 11：网页直装全流程（生成 15 分钟安装会话 → 免登录落地页 / 单文件 .cmd / .ps1 / .zip → 上线自动作废链接）
   const oneClickBase = path.join(tmpDir, 'primary', 'project', 'locallink');
   const provRes = await httpsReq('POST', '/api/devices/provision', {
-    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ label: 'Lab-OneClick', installBaseDir: oneClickBase }),
   });
   assert.equal(provRes.status, 200, `一键生成失败: ${provRes.body.toString('utf8')}`);
@@ -531,14 +611,14 @@ try {
     return dev && !dev.online ? true : false;
   }, 15000, 'agent2 离线');
   const delRes = await httpsReq('DELETE', `/api/devices/${provDeviceId}`, {
-    headers: { Cookie: deviceCookie },
+    headers: { Cookie: adminCookie },
   });
   assert.equal(delRes.status, 200);
   console.log('[PASS 11/26] 网页直装（语法/提权防竞态/单文件.cmd/.ps1/zip/上线作废/移除设备）全部通过');
 
   // ========== 测试 12：API Token 动态 CRUD + Skill 分发包 ==========
   const tokenCreate = await httpsReq('POST', '/api/tokens', {
-    headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'e2e-skill', scopes: ['read', 'transfer', 'exec'] }),
   });
   assert.equal(tokenCreate.status, 200, tokenCreate.body.toString('utf8'));
@@ -549,7 +629,7 @@ try {
   assert.ok(skillInfo.skillSetupToken && skillInfo.psOneLiner && skillInfo.shOneLiner && skillInfo.zipDownloadUrl);
   assert.ok(!/EncodedCommand/i.test(skillInfo.psOneLiner), 'Skill 一行命令不得使用 EncodedCommand');
 
-  const tokenList = await httpsReq('GET', '/api/tokens', { headers: { Cookie: deviceCookie } });
+  const tokenList = await httpsReq('GET', '/api/tokens', { headers: { Cookie: adminCookie } });
   assert.equal(tokenList.status, 200);
   assert.ok(tokenList.json.tokens.some((t) => t.name === 'e2e-skill'), 'Token 列表应包含新建项');
   assert.ok(!JSON.stringify(tokenList.json).includes(cliToken), 'Token 列表不得回传明文');
@@ -804,11 +884,12 @@ try {
   });
   assert.equal(textStill.status, 200, '仅收件模式必须仍可收文本');
 
-  // 本机连服即管理员（铁律 2）：设备会话可见完整设备列表，不再被限制成单台；
-  // 安全底线（presence/lifecycle 只能本机操作）在测试 17 后半段与测试 21 验证
+  // 设计 08：设备主人可在左栏看到全部在线设备（方便互发消息/传文件），
+  // 但敏感操作（读文件/下载/存储/删除他人消息）仍限本机或管理员。
   const myDevices = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
-  assert.equal(myDevices.json.devices.length, 1, '当前仅登记 1 台设备，设备管理员应看到完整列表');
-  assert.equal(myDevices.json.devices[0].presence, 'receive-only');
+  assert.ok(myDevices.json.devices.length >= 1, '设备主人应能看到设备列表（至少含本机）');
+  assert.ok(myDevices.json.devices.some((d) => d.deviceId === deviceId), '列表必含本机');
+  assert.equal(myDevices.json.devices.find((d) => d.deviceId === deviceId).presence, 'receive-only');
 
   // 本机自己开启 -> 可执行
   const ownEnable = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
@@ -851,7 +932,7 @@ try {
     ]) {
       assert.ok(!html.includes(token), `web/index.html 不得残留账号 UI: ${token}`);
     }
-    assert.ok(html.includes('presence-switch'), '工作区应有本机执行权限二选一分段开关');
+    assert.ok(html.includes('presence-switch'), '工作区应有本机接单状态三态分段开关');
     assert.ok(html.includes('btn-presence-off'), '他人设备应有「关闭执行」安全阀按钮');
 
     const appJs = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
@@ -1033,15 +1114,15 @@ try {
   assert.ok(profile.json.avatar && profile.json.avatar.emoji);
   console.log('[PASS 19/26] 匿名访客：免注册发文本/文件、强制隔离目录、脱敏可见性、拉黑与名片改名');
 
-  // ========== 测试 20：一键接入 + 生命周期（pause 软暂停 / resume） ==========
-  // 一台机器只要一个身份：本机已有在线 Agent 时，带自证来重复接入必须被拒绝（409 E_EXISTS）
+  // ========== 测试 20：自助安装 + 生命周期（pause 软暂停 / resume） ==========
+  // 一台机器只要一个身份：本机已有在线 Agent 时，带自证来重复登记必须被拒绝（409 E_EXISTS）
   {
     const ownIdent = await probeTestIdentity();
     const dupEnroll = await httpsReq('POST', '/api/devices/self-enroll', {
       headers: jsonHeaders,
       body: JSON.stringify({ deviceId: ownIdent.deviceId, key: ownIdent.webLoginKey }),
     });
-    assert.equal(dupEnroll.status, 409, `已有 Agent 的机器不应能重复接入: ${dupEnroll.body.toString('utf8')}`);
+    assert.equal(dupEnroll.status, 409, `已有 Agent 的机器不应能重复登记: ${dupEnroll.body.toString('utf8')}`);
     assert.equal(dupEnroll.json.code, 'E_EXISTS');
     assert.ok(/一台机器只需要一个身份/.test(dupEnroll.json.msg), dupEnroll.json.msg);
   }
@@ -1050,10 +1131,10 @@ try {
     body: JSON.stringify({}),
   });
   assert.equal(selfEnroll.status, 200, selfEnroll.body.toString('utf8'));
-  assert.ok(selfEnroll.json.label, '自助接入应自动生成随机名');
-  assert.ok(selfEnroll.json.avatar && selfEnroll.json.avatar.emoji, '自助接入应带头像');
+  assert.ok(selfEnroll.json.label, '自助安装应自动生成随机名');
+  assert.ok(selfEnroll.json.avatar && selfEnroll.json.avatar.emoji, '自助安装应带头像');
   assert.ok(String(selfEnroll.json.cmdDownloadUrl).includes('/install.cmd'));
-  // 自助接入的安装包可直接下载
+  // 自助安装的安装包可直接下载
   const selfCmd = await httpsReq('GET', selfEnroll.json.cmdDownloadUrl);
   assert.equal(selfCmd.status, 200);
   assert.ok(selfCmd.body.toString('utf8').includes(certFingerprint));
@@ -1096,11 +1177,11 @@ try {
     body: JSON.stringify({ action: 'pause' }),
   });
   assert.equal(foreignLifecycle.status, 403, '非本机管理员也不能远程暂停别人的机器');
-  console.log('[PASS 20/26] 一键接入（自动建号+安装包）与生命周期（软暂停 E_PAUSED/恢复/仅限本机）通过');
+  console.log('[PASS 20/26] 自助安装（自动建号+安装包）与生命周期（软暂停 E_PAUSED/恢复/仅限本机）通过');
 
-  // ========== 测试 21：自动管理员免登（本机连服即管理员，跨设备访问，安全底线保留） ==========
+  // ========== 测试 21：权限纠偏（设备主人 vs SSH 管理员）+ 安全底线 ==========
   {
-    // 新一轮设备免登录：scopes 必须包含 admin（铁律 2）
+    // 新一轮设备免登录：scopes 必须为 read/transfer/exec，不含 admin
     const ident2 = await probeTestIdentity();
     assert.equal(ident2.deviceId, deviceId);
     const devLogin2 = await httpsReq('POST', '/api/auth/device-login', {
@@ -1108,39 +1189,117 @@ try {
       body: JSON.stringify({ deviceId: ident2.deviceId, key: ident2.webLoginKey }),
     });
     assert.equal(devLogin2.status, 200, devLogin2.body.toString('utf8'));
-    assert.ok((devLogin2.json.scopes || []).includes('admin'), `设备免登 scopes 应含 admin: ${JSON.stringify(devLogin2.json.scopes)}`);
+    assert.deepEqual(
+      (devLogin2.json.scopes || []).slice().sort(),
+      ['exec', 'read', 'transfer'],
+      `设备免登 scopes 应为 read/transfer/exec: ${JSON.stringify(devLogin2.json.scopes)}`
+    );
+    assert.ok(!(devLogin2.json.scopes || []).includes('admin'), '设备免登不得再默认授予 admin');
     assert.equal(devLogin2.json.loginMode, 'device');
 
-    // /api/auth/me 标记 isAdmin
+    // /api/auth/me：本机主人，不是管理员
     const devMe = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: deviceCookie } });
-    assert.equal(devMe.json.isAdmin, true, '设备会话应被标记为管理员');
+    assert.equal(devMe.json.isAdmin, false, '本机主人不应被标记为管理员');
+    assert.equal(devMe.json.loginMode, 'device');
     assert.equal(devMe.json.deviceId, deviceId);
 
-    // 跨设备访问：设备管理员可见完整设备列表（≥2：本机 + 测试 20 自助接入登记的设备）
+    // 互传体验不断裂：设备主人仍能看到全部设备列表并向其他在线设备发文本
     const allDevices = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
-    assert.ok(allDevices.json.devices.length >= 2, `设备管理员应看到完整设备列表，实际 ${allDevices.json.devices.length}`);
+    assert.ok(allDevices.json.devices.length >= 2, `设备主人应能看到完整设备列表，实际 ${allDevices.json.devices.length}`);
     const otherDevice = allDevices.json.devices.find((d) => d.deviceId !== deviceId);
     assert.ok(otherDevice, '应存在另一台设备');
+    const crossText = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/text`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ text: '设备主人跨设备发文本', target: 'inbox' }),
+    });
+    assert.notEqual(crossText.status, 403, '设备主人应允许向其他设备发文本（不得 403）');
 
-    // 设备管理员可访问全局存储统计
+    // 但敏感操作严格限本机：读取其他设备文件 / 下载 / 存储统计均 403
+    const crossFiles = await httpsReq('GET', `/api/devices/${otherDevice.deviceId}/files`, {
+      headers: { Cookie: deviceCookie },
+    });
+    assert.equal(crossFiles.status, 403, '设备主人不得读取其他设备文件');
+    assert.equal(crossFiles.json.code, 'E_DENY');
+    const crossStorage = await httpsReq('GET', `/api/devices/${otherDevice.deviceId}/storage`, {
+      headers: { Cookie: deviceCookie },
+    });
+    assert.equal(crossStorage.status, 403, '设备主人不得查看其他设备存储');
+
+    // 全局存储统计：本机主人 403；SSH 管理员 200
     const devStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: deviceCookie } });
-    assert.equal(devStats.status, 200, `设备管理员应可访问 /api/storage/stats: ${devStats.body.toString('utf8')}`);
+    assert.equal(devStats.status, 403, `本机主人不得访问 /api/storage/stats: ${devStats.body.toString('utf8')}`);
+    assert.equal(devStats.json.code, 'E_DENY');
+    const adminStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: adminCookie } });
+    assert.equal(adminStats.status, 200, 'SSH 认证的管理员应可访问全局存储统计');
 
-    // 安全底线：非本机会话不能打开他人设备的 presence=available（即使拥有 admin scope）
+    // 安全底线：任何人（含管理员）都不得替他人打开 presence=available
     const otherEnable = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/presence`, {
-      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'available', ttlMinutes: 120 }),
     });
-    assert.equal(otherEnable.status, 403, '非本机会话不得打开他人设备的远程执行');
+    assert.equal(otherEnable.status, 403, '管理员也不得打开他人设备的远程执行');
     assert.equal(otherEnable.json.code, 'E_DENY');
-    // 本机自己开启仍然可以
+    // 本机自己开启仍然可以（设备主人权限）
     const ownEnable2 = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
       headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'receive-only' }),
     });
     assert.equal(ownEnable2.status, 200, ownEnable2.body.toString('utf8'));
+
+    // 三态接单开关：📤 仅发送（paused）/ 🛡️ 可收发（receive-only）/ ⚡ 允许远程（available）
+    const toPaused = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'paused', ttlMinutes: 0 }),
+    });
+    assert.equal(toPaused.status, 200, toPaused.body.toString('utf8'));
+    assert.equal(toPaused.json.presence, 'paused', '本机可自行切到「仅发送」');
+    const pausedList = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
+    assert.equal(pausedList.json.devices.find((d) => d.deviceId === deviceId)?.presence, 'paused');
+    // 「仅发送」= 只出不进：他人发送被拒（E_PAUSED），但本机仍可继续向外发
+    const inboundWhenPaused = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+      headers: { ...bearerHeaders, ...jsonHeaders },
+      body: JSON.stringify({ text: '仅发送期间不应收', target: 'inbox' }),
+    });
+    assert.equal(inboundWhenPaused.status, 400, '「仅发送」时不得接收文本');
+    assert.equal(inboundWhenPaused.json.code, 'E_PAUSED');
+    const outboundWhenPaused = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/text`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ text: '仅发送期间仍可向外发', target: 'inbox' }),
+    });
+    assert.notEqual(outboundWhenPaused.status, 403, '「仅发送」时本机仍应能向外发');
+    // 非法 mode 回退到 receive-only（不报错）；管理员可降级但不能替对方开启
+    const badMode = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'whatever' }),
+    });
+    assert.equal(badMode.status, 200);
+    assert.equal(badMode.json.presence, 'receive-only', '非法 mode 应安全回退为可收发');
+    const adminToPaused = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'paused' }),
+    });
+    assert.equal(adminToPaused.status, 200, '管理员可降级为「仅发送」');
+    assert.equal(adminToPaused.json.presence, 'paused');
+    // 该管理员 Cookie 在领取时已绑定本机 deviceId，所以对本机来说它就是「本机」→ 允许开启
+    const adminOwnAvailable = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'available' }),
+    });
+    assert.equal(adminOwnAvailable.status, 200, '绑定本机的管理员可为本机开启「允许远程」');
+    // 但对别人那台，管理员永远只能降级（前面 otherEnable 已断言 403）
+    const adminOtherPaused = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/presence`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'paused' }),
+    });
+    // 那台设备已离线 → 503 E_OFFLINE；关键是没被 403 拒（降级是允许的）
+    assert.notEqual(adminOtherPaused.status, 403, '管理员可把别人的设备降级为「仅发送」（不得 403）');
+    const adminOtherAvailable = await httpsReq('POST', `/api/devices/${otherDevice.deviceId}/presence`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ mode: 'available' }),
+    });
+    assert.equal(adminOtherAvailable.status, 403, '管理员仍不得替对方开启「允许远程」');
   }
-  console.log('[PASS 21/26] 自动管理员免登：device-login 授予 admin / 跨设备访问 / 他人设备 available 仍被拒');
+  console.log('[PASS 21/26] 权限纠偏 + 三态接单开关：设备免登不含 admin / 仅发送=只出不进 / 管理员只能降级');
 
   // ========== 测试 22：访客边界（可发可删自己的，别人的删不掉、清不掉、看不了全局） ==========
   {
@@ -1265,7 +1424,7 @@ try {
     const f1Final = f1Done.finalPath;
 
     const f1Del = await httpsReq('DELETE', `/api/devices/${deviceId}/messages/${f1Msg.msgId}`, {
-      headers: { Cookie: deviceCookie },
+      headers: { Cookie: adminCookie },
     });
     assert.equal(f1Del.status, 200, f1Del.body.toString('utf8'));
     assert.ok(f1Del.json.ok && f1Del.json.localDeleted === false, '默认不删被控机本地文件');
@@ -1303,7 +1462,7 @@ try {
     const f2Del = await httpsReq(
       'DELETE',
       `/api/devices/${deviceId}/messages/${f2Msg.msgId}?deleteLocal=1`,
-      { headers: { Cookie: deviceCookie } }
+      { headers: { Cookie: adminCookie } }
     );
     assert.equal(f2Del.status, 200, f2Del.body.toString('utf8'));
     assert.equal(f2Del.json.localDeleted, true, 'deleteLocal=1 应删除被控机本地文件');
@@ -1337,7 +1496,7 @@ try {
     assert.ok(beforeSize > 1000, `messages.jsonl 应有体积，实际 ${beforeSize}B`);
 
     const clear = await httpsReq('DELETE', `/api/devices/${deviceId}/messages`, {
-      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ deleteStaging: true }),
     });
     assert.equal(clear.status, 200, clear.body.toString('utf8'));
@@ -1403,7 +1562,7 @@ try {
     assert.ok(devStorage.json.server.messageCount >= 1, '刚上传的文件应计入消息条数');
 
     // 全局存储统计：分类 + 磁盘 + 审计日志只读
-    const gStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: deviceCookie } });
+    const gStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: adminCookie } });
     assert.equal(gStats.status, 200, gStats.body.toString('utf8'));
     assert.ok(gStats.json.disk.totalBytes > 0 && gStats.json.disk.freeBytes > 0, '磁盘总/余量必须合法');
     assert.ok(gStats.json.disk.usedBytes > 0);
@@ -1427,12 +1586,12 @@ try {
 
     // 全局清理：释放空闲暂存 + 压缩消息库；ready 态下载文件必须保留
     const cleanup = await httpsReq('POST', '/api/storage/cleanup', {
-      headers: { Cookie: deviceCookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ purgeIdleStaging: true, compactMessages: true }),
     });
     assert.equal(cleanup.status, 200, cleanup.body.toString('utf8'));
     assert.ok(cleanup.json.freedBytes > 0, `清理应释放空间，实际 ${cleanup.json.freedBytes}`);
-    const stats2 = await httpsReq('GET', '/api/storage/stats?refresh=1', { headers: { Cookie: deviceCookie } });
+    const stats2 = await httpsReq('GET', '/api/storage/stats?refresh=1', { headers: { Cookie: adminCookie } });
     assert.equal(stats2.json.staging.reclaimableBytes, 0, '清理后空闲暂存应为 0');
     assert.ok(stats2.json.staging.activeBytes >= 192 * 1024, 'ready 下载文件必须被保留（活跃暂存）');
     const dlFile2 = await httpsReq('GET', `/api/transfers/${dlId}/file`, { headers: bearerHeaders });
@@ -1447,12 +1606,18 @@ try {
     assert.ok(!html.includes('provision-overlay'), '不得残留管理员手动新增设备弹窗');
     assert.ok(!html.includes('btn-provision'), '不得残留手动新增设备按钮');
     assert.ok(!html.includes('点左上「+ 新增」'), '不得残留过期引导文案');
-    assert.ok(html.includes('⚡ 一键接入'), '应保留「一键接入」入口');
-    assert.ok(html.includes('在本机或目标电脑打开本网页，点击顶部「⚡ 一键接入」即可自动上线'), '空状态引导语应为自服务指引');
     assert.ok(html.includes('auth-badge'), '顶栏应有身份徽标');
     assert.ok(!html.includes('login-overlay') && !html.includes('btn-account') && !html.includes('btn-logout'), '不得残留登录/账号/退出入口');
     assert.ok(!html.includes('btn-mark-local'), '不得残留「设为本机」手动认领按钮');
-    assert.ok(html.includes('presence-switch'), '本机应有「仅收发文本/文件 | 可执行命令」分段开关');
+    assert.ok(html.includes('presence-switch'), '本机应有「📤 仅发送 | 🛡️ 可收发 | ⚡ 允许远程」三态分段开关');
+    // 零心理负担：无顶部引导横幅，可见文案彻底不含「接入」
+    assert.ok(!html.includes('enroll-banner'), '顶部引导横幅必须彻底移除');
+    assert.ok(!html.includes('btn-enroll'), '不得再有「一键接入」按钮');
+    assert.ok(html.includes('enable-receive-overlay'), '应有按需触发的「让这台电脑能收发」弹窗');
+    assert.ok(!/接入/.test(html), '页面文案不得出现「接入」二字');
+    const appJs0 = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
+    assert.ok(appJs0.includes('允许远程命令'), '执行权限开关文案应为「允许远程命令」');
+    assert.ok(!appJs0.includes('可执行命令'), '旧文案「可执行命令」应已改为「允许远程命令」');
     assert.ok(html.includes('btn-device-storage'), '应有本设备存储胶囊');
     assert.ok(html.includes('btn-clear-device'), '应有快捷清空按钮');
     assert.ok(html.includes('server-storage-bar'), '应有服务端占用指示条');
@@ -1463,18 +1628,142 @@ try {
     const appJs = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
     assert.ok(appJs.includes('device.message.deleted'), '前端应监听单条删除 SSE');
     assert.ok(appJs.includes('device.messages.cleared'), '前端应监听清空 SSE');
-    assert.ok(appJs.includes('🛡️ 管理员 ·'), '管理员徽标文案应为「🛡️ 管理员 · 设备名」');
+    assert.ok(appJs.includes('👑 管理员'), '管理员徽标文案应为「👑 管理员」（设计 08）');
     assert.ok(!appJs.includes("btn-provision"), 'app.js 不得引用已移除的新增设备弹窗');
     assert.ok(!appJs.includes("btn-mark-local") && !appJs.includes("btn-account") && !appJs.includes("btn-logout"), 'app.js 不得绑定已移除的账号/认领按钮');
-  }
-  console.log('[PASS 26/26] 前端无残留入口：无手动新增弹窗/文案；徽标、存储胶囊、清理弹窗齐备');
 
-  const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: deviceCookie } });
+    // 设计 08 §3.1：管理员认证必须收进 ⚙️ 二级菜单（主界面零打扰），不得顶栏平铺
+    assert.ok(html.includes('btn-settings'), '顶栏应有 ⚙️ 二级菜单入口');
+    assert.ok(html.includes('settings-menu'), '应有 ⚙️ 下拉菜单容器');
+    assert.ok(html.includes('settings-tooltip'), '「🔑 认证管理员」应有中文 Tooltip');
+    assert.ok(html.includes('仅拥有中心服务器 SSH 免密登录权限的运维人员使用'), 'Tooltip 应说明仅面向有 SSH 免密权限的运维人员');
+    assert.ok(html.includes('ssh-auth-overlay'), '应有 SSH 认证弹窗');
+    assert.ok(html.includes('ssh-command'), '认证弹窗应展示 SSH 命令');
+    const topbarStart = html.indexOf('<header class="topbar"');
+    const menuStart = html.indexOf('id="settings-menu"');
+    const sshBtnAt = html.indexOf('id="btn-ssh-admin"');
+    const topbarEnd = html.indexOf('</header>');
+    assert.ok(menuStart > topbarStart && sshBtnAt > menuStart, '「🔑 认证管理员」必须位于 ⚙️ 二级菜单内部');
+    // 菜单之外（顶栏直接平铺区域）不得出现「认证管理员」入口
+    const topbarFlat = html.slice(topbarStart, menuStart) + html.slice(html.indexOf('</div>', sshBtnAt) , topbarEnd);
+    assert.ok(!/认证管理员/.test(topbarFlat), '顶栏不得平铺「🔑 认证管理员」（必须收在 ⚙️ 菜单内）');
+    assert.ok(appJs.includes('ssh-challenge') && appJs.includes('ssh-claim'), '前端应对接 ssh-challenge / ssh-claim');
+    assert.ok(appJs.includes('admin-logout'), '前端应有退出管理员身份调用');
+  }
+  console.log('[PASS 26/26] 前端无残留入口：⚙️ 二级菜单收纳认证管理员 + Tooltip；无手动新增/账号入口');
+
+  // ========== 测试 27：随机 Emoji 头像（设备 + 访客） ==========
+  {
+    // 设备头像：本机主人可一键随机换（持久化 + SSE 广播）
+    const before = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
+    const beforeAvatar = before.json.devices.find((d) => d.deviceId === deviceId)?.avatar;
+    assert.ok(beforeAvatar && beforeAvatar.emoji, '设备应有头像');
+
+    const rand1 = await httpsReq('POST', `/api/devices/${deviceId}/avatar`, {
+      headers: { Cookie: deviceCookie, ...jsonHeaders },
+      body: JSON.stringify({ action: 'random' }),
+    });
+    assert.equal(rand1.status, 200, rand1.body.toString('utf8'));
+    assert.ok(rand1.json.avatar && rand1.json.avatar.emoji && rand1.json.avatar.bg, 'random 应返回 emoji + bg');
+    assert.ok([...rand1.json.avatar.emoji].length === 1, `头像应为单码位 Emoji: ${rand1.json.avatar.emoji}`);
+
+    // 持久化：重新拉设备列表头像已变且与返回一致
+    const after = await httpsReq('GET', '/api/devices', { headers: { Cookie: deviceCookie } });
+    const afterAvatar = after.json.devices.find((d) => d.deviceId === deviceId)?.avatar;
+    assert.deepEqual(afterAvatar, rand1.json.avatar, '设备头像应持久化到 config.json 并在设备列表生效');
+
+    // 自定义 Emoji
+    const custom = await httpsReq('POST', `/api/devices/${deviceId}/avatar`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ emoji: '🚀' }),
+    });
+    assert.equal(custom.status, 200, custom.body.toString('utf8'));
+    assert.equal(custom.json.avatar.emoji, '🚀', '自定义 Emoji 应生效');
+
+    // 非法 Emoji 拒绝
+    const bad = await httpsReq('POST', `/api/devices/${deviceId}/avatar`, {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({ emoji: 'not-an-emoji' }),
+    });
+    assert.equal(bad.status, 400, '非 Emoji 输入必须被拒绝');
+
+    // 访客不能修改设备头像
+    const guestId3 = `g-${crypto.randomUUID()}`;
+    const g3 = await httpsReq('POST', '/api/auth/guest', {
+      headers: jsonHeaders,
+      body: JSON.stringify({ guestId: guestId3, name: '头像测试访客' }),
+    });
+    assert.equal(g3.status, 200, g3.body.toString('utf8'));
+    const g3Cookie = (g3.headers['set-cookie'] || [])[0].split(';')[0];
+    const g3DevAvatar = await httpsReq('POST', `/api/devices/${deviceId}/avatar`, {
+      headers: { Cookie: g3Cookie, ...jsonHeaders },
+      body: JSON.stringify({ action: 'random' }),
+    });
+    assert.equal(g3DevAvatar.status, 403, '访客不得修改设备头像');
+
+    // 访客自己随机换 Emoji 头像（持久化）
+    const g3Rand = await httpsReq('POST', '/api/auth/guest/profile', {
+      headers: { Cookie: g3Cookie, ...jsonHeaders },
+      body: JSON.stringify({ action: 'randomAvatar' }),
+    });
+    assert.equal(g3Rand.status, 200, g3Rand.body.toString('utf8'));
+    assert.ok(g3Rand.json.avatar?.emoji, '访客随机换头像应返回 emoji');
+    assert.equal([...g3Rand.json.avatar.emoji].length, 1, '访客头像应为单码位 Emoji');
+
+    const g3Me = await httpsReq('GET', '/api/auth/me', { headers: { Cookie: g3Cookie } });
+    assert.deepEqual(g3Me.json.avatar, g3Rand.json.avatar, '访客头像应持久化并回显');
+
+    // 访客自定义 Emoji
+    const g3Custom = await httpsReq('POST', '/api/auth/guest/profile', {
+      headers: { Cookie: g3Cookie, ...jsonHeaders },
+      body: JSON.stringify({ emoji: '🐼' }),
+    });
+    assert.equal(g3Custom.status, 200, g3Custom.body.toString('utf8'));
+    assert.equal(g3Custom.json.avatar.emoji, '🐼');
+
+    // 访客非法 Emoji 拒绝
+    const g3Bad = await httpsReq('POST', '/api/auth/guest/profile', {
+      headers: { Cookie: g3Cookie, ...jsonHeaders },
+      body: JSON.stringify({ emoji: 'abc' }),
+    });
+    assert.equal(g3Bad.status, 400, '访客非 Emoji 输入必须被拒绝');
+
+    // 随机池足够大且均为单码位
+    const { AVATAR_POOL } = await import('../server/src/names.js');
+    assert.ok(AVATAR_POOL.AVATAR_EMOJIS.length >= 60, `Emoji 池应 ≥60，实际 ${AVATAR_POOL.AVATAR_EMOJIS.length}`);
+    assert.ok(AVATAR_POOL.AVATAR_BACKGROUNDS.length >= 12, `底色应 ≥12，实际 ${AVATAR_POOL.AVATAR_BACKGROUNDS.length}`);
+    assert.ok(AVATAR_POOL.AVATAR_EMOJIS.every((e) => [...e].length === 1), 'Emoji 池必须全为单码位（避免旧系统掉图）');
+  }
+  console.log('[PASS 27/27] 随机 Emoji 头像：设备/访客随机与自定义均持久化；非法输入与越权均拒绝');
+
+  // ========== 测试 28：退出管理员身份（admin-logout） ==========
+  {
+    // 先确认 adminCookie 当前可用
+    const okStats = await httpsReq('GET', '/api/storage/stats', { headers: { Cookie: adminCookie } });
+    assert.equal(okStats.status, 200);
+
+    const logout = await httpsReq('POST', '/api/auth/admin-logout', {
+      headers: { Cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({}),
+    });
+    assert.equal(logout.status, 200, logout.body.toString('utf8'));
+    const cleared = (logout.headers['set-cookie'] || [])[0] || '';
+    assert.ok(/Max-Age=0/i.test(cleared), 'admin-logout 应清除会话 Cookie（Max-Age=0）');
+
+    // 用清理后的 Cookie 再访问：已无会话 → 401
+    const afterLogout = await httpsReq('GET', '/api/storage/stats', {
+      headers: { Cookie: cleared.split(';')[0] },
+    });
+    assert.equal(afterLogout.status, 401, '退出管理员后会话应失效');
+  }
+  console.log('[PASS 28/28] 退出管理员身份：Cookie 清除且旧会话立即失效');
+
+  const tokenDel = await httpsReq('DELETE', '/api/tokens/e2e-skill', { headers: { Cookie: adminCookie } });
   assert.equal(tokenDel.status, 200);
   const revokedSkill = await httpsReq('GET', `${skillBase}/install.ps1`);
   assert.equal(revokedSkill.status, 410, '删除 Token 后 Skill 安装会话应作废');
 
-  console.log('\n🎉 全部 26 项端到端联调测试通过！');
+  console.log('\n🎉 全部 28 项端到端联调测试通过！');
 } finally {
   try { agentProc.kill(); } catch {}
   try { srv.shutdown(); } catch {}

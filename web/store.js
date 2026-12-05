@@ -8,6 +8,7 @@
 const LS_VIEW_MODE = 'locallink_view_mode';
 const LS_GUIDE_OPEN = 'locallink_guide_open';
 const LS_READ_TS = 'locallink_read_ts';
+const LS_HIDE_SELF = 'locallink_hide_self';
 
 const listeners = new Map();
 
@@ -57,8 +58,10 @@ export const state = {
   files: [],
   deviceStorage: null, // 当前设备的双端存储占用（/api/devices/:id/storage）
   serverStorage: null, // 服务端全局交互数据占用（/api/storage/stats）
-  execMode: 'text', // text | powershell | cmd
+  execMode: 'text', // text | file | powershell | cmd
   composerSettings: { destPath: '', conflict: 'rename', workDir: '' },
+  pendingFiles: [], // 文件模式下待发送的文件
+  hideSelf: localStorage.getItem(LS_HIDE_SELF) === '1', // 在左侧列表隐藏「本机」
   provision: { deviceId: null, label: '' },
 };
 
@@ -221,7 +224,15 @@ export function setTransfers(list) {
 
 export function setComposerMode(mode) {
   state.execMode = mode;
+  if (mode !== 'file') state.pendingFiles = [];
   emit('composer');
+}
+
+/** 左侧列表是否隐藏「本机」（用户可手动切换，持久化） */
+export function setHideSelf(hide) {
+  state.hideSelf = !!hide;
+  localStorage.setItem(LS_HIDE_SELF, state.hideSelf ? '1' : '0');
+  emit('devices');
 }
 
 export function setSkill(skill) {
