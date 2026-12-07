@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AnyDoor · 聊天身份 / 执行链路 原型（多视角）</title>
+<style>
+  :root{
+    --bg-app:#ffffff; --bg-sidebar:#fbfbfa; --bg-subtle:#f7f7f5; --bg-hover:#f4f4f2; --bg-active:#eef4ff;
+    --border:#ebebea; --border-strong:#dededc;
+    --text-primary:#1f1f1f; --text-secondary:#5c5b57; --text-muted:#91908b;
+    --brand:#2563eb; --brand-hover:#1d4ed8; --brand-soft:#eef4ff; --brand-border:#cddffe;
+    --green:#16a34a; --green-soft:#e6f6ec; --green-border:#c8ead4;
+    --amber:#d97706; --amber-soft:#fef3dc; --amber-border:#f2dcae;
+    --tag-purple-bg:#f3ecff; --radius-sm:7px; --radius-md:10px; --radius-lg:14px; --radius-pill:999px;
+    --shadow-xs:0 1px 2px rgba(15,23,42,.04);
+    --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --font-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font-family:var(--font-sans);color:var(--text-primary);background:var(--bg-app);font-size:13px;-webkit-font-smoothing:antialiased}
+  button{font-family:inherit;cursor:pointer}
+  .app{display:flex;flex-direction:column;height:100vh;min-height:640px}
+
+  /* 原型控制条（常驻顶部） */
+  .proto-bar{display:flex;align-items:center;gap:14px;padding:6px 16px;background:#fffdf5;border-bottom:1px solid var(--border);flex-wrap:wrap}
+  .proto-bar .grp{display:flex;align-items:center;gap:6px}
+  .proto-bar .grp-label{color:var(--text-muted);font-size:11px;white-space:nowrap}
+  .switch{display:flex;gap:4px;margin:0}
+  .switch button{padding:4px 10px;font-size:11.5px;border-radius:var(--radius-md);border:1px solid var(--border);background:#fff;color:var(--text-secondary)}
+  .switch button.on{border-color:var(--brand);color:var(--brand-hover);background:var(--brand-soft);font-weight:500}
+
+  /* 顶栏 */
+  .topbar{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:#fff}
+  .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
+  .logo .mark{width:22px;height:26px;border-radius:4px;background:linear-gradient(180deg,#4b3f72,#2f2a45);display:grid;place-items:center;color:#ffd166;font-size:12px}
+  .top-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:var(--radius-pill);font-size:12px;border:1px solid var(--border);background:#fff;color:var(--text-secondary);white-space:nowrap}
+  .pill.live{border-color:var(--green-border);background:var(--green-soft);color:#157a3f}
+  .pill.live .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+  .pill.identity{background:var(--brand-soft);border-color:var(--brand-border);color:var(--brand-hover);font-weight:500}
+  .icon-btn{width:28px;height:28px;border-radius:8px;border:1px solid transparent;background:transparent;display:grid;place-items:center;color:var(--text-muted)}
+
+  /* 主体 */
+  .body{flex:1;display:flex;min-height:0}
+  .sidebar{width:236px;border-right:1px solid var(--border);background:var(--bg-sidebar);display:flex;flex-direction:column;padding:12px;flex:none}
+  .cloud-btn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:8px 10px;border-radius:var(--radius-md);border:1px solid var(--border);background:#fff;color:var(--text-secondary);font-size:12px;margin-bottom:12px}
+  .side-label{display:flex;align-items:center;justify-content:space-between;color:var(--text-muted);font-size:11.5px;margin:2px 2px 8px}
+  .dev{display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border-radius:var(--radius-md);border:1px solid transparent;margin-bottom:4px}
+  .dev.active{background:#fff;border-color:var(--border-strong);box-shadow:var(--shadow-xs)}
+  .dev .ava{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:16px;flex:none}
+  .dev .meta{min-width:0}
+  .dev .name{display:flex;align-items:center;gap:6px;font-weight:500;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dev .sub{color:var(--text-muted);font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:var(--radius-pill);font-size:10.5px;font-weight:500;white-space:nowrap}
+  .tag.amber{background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-border)}
+  .tag.green{background:var(--green-soft);color:#157a3f;border:1px solid var(--green-border)}
+  .tag.stone{background:#efefed;color:#575652;border:1px solid #e2e2df}
+  .tag.blue{background:var(--brand-soft);color:var(--brand-hover);border:1px solid var(--brand-border)}
+  .ava.purple{background:var(--tag-purple-bg)}
+  .ava.green{background:var(--green-soft)}
+  .ava.gray{background:var(--bg-subtle)}
+
+  /* 聊天主区 */
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .chat-head{display:flex;align-items:flex-start;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)}
+  .chat-head .ava{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-size:18px;flex:none}
+  .chat-title{font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px}
+  .online{display:inline-flex;align-items:center;gap:4px;color:#157a3f;font-size:11px}
+  .online .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+  .chat-sub{color:var(--text-muted);font-size:11.5px;margin-top:4px;display:flex;gap:10px;flex-wrap:wrap}
+  .chat-sub b{color:var(--text-secondary);font-weight:500}
+  .head-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-pill);overflow:hidden}
+  .seg button{border:0;background:#fff;color:var(--text-secondary);font-size:12px;padding:5px 12px}
+  .seg button.on{background:var(--brand-soft);color:var(--brand-hover);font-weight:500}
+
+  /* 参与者条 */
+  .participants{display:flex;align-items:center;gap:8px;padding:9px 16px;border-bottom:1px solid var(--border);background:#fff;flex-wrap:wrap}
+  .participants .lbl{color:var(--text-muted);font-size:11.5px;margin-right:2px}
+  .chain{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border:1px solid var(--border);border-radius:var(--radius-pill);background:var(--bg-subtle);font-size:12px}
+  .chain.me{background:var(--brand-soft);border-color:var(--brand-border)}
+  .chain .who{display:inline-flex;align-items:center;gap:5px;font-weight:500}
+  .chain .who .ava{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:12px}
+  .me-tag{background:var(--brand);color:#fff;font-size:9.5px;font-weight:600;border-radius:4px;padding:0 4px;line-height:14px}
+
+  /* 时间线 */
+  .timeline{flex:1;overflow:auto;padding:16px 20px 8px;display:flex;flex-direction:column;gap:14px;background:#fff}
+  .row{display:flex;gap:10px}
+  .row.left{justify-content:flex-start}
+  .row.right{justify-content:flex-end}
+  .row > .ava{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:15px;flex:none}
+  .msg-author{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);margin-bottom:5px}
+  .msg-author b{color:var(--text-secondary);font-weight:500}
+  .bubble{max-width:min(560px,72%);padding:9px 12px;border-radius:var(--radius-lg);font-size:13px;line-height:1.55;border:1px solid var(--border)}
+  .bubble.in{background:var(--bg-subtle);border-top-left-radius:5px}
+  .bubble.out{background:var(--brand);border-color:var(--brand);color:#fff;border-top-right-radius:5px}
+
+  /* 执行卡 */
+  .exec{width:min(680px,84%);border:1px solid var(--border);border-radius:var(--radius-lg);background:#fff;box-shadow:var(--shadow-xs);overflow:hidden;position:relative}
+  .exec::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--brand)}
+  .exec.peer::before{background:var(--border-strong)}
+  .exec-head{display:flex;align-items:center;gap:8px;padding:9px 12px 7px 14px;flex-wrap:wrap}
+  .exec-head .who{display:inline-flex;align-items:center;gap:6px;font-weight:500;font-size:12.5px}
+  .exec-head .who .ava{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:12px}
+  .exec-tool{font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);background:var(--bg-subtle);border:1px solid var(--border);border-radius:5px;padding:1px 6px}
+  .exec-status{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--text-muted);font-size:11px}
+  .exec-status .ok{color:var(--green)}
+  .exec-body{padding:0 12px 10px 14px}
+  .cmdline{display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:12px;background:var(--bg-subtle);border:1px solid var(--border);border-radius:8px;padding:7px 10px}
+  .cmdline .prompt{color:var(--text-muted)}
+  .cmdline code{font-family:inherit;color:var(--text-primary)}
+  .out{font-family:var(--font-mono);font-size:11.5px;color:var(--text-secondary);padding:6px 2px 0}
+  .ops{display:inline-flex;gap:2px}
+  .ops button{width:22px;height:22px;border:0;background:transparent;border-radius:5px;color:var(--text-muted);font-size:12px}
+  .exec-wrap{display:flex;gap:10px;align-items:flex-start;max-width:100%}
+  .exec-wrap.mine{justify-content:flex-end}
+  .exec-wrap.mine .exec{order:1}
+  .exec-wrap.mine > .ava{order:2;margin-top:2px}
+  .exec-wrap.peer{justify-content:flex-start}
+  .exec-wrap.peer > .ava{order:-1;margin-top:2px}
+
+  /* 现状模式 */
+  .proto-current .exec-wrap{justify-content:flex-start;width:100%}
+  .proto-current .exec-wrap.mine .exec{order:0}
+  .proto-current .exec-wrap.mine > .ava{order:-1;margin-top:2px}
+  .proto-current .exec{width:100%;max-width:100%}
+  .proto-current .exec::before{background:transparent}
+  .proto-current .badge-dir{display:none!important}
+
+  /* 方案 B */
+  .proto-b .exec{width:100%;max-width:100%}
+  .proto-b .exec::before{background:transparent}
+  .proto-b .exec-wrap{justify-content:flex-start;width:100%}
+  .proto-b .exec-wrap.mine .exec{order:0}
+  .proto-b .exec-wrap.mine > .ava{order:-1;margin-top:2px}
+  .proto-b .badge-dir{display:inline-flex!important}
+  .badge-dir{display:none;align-items:center;gap:4px;font-size:10.5px;padding:1px 7px;border-radius:var(--radius-pill);background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand-hover);font-weight:500}
+  .badge-dir.peer{background:var(--bg-subtle);border-color:var(--border);color:var(--text-secondary)}
+
+  /* 文件列表视图（Notion 风格表格） */
+  .filelist{flex:1;overflow:auto;padding:16px 20px;display:none;flex-direction:column;gap:10px;background:#fff}
+  .filelist.on{display:flex}
+  .fl-title{display:flex;align-items:center;gap:10px;font-weight:600;font-size:13.5px}
+  .fl-title .muted{color:var(--text-muted);font-weight:400;font-size:11.5px}
+  .fl-desc{color:var(--text-muted);font-size:11.5px;margin-top:-2px}
+  .fl-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .fl-search{flex:1;min-width:180px;max-width:300px;border:1px solid var(--border);border-radius:var(--radius-md);padding:7px 10px;font-size:12px;background:#fff}
+  .fl-tab{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-pill);overflow:hidden}
+  .fl-tab button{border:0;background:#fff;color:var(--text-secondary);font-size:11.5px;padding:5px 10px}
+  .fl-tab button.on{background:var(--brand-soft);color:var(--brand-hover);font-weight:500}
+  .fl-table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .fl-table th{text-align:left;font-weight:500;color:var(--text-muted);font-size:11px;padding:7px 10px;border-bottom:1px solid var(--border)}
+  .fl-table td{padding:9px 10px;border-bottom:1px solid var(--bg-subtle);color:var(--text-secondary);vertical-align:middle}
+  .fl-table tr:hover td{background:var(--bg-hover)}
+  .fl-table .fname{display:flex;align-items:center;gap:8px;color:var(--text-primary);font-weight:500}
+  .fl-table .fname .ico{width:22px;height:22px;border-radius:6px;background:var(--bg-subtle);display:grid;place-items:center;font-size:12px;flex:none}
+  .fl-table .num{font-variant-numeric:tabular-nums;white-space:nowrap}
+  .fl-table .op{text-align:right}
+  .fl-table .op button{border:0;background:transparent;color:var(--text-muted);font-size:11.5px;padding:3px 6px;border-radius:5px}
+  .fl-table .op button:hover{background:var(--bg-hover);color:var(--brand-hover)}
+
+  /* 输入区 */
+  .composer{border-top:1px solid var(--border);padding:10px 16px 12px;background:#fff}
+  .comp-tools{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+  .tool{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:var(--radius-pill);border:0;background:transparent;color:var(--text-muted);font-size:12px}
+  .tool.on{background:var(--brand-soft);color:var(--brand-hover);font-weight:500}
+  .addfile{margin-left:auto;color:var(--text-muted);font-size:12px;display:inline-flex;align-items:center;gap:5px}
+  .comp-row{display:flex;gap:10px;align-items:flex-end}
+  .comp-input{flex:1;border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px 12px;color:var(--text-muted);background:#fff;font-size:13px}
+  .send{background:var(--brand);color:#fff;border:0;border-radius:var(--radius-md);padding:9px 18px;font-size:13px;font-weight:500}
+  .foot{display:flex;justify-content:space-between;color:var(--text-muted);font-size:11px;margin-top:7px}
+
+  /* 说明面板 */
+  .notes{width:300px;border-left:1px solid var(--border);background:var(--bg-sidebar);padding:14px;overflow:auto;flex:none}
+  .notes h3{margin:0 0 4px;font-size:13px}
+  .notes .hint{color:var(--text-muted);font-size:11.5px;margin-bottom:10px;line-height:1.5}
+  .note{display:flex;gap:8px;padding:8px 0;border-top:1px dashed var(--border);font-size:12px;line-height:1.55;color:var(--text-secondary)}
+  .note:first-of-type{border-top:0}
+  .note i{flex:none;width:18px;height:18px;border-radius:50%;background:var(--brand-soft);color:var(--brand-hover);font-style:normal;font-size:11px;font-weight:600;display:grid;place-items:center;margin-top:1px}
+  .note b{color:var(--text-primary);font-weight:600}
+  @media (max-width:1180px){ .notes{display:none} }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- 原型控制条（常驻顶部，任何窗口宽度可见） -->
+  <div class="proto-bar">
+    <span class="grp-label">原型控制条</span>
+    <div class="grp">
+      <span class="grp-label">视角</span>
+      <div class="switch" id="viewSwitch">
+        <button data-view="sloth" class="on">🦥 树懒</button>
+        <button data-view="otter">🦦 水獭</button>
+        <button data-view="admin">🧑 管理员</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="grp-label">方案</span>
+      <div class="switch" id="modeSwitch">
+        <button data-mode="a" class="on">A</button>
+        <button data-mode="b">B</button>
+        <button data-mode="current">现状</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="topbar">
+    <div class="logo"><span class="mark">◧</span>AnyDoor</div>
+    <div class="top-right">
+      <span class="pill live"><span class="dot"></span>实时连接</span>
+      <span class="pill identity" id="mePill"></span>
+      <button class="icon-btn" title="设置">⚙️</button>
+    </div>
+  </div>
+
+  <div class="body">
+    <aside class="sidebar">
+      <button class="cloud-btn">☁️ 去我的云端 ↗</button>
+      <div class="side-label"><span>在线设备（2/2）</span><span>⇄ ＋</span></div>
+      <div id="devList"></div>
+    </aside>
+
+    <main class="main">
+      <div class="chat-head" id="chatHead"></div>
+      <div class="participants">
+        <span class="lbl">参与者</span>
+        <span id="pChain" style="display:inline-flex;gap:6px;flex-wrap:wrap"></span>
+      </div>
+      <div class="timeline" id="timeline"></div>
+      <div class="filelist" id="fileList">
+        <div class="fl-title">📁 远程文件 <span class="muted" id="flPeer"></span></div>
+        <div class="fl-desc">这台设备的收件箱与子目录；支持搜索、类型筛选与多选批量拉取。</div>
+        <div class="fl-tools">
+          <input class="fl-search" placeholder="搜索文件名…" />
+          <div class="fl-tab"><button class="on">全部</button><button>图片</button><button>压缩包</button><button>文档</button></div>
+        </div>
+        <table class="fl-table">
+          <thead><tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody id="flBody"></tbody>
+        </table>
+      </div>
+      <div class="composer">
+        <div class="comp-tools">
+          <button class="tool">💬 文本</button>
+          <button class="tool">📎 文件</button>
+          <button class="tool on">⚡ PS</button>
+          <button class="tool">⌘ CMD</button>
+          <span class="addfile">📎 添加文件</span>
+        </div>
+        <div class="comp-row">
+          <div class="comp-input">输入文字，或直接拖入 / 粘贴文件与图片…</div>
+          <button class="send">发送</button>
+        </div>
+        <div class="foot"><span></span><span>Enter 发送 · Shift+Enter 换行</span></div>
+      </div>
+    </main>
+
+    <aside class="notes">
+      <h3>设计说明（多视角）</h3>
+      <div class="hint">同一份聊天记录，切换「树懒 / 水獭 / 管理员」三种身份视角查看；再切方案对比。</div>
+      <div class="note"><i>1</i><div><b>一个身份一个名字</b><br/>消息只存 <code>sender.id</code>，名字/头像渲染时从设备列表解析；任何视角看到的都是同一个名字，改名自动跟随。</div></div>
+      <div class="note"><i>2</i><div><b>谁的消息谁居右</b><br/>对齐按观看者判定：我的居右（蓝竖条），别人的居左（灰竖条）。三个视角互为镜像。</div></div>
+      <div class="note"><i>3</i><div><b>执行卡只写发起人</b><br/>执行方 = 当前会话设备（水獭），不重复。管理员的命令在水獭视角也是左对齐、灰竖条。</div></div>
+      <div class="note"><i>4</i><div><b>参与者条去重</b><br/>所有发过消息的人各出现一次；我的 chip 标「我」，不重复「参与/我方」字样。</div></div>
+      <div class="note"><i>5</i><div><b>URL 直达</b><br/><code>?view=admin&mode=b</code> 可同时指定视角与方案。</div></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  // ---------------- 数据 ----------------
+  const DEVICES = {
+    sloth: { id:'sloth', label:'戴眼镜的树懒', seed:'元气满满的小熊猫', emoji:'🦥', ava:'purple', kind:'device',
+             presence:'仅发送', tag:'stone', hostName:'DESKTOP-LAPTOP-01', isLocal:true },
+    otter: { id:'otter', label:'会魔法的水獭', seed:'会魔法的水獭', emoji:'🦦', ava:'green', kind:'device',
+             presence:'⚡ 允许远程', tag:'amber', hostName:'DESKTOP-S09M060', isLocal:false },
+    admin: { id:'admin', label:'深夜的管理员', seed:'深夜的管理员', emoji:'🧑', ava:'gray', kind:'admin',
+             presence:'SSH 管理员', tag:'blue', hostName:'—', isLocal:false },
+  };
+  const MESSAGES = [
+    { kind:'text', from:'sloth', time:'12:58', text:'在吗？帮我看看那台机器的环境。' },
+    { kind:'exec',  from:'sloth', time:'12:59', tool:'CMD', cmd:'whoami',  out:'desktop-s09m060\\administrator', ms:156 },
+    { kind:'exec',  from:'sloth', time:'13:01', tool:'CMD', cmd:'hostname', out:'DESKTOP-S09M060', ms:130 },
+    { kind:'text', from:'otter', time:'13:02', text:'日志已打包，文件放在收件箱里了。' },
+    { kind:'exec',  from:'admin', time:'13:04', tool:'CMD', cmd:'tasklist | findstr node.exe', out:'node.exe  443344 Console  1  129,032 K', ms:210 },
+  ];
+
+  const FILES = [
+    { name:'inbox', type:'folder', size:'—', time:'13:02', ico:'📁' },
+    { name:'image (1).png', type:'image', size:'637 B', time:'12:38', ico:'🖼️' },
+    { name:'日志-2026-12-07.zip', type:'archive', size:'2.4 MB', time:'13:02', ico:'🗜️' },
+    { name:'agent-config.json', type:'config', size:'1.1 KB', time:'09:31', ico:'⚙️' },
+    { name:'部署说明.md', type:'doc', size:'3.8 KB', time:'昨天', ico:'📄' },
+  ];
+  let view = 'sloth', mode = 'a', tab = 'chat';
+  const $ = (id) => document.getElementById(id);
+  const isDevice = (id) => DEVICES[id].kind === 'device';
+  const ava = (devId, cls='') => `<span class="ava ${DEVICES[devId].ava} ${cls}">${DEVICES[devId].emoji}</span>`;
+  const nameOf = (devId) => (mode==='current' && devId==='sloth') ? DEVICES[devId].seed : DEVICES[devId].label;
+  const PEER_OF = { sloth:'otter', otter:'sloth', admin:'otter' }; // 管理员和水獭聊天（操作它）
+
+  function render() {
+    const me = DEVICES[view];
+    const peerId = PEER_OF[view], peer = DEVICES[peerId];
+    document.getElementById('app').className = 'app' + (mode==='current'?' proto-current':mode==='b'?' proto-b':'');
+
+    // 顶栏身份
+    $('mePill').innerHTML = me.kind === 'admin'
+      ? `🧑 <b>${me.label}</b>（${me.presence}）`
+      : `🧑 本机 · <b>${me.label}</b>`;
+
+    // 左栏：设备列表（对象排第一；管理员没有「本机」设备）
+    const list = view === 'admin' ? ['otter'] : (view === 'sloth' ? ['otter','sloth'] : ['sloth','otter']);
+    $('devList').innerHTML = list.map((id) => {
+      const d = DEVICES[id];
+      return `<div class="dev ${id===peerId?'active':''}">
+        <div class="ava ${d.ava}">${d.emoji}</div>
+        <div class="meta">
+          <div class="name">${d.label} ${id===peerId?'<span class="tag '+d.tag+'">'+d.presence+'</span>':''}</div>
+          <div class="sub">收文本 · 收文件 · 可执行${d.isLocal&&view!=='admin'?' · 本机':''}</div>
+        </div></div>`;
+    }).join('');
+
+    // 聊天头（对象 = 会话设备）
+    $('chatHead').innerHTML = `
+      <div class="ava ${peer.ava}">${peer.emoji}</div>
+      <div>
+        <div class="chat-title">${peer.label} <span class="online"><span class="dot"></span>在线</span> <span class="tag ${peer.tag}">${peer.presence}</span></div>
+        <div class="chat-sub"><b>主机</b>${peer.hostName} <b>agent</b>0.1.0</div>
+      </div>
+      <div class="head-actions">
+        <div class="seg"><button data-vtab="chat" class="${tab==='chat'?'on':''}">💬 聊天</button><button data-vtab="list" class="${tab==='list'?'on':''}">📁 文件列表</button></div>
+        <span class="tag stone">占用未知</span>
+      </div>`;
+
+    // 视图 Tab：聊天 / 文件列表
+    document.querySelectorAll('#chatHead .seg button[data-vtab]').forEach((b) => {
+      b.addEventListener('click', () => { tab = b.dataset.vtab; render(); });
+    });
+    $('timeline').style.display = tab === 'chat' ? '' : 'none';
+    document.querySelector('.composer').style.display = tab === 'chat' ? '' : 'none';
+    $('fileList').classList.toggle('on', tab === 'list');
+    if (tab === 'list') renderFiles();
+
+    // 参与者：发过消息的人各出现一次 + 当前视角本人；我的 chip 标「我」
+    const parts = [...new Set(MESSAGES.map(m=>m.from))];
+    if (!parts.includes(view)) parts.push(view);
+    parts.sort((a,b)=> (a===view?-1:1));
+    $('pChain').innerHTML = parts.map((id)=>{
+      const isMe = id === view;
+      return `<span class="chain${isMe?' me':''}"><span class="who">${ava(id)}${isMe?'<b class="me-tag">我</b>':''}${nameOf(id)}</span></span>`;
+    }).join('');
+
+    // 时间线
+    $('timeline').innerHTML = MESSAGES.map((m) => {
+      const mine = m.from === view;
+      const whoName = nameOf(m.from);
+      if (m.kind === 'text') {
+        return `<div class="row ${mine?'right':'left'}">
+          ${mine?'':ava(m.from)}
+          <div>
+            <div class="msg-author" style="justify-content:${mine?'flex-end':'flex-start'}">${mine?'我 · ':''}<b>${whoName}</b> · ${m.time}</div>
+            <div class="bubble ${mine?'out':'in'}">${m.text}</div>
+          </div>
+          ${mine?ava(m.from):''}
+        </div>`;
+      }
+      const mineCls = mine ? 'mine' : 'peer';
+      return `<div class="row ${mine?'right':'left'}">
+        <div class="exec-wrap ${mineCls}" style="width:min(680px,84%)">
+          <div class="exec ${mine?'':'peer'}">
+            <div class="exec-head">
+              <span class="who">${ava(m.from)}${whoName}</span>
+              <span class="exec-tool">${m.tool}</span>
+              <span class="badge-dir ${mine?'':'peer'}">${mine?'我发起':'他人发起'}</span>
+              <span class="exec-status"><span class="ok">✓ ${m.ms}ms</span> · exit 0
+                <span class="ops"><button title="复制">⧉</button><button title="下载">⬇</button><button title="重跑">↻</button><button title="删除">🗑</button></span>
+              </span>
+            </div>
+            <div class="exec-body">
+              <div class="cmdline"><span class="prompt">C:\\&gt;</span><code>${m.cmd}</code></div>
+              <div class="out">${m.out}</div>
+            </div>
+          </div>
+          ${ava(m.from)}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function renderFiles() {
+    const peerId = PEER_OF[view];
+    const peer = DEVICES[peerId];
+    $('flPeer').textContent = '· ' + peer.label;
+    $('flBody').innerHTML = FILES.map((f) => `<tr>
+      <td><div class="fname"><span class="ico">${f.ico}</span>${f.name}</div></td>
+      <td>${f.type}</td>
+      <td class="num">${f.size}</td>
+      <td class="num">${f.time}</td>
+      <td class="op"><button>⬇ 拉取</button><button>🗑</button></td>
+    </tr>`).join('');
+  }
+
+  function bindSwitch(id, key, cb) {
+    const box = $(id);
+    box.querySelectorAll('button').forEach((b) => {
+      b.addEventListener('click', () => {
+        box.querySelectorAll('button').forEach((x)=>x.classList.remove('on'));
+        b.classList.add('on');
+        cb(b.dataset[key]);
+      });
+    });
+  }
+  bindSwitch('viewSwitch','view',(v)=>{view=v;render();});
+  bindSwitch('modeSwitch','mode',(m)=>{mode=m;render();});
+
+  const q = new URLSearchParams(location.search);
+  if (q.get('tab') === 'list') tab = 'list';
+  const qv = q.get('view'), qm = q.get('mode');
+  if (['sloth','otter','admin'].includes(qv)) { view=qv; document.querySelector('#viewSwitch button[data-view="'+qv+'"]')?.click(); }
+  if (['a','b','current'].includes(qm)) { mode=qm; document.querySelector('#modeSwitch button[data-mode="'+qm+'"]')?.click(); }
+  render();
+</script>
+</body>
+</html>

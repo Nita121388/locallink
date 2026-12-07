@@ -89,7 +89,7 @@
     <!-- 左：设备栏 -->
     <aside class="sidebar" id="left-sidebar">
       <!-- v2-personal:begin -->
-      <!-- 环境切换（个人公网模式；数量不固定，由本机配置决定） -->
+      <!-- 环境切换（个人公网模式）内嵌占位；内网模式下 v2.js 会在这里挂「🏠 去我的云端」纯跳转入口（需服务端配置 cloudOrigin） -->
       <div id="v2-env-switch" class="env-box hidden"></div>
       <!-- v2-personal:end -->
       <div class="sidebar-head">
@@ -105,6 +105,8 @@
       </div>
       <div id="device-list" class="device-list"></div>
       <div class="sidebar-foot">
+        <!-- 访客入口：本机还没在这台服务器登记时显示，点击走「让这台电脑能收发」安装引导 -->
+        <button id="btn-guest-join" class="btn btn-primary small guest-join-cta hidden" type="button">🛡️ 让这台电脑加入</button>
         <button id="server-storage-bar" class="server-storage-bar hidden" type="button" title="服务端交互数据概览与清理"></button>
         <div id="client-ip" class="muted small-text"></div>
       </div>

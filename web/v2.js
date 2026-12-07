@@ -1335,13 +1335,37 @@ function mountOwnerActions() {
   refresh();
 }
 
+// ================================================================ 云端跳转（内网页，配置驱动）
+
+/** 内网页「🏠 去我的云端」：纯跳转、无缓存。地址来自服务端 config.cloudOrigin（脱敏下发），
+ *  未配置 / 非法 / 与当前同源时一律不显示。挂在环境胶囊同一位置，与公网页环境切换入口对齐。 */
+function mountCloudJump() {
+  const host = $('v2-env-switch');
+  if (!host) return;
+  const target = String(store.state.serverInfo?.cloudOrigin || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(target) || target === location.origin) return;
+  host.innerHTML = '';
+  const btn = el('button', {
+    class: 'env-cloud-jump',
+    type: 'button',
+    title: `打开我的云端 ${target}（过云端门禁 / 主口令登录）`,
+    text: '🏠 去我的云端 ↗',
+    onclick: () => {
+      window.location.href = target;
+    },
+  });
+  host.append(btn);
+  host.classList.remove('hidden');
+}
+
 export function initV2(appCtx) {
   mountComposerResize(); // 两种模式都要能调整输入框高度
   ctx = appCtx;
   if (!isPersonal()) {
-    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源），界面保持原样
+    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源）+ 云端跳转，界面其余保持原样
     store.on('devices', saveWorkCache);
     store.on('messages', saveWorkCache);
+    mountCloudJump();
     return;
   }
   mountEnvSwitcher();

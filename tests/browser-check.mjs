@@ -645,16 +645,27 @@ try {
   check('点头像弹出名片（名字/信息行/身份标签）', !!cardInfo && cardInfo.rows >= 3 && cardInfo.title.length > 0, JSON.stringify(cardInfo));
   await evaluate(`document.body.click(); true`);
 
-  // 命令卡片应左对齐整行（不再居中漂浮）
+  // 命令卡片（设计 2026-12-07 方案 A）：自己发起的居右，他人发起的居左，不再整行左对齐
   const execAlign = await evaluate(`(() => {
     const row = document.querySelector('.tl-row.exec-row');
     const card = document.querySelector('.exec-card');
     if (!row || !card) return null;
     const rowBox = row.getBoundingClientRect();
     const cardBox = card.getBoundingClientRect();
-    return { sameLeft: Math.abs(rowBox.left - cardBox.left) < 2, centered: row.classList.contains('center') };
+    const mine = row.classList.contains('right');
+    const timeline = document.querySelector('.timeline').getBoundingClientRect();
+    return {
+      mine,
+      // 我发的贴右缘，别人发的贴左缘
+      edge: mine ? Math.abs(rowBox.right - timeline.right) < 40 : Math.abs(rowBox.left - timeline.left) < 2,
+      centered: row.classList.contains('center'),
+    };
   })()`);
-  check('命令卡片左对齐整行（不居中）', !!execAlign && execAlign.sameLeft && !execAlign.centered, JSON.stringify(execAlign));
+  check(
+    '命令卡片按发起人对齐（我发起居右，不居中）',
+    !!execAlign && execAlign.mine && execAlign.edge && !execAlign.centered,
+    JSON.stringify(execAlign)
+  );
 
   // ---------- 12. 去账号化 + 本机自选执行权限（网页端） ----------
   {

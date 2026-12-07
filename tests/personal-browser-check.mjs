@@ -252,7 +252,7 @@ try {
     gateHidden: document.getElementById('v2-gate').classList.contains('hidden'),
     envIsSelect: !!document.querySelector('#v2-env-switch .env-select'),
     envOptions: document.querySelectorAll('#v2-env-switch .env-select option').length,
-    addBtn: !document.getElementById('v2-btn-add-device').classList.contains('hidden'),
+    addBtn: !document.getElementById('v2-sidebar-add').classList.contains('hidden'),
     bell: !document.getElementById('v2-approval-bell').classList.contains('hidden'),
     devices: document.querySelectorAll('#device-list .device-item').length,
     platformTags: document.querySelectorAll('#device-list .micro-tag').length,
@@ -261,7 +261,7 @@ try {
   check('设备行展示平台微标', wb.platformTags >= 1, String(wb.platformTags));
 
   // 接入新设备双 Tab + 真二维码
-  await evaluate(`document.getElementById('v2-btn-add-device').click(); true`);
+  await evaluate(`document.getElementById('v2-sidebar-add').click(); true`);
   await waitFor(`!document.getElementById('v2-add-device-overlay').classList.contains('hidden')`, 5000, '接入弹窗');
   const desktopTab = await evaluate(`({
     tabs: document.querySelectorAll('#v2-add-device-body .modal-tab').length,

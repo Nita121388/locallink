@@ -358,7 +358,8 @@ export function createServerApp(configPathArg) {
       return {
         id: `device:${authInfo.deviceId}`,
         kind: 'device',
-        name: deviceLabel || nameFromSeed(`device:${authInfo.deviceId}`),
+        // 发送者自己的 label（改名后新消息即跟随；历史消息由前端按设备列表动态解析）
+        name: deviceLabel || entry.label || nameFromSeed(`device:${authInfo.deviceId}`),
         avatar: entry.avatar || avatarFor(`device:${authInfo.deviceId}`),
         trust: 'device',
       };
@@ -388,6 +389,18 @@ export function createServerApp(configPathArg) {
   // 被控端本机把文件放进 inbox 时主动上报（direction=inbound，聊天视图自动出现）
   hub.on('inbox.inbound', ({ deviceId, data }) => {
     for (const f of data?.files || []) {
+      // 微信式语义：服务端自己刚投递给该设备的文件，不再回显成「设备发来文件」
+      // （agent 侧 selfWritten 只是第一道闸，这里按传输记录兜底，改名/重启/旧版 agent 也拦得住）
+      const delivered = transfers.wasJustDeliveredToDevice(deviceId, { name: f.name, size: f.size });
+      if (delivered) {
+        audit.write({
+          action: 'inbox.inbound.dedup',
+          deviceId,
+          filename: f.name,
+          transferId: delivered.transferId,
+        });
+        continue;
+      }
       const devEntry = config.devices.find((d) => d.deviceId === deviceId) || {};
       const rec = messageStore.add({
         deviceId,
@@ -684,6 +697,8 @@ export function createServerApp(configPathArg) {
         requestTtlSec: config.pair.requestTtlSec,
         qrTtlSec: config.pair.qrTtlSec,
       },
+      // 内网页「🏠 去我的云端」纯跳转地址（未配置时为空字符串）
+      cloudOrigin: config.cloudOrigin || '',
       heartbeatSec: config.heartbeatSec,
       time: Date.now(),
     });
@@ -996,6 +1011,7 @@ export function createServerApp(configPathArg) {
         serverMode: config.serverMode,
         guestEnabled: auth.guestPolicy.enabled,
         masterConfigured: auth.hasMasterPassphrase(),
+        cloudOrigin: config.cloudOrigin || '',
       });
     }
     const meEntry = result.deviceId ? (config.devices.find((d) => d.deviceId === result.deviceId) || {}) : {};
@@ -1008,6 +1024,8 @@ export function createServerApp(configPathArg) {
       isOwner: isOwnerSession(result),
       deviceKind: meEntry.deviceKind || 'desktop',
       serverMode: config.serverMode,
+      // 内网页「🏠 去我的云端」纯跳转地址（未配置时为空字符串，前端据此决定是否显示入口）
+      cloudOrigin: config.cloudOrigin || '',
       // 三层身份（设计 08 §2）：admin（SSH 认证）/ device（本机主人）/ guest（未装 Agent）
       loginMode: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',
       actorKind: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',
@@ -1599,7 +1617,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         kind: 'text',
         direction: 'outbound',
         actor: req.auth.actor,
-        sender: senderSnapshot(req.auth, hub.listDevices().find((d) => d.deviceId === deviceId)?.label),
+        sender: senderSnapshot(req.auth),
         visibility: req.auth.guestId ? 'self' : 'public',
         status: 'done',
         data: {
@@ -1686,9 +1704,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     if (Buffer.byteLength(script, 'utf8') > 256 * 1024) {
       return res.status(413).json({ ok: false, code: 'E_LIMIT', msg: '脚本超过 256KB 上限' });
     }
-    if (!assertDeviceAccess(req, res, deviceId)) return;
-
-    // 只有「可执行」状态才允许下发命令；仅收件模式仍可收发文本/文件
+    // 铁律 3：执行闸门唯一以「目标设备本机实时 presence」为准——仪器自己在网页上打开
+    // 「允许远程」（presence=available）即视为向其他用户开放执行，不再受“本机身份只能
+    // 操作本机设备”限制（该限制仍适用于读文件/下载/存储/删除等敏感操作）。
+    // 注意：打开 available 本身只有仪器本机可操作（见 presence 接口的 ownerGuard）。
     const presence = hub.getPresence(deviceId);
     if (presence !== 'available') {
       audit.write({ action: 'exec.blocked', actor: req.auth.actor, deviceId, presence });

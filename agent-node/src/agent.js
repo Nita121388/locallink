@@ -644,7 +644,7 @@ export class ProfileAgent extends EventEmitter {
           } else {
             const finalPath = resolveConflictTarget(dest, data.conflict || 'rename');
             fs.renameSync(partPath, finalPath);
-            this.selfWritten.set(path.basename(finalPath), Date.now());
+            this.selfWritten.set(path.basename(finalPath), { size: opened.size, at: Date.now() });
             result = { ok: true, finalPath, size: opened.size, sha256: opened.sha256 };
             this.cache.append({
               kind: 'file',
@@ -1081,22 +1081,22 @@ export class ProfileAgent extends EventEmitter {
     const files = [];
     for (const name of names) {
       // 自己刚拉取落盘的文件不再上报（否则同一次传输会出现「上传完成」+「收到文件」两条）
-      const wroteAt = this.selfWritten.get(name);
-      if (wroteAt) {
-        if (Date.now() - wroteAt < 20000) {
-          this.selfWritten.delete(name);
-          continue;
-        }
-        this.selfWritten.delete(name);
-      }
+      // 记录含 size：同名但大小不同（用户后来自己又放了同名文件）不会误拦；窗口 60s。
+      // 服务端另有按传输记录的兜底去重，这里漏拦也不会造成回显。
+      const wrote = this.selfWritten.get(name);
       const full = path.join(this.profile.inboxDir, name);
+      let st = null;
       try {
-        const st = fs.statSync(full);
-        if (!st.isFile()) continue;
-        files.push({ name, size: st.size, mtime: st.mtimeMs, modifiedAt: st.mtimeMs, path: full });
+        st = fs.statSync(full);
       } catch {
         // 文件可能已被移走
       }
+      if (wrote && Date.now() - wrote.at < 60000 && (!wrote.size || !st || wrote.size === st.size)) {
+        this.selfWritten.delete(name);
+        continue;
+      }
+      if (!st || !st.isFile()) continue;
+      files.push({ name, size: st.size, mtime: st.mtimeMs, modifiedAt: st.mtimeMs, path: full });
     }
     if (files.length && this.connected) {
       this._sendEvent('inbox.inbound', { files });

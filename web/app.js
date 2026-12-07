@@ -529,11 +529,17 @@ async function onLoggedIn(me) {
   // 本机判定唯一依据：同机 Agent 通过 127.0.0.1 identity 自证（probeLocalAgents 拿到的 deviceId）。
   // 不能因为「浏览器持有该设备的会话 Cookie」就当作本机——否则会出现「本机 · 离线」的矛盾显示
   // （典型场景：新设备刚通过 6 位码审批、还没装 Agent）。
+  // 铁律（2026-12-07 修复）：loopbackDeviceId 只能指向「本服务器设备列表里真实存在」的设备。
+  // 探测到的本机 Agent 可能连的是另一台服务器（如个人云端）：它的 deviceId 不在本服务器列表里，
+  // 绝不能设为 loopback——否则侧栏的「＋ 本机加入 / 🙈 隐藏本机」两个按钮会同时消失（访客再也找不到入口）。
   const probedIds = new Set((localAgentIdentities || []).map((x) => x.deviceId).filter(Boolean));
   if (probedIds.size) {
-    if (!store.state.loopbackDeviceId || !probedIds.has(store.state.loopbackDeviceId)) {
-      const preferred = me.deviceId && probedIds.has(me.deviceId) ? me.deviceId : [...probedIds][0];
-      store.state.loopbackDeviceId = preferred;
+    if (me.deviceId && probedIds.has(me.deviceId)) {
+      // device-login 成功：本会话本身就是这台设备的身份，最强证据
+      store.state.loopbackDeviceId = me.deviceId;
+    } else {
+      // 访客等场景：只有服务端列表里真实登记、且是本机探测到的设备，才算本机
+      store.state.loopbackDeviceId = store.state.devices.find((d) => probedIds.has(d.deviceId))?.deviceId || '';
     }
     store.state.deviceLogin = me.loginMode === 'device';
   } else {
@@ -812,7 +818,15 @@ function mySenderId() {
 }
 
 function senderOf(msg) {
-  if (msg.sender) return msg.sender;
+  if (msg.sender) {
+    const s = msg.sender;
+    // 设备发送者：名字/头像以设备列表为准（唯一真源），设备改名后历史消息自动跟随
+    if (typeof s.id === 'string' && s.id.startsWith('device:')) {
+      const dev = (store.state.devices || []).find((x) => x.deviceId === s.id.slice('device:'.length));
+      if (dev) return { ...s, name: dev.name || s.name, avatar: dev.avatar || s.avatar };
+    }
+    return s;
+  }
   const actor = String(msg.actor || 'system');
   return { id: actor, kind: actor.startsWith('device:') ? 'device' : 'user', name: actor.replace(/^[a-z]+:/, ''), avatar: null, trust: 'verified' };
 }
@@ -1015,9 +1029,10 @@ function renderWorkspaceHead() {
     $('presence-switch').appendChild(presenceSwitchEl);
   }
 
+  // 头部副标题只放「身份/网络」信息；能力（收文本/收文件/可执行）已在左栏设备副标题展示，
+  // 这里不再重复（去重：2026-12-07）
   const meta = [
     dev.hostname ? `主机 ${dev.hostname}` : '',
-    (dev.capabilities || []).length ? capLabel(dev.capabilities) : '',
     dev.remoteIp ? `IP ${dev.remoteIp}` : '',
     dev.agentVer ? `agent ${dev.agentVer}` : '',
   ].filter(Boolean);
@@ -1118,6 +1133,14 @@ function renderSidebarActions() {
   toggleBtn.classList.toggle('hidden', !selfDev);
   toggleBtn.textContent = store.state.hideSelf ? '👁️' : '🙈';
   toggleBtn.title = store.state.hideSelf ? '在设备列表显示本机' : '在设备列表隐藏本机';
+  // 访客入口（显式文字按钮，比侧栏头的小 ＋ 更可发现）：本机还没在这台服务器登记时显示
+  const joinBtn = $('btn-guest-join');
+  if (joinBtn) {
+    joinBtn.classList.toggle('hidden', !needSelf);
+    joinBtn.title = needsSelfRegister()
+      ? '重新登记本机（服务端没有这台设备的记录）'
+      : '一次性安装本机组件，之后这台电脑能出现在设备列表里，也能接收文本/文件/远程命令';
+  }
 }
 
 // ---------------------------------------------------------------- 文件模式（待发列表）
@@ -1304,11 +1327,21 @@ function renderParticipants(messages) {
     if (!s || !s.id || seen.has(s.id)) continue;
     seen.set(s.id, s);
   }
+  // 当前会话本人也列入（尚未发言也算参与者），我的 chip 标「我」
+  const my = mySenderId();
+  const me = store.state.me || {};
+  if (my && !seen.has(my)) {
+    seen.set(my, { id: my, name: me.deviceLabel || me.displayName || '我', avatar: me.avatar || null, trust: me.actorKind || 'device' });
+  }
   if (!seen.size) return;
   bar.appendChild(el('span', { class: 'muted', text: '参与者' }));
-  for (const s of [...seen.values()].slice(0, 12)) {
-    const chip = el('span', { class: 'participant-chip' });
-    chip.append(avatarNode(s.avatar, { clickable: true, sender: s }), el('span', { class: 'muted small-text', text: s.name || s.id }));
+  const list = [...seen.values()].sort((a, b) => (a.id === my ? -1 : b.id === my ? 1 : 0));
+  for (const s of list.slice(0, 12)) {
+    const isMe = s.id === my;
+    const chip = el('span', { class: `participant-chip${isMe ? ' me' : ''}` });
+    chip.append(avatarNode(s.avatar, { clickable: true, sender: s }));
+    if (isMe) chip.append(el('span', { class: 'me-tag', text: '我' }));
+    chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
     bar.appendChild(chip);
   }
 }
@@ -1367,13 +1400,15 @@ function renderMessage(msg) {
   const dev = store.selectedDevice();
   const deletable = canDeleteMessage(msg);
   if (msg.kind === 'exec') {
-    // 命令卡片按整行左对齐（居中会显得漂浮、和气泡对不齐）
-    const wrap = el('div', { class: 'tl-row exec-row' });
+    // 发起人视角：我发起的命令居右，他人/CLI 发起的居左。
+    // 执行方＝当前会话设备，头部不重复写设备名。
     const sender = senderOf(msg);
+    const outbound = sender.id === mySenderId();
+    const wrap = el('div', { class: `tl-row exec-row ${outbound ? 'right' : 'left'}` });
     const head = el('div', { class: 'exec-owner' });
     head.append(
       avatarNode(sender.avatar, { size: 'sm', clickable: true, sender }),
-      el('span', { class: 'muted small-text', text: `${sender.name || '匿名'} 执行` })
+      el('span', { class: 'muted small-text', text: outbound ? `我 · ${sender.name || '匿名'}` : `${sender.name || '匿名'} 发起` })
     );
     wrap.appendChild(head);
     wrap.appendChild(
@@ -2602,6 +2637,8 @@ $('composer-file').onchange = () => {
 
 // ＋ 让这台电脑也能被发内容（访客打开一次性安装引导）
 $('btn-add-self').onclick = () => openEnableReceive();
+// 访客入口（侧栏底部显式按钮）：同一个安装引导
+$('btn-guest-join').onclick = () => openEnableReceive();
 // 🙈 手动隐藏/显示「本机」
 $('btn-toggle-self-visible').onclick = () => {
   store.setHideSelf(!store.state.hideSelf);

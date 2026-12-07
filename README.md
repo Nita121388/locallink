@@ -75,6 +75,18 @@ loginctl enable-linger "$USER"
 
 数据资产边界（红线）：`work` 通道历史只落本机磁盘 `cache/work/` 与浏览器 localStorage，**没有任何接口会把它推到 personal 服务端**；离线只读由 `ll.mjs history --offline` 与前端「🏢 公司内网」胶囊呈现。
 
+### 内网页「🏠 去我的云端」入口（`cloudOrigin`）
+
+内网（`serverMode: "lan"`）页面在设备栏顶部显示一个跳转按钮，用一个新页面打开个人云端（过云端门禁/主口令）。
+纯跳转、不带任何内网数据；**地址来自服务端配置**，未配置则不显示入口：
+
+```json
+{ "cloudOrigin": "https://103.232.95.102:8100" }
+```
+
+- 改 `config.json` 后需重启服务端（配置只在启动时读取）；`GET /api/server/info` 与 `GET /api/auth/me` 会以 `cloudOrigin` 字段脱敏下发；
+- 前端只接受 `http(s)` 且与当前页不同源的地址，避免自跳转死循环。
+
 ### 跨平台 Agent（`agent-node/`）
 
 ```bash
@@ -112,6 +124,7 @@ node tests/personal-e2e-test.mjs         # 7 项：准入隔离/主口令锁定/
 node tests/personal-browser-check.mjs    # 真实浏览器：门禁/审批/双 Tab 真二维码/离线只读/移动端（需 Chromium）
 node tests/e2e-test.mjs                  # 原有公司内网版回归
 node tests/browser-check.mjs             # 原有真实浏览器验收（需 Chromium）
+node tests/guest-entry-check.mjs         # 访客加入入口回归：本机 Agent 连着别的服务器时，内网页访客仍能看到「＋/让这台电脑加入」入口（需 Chromium）
 ```
 
 ## 参与者模型（设备 / 访客；无账号）

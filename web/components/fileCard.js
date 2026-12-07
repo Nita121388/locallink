@@ -173,8 +173,12 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
 
 export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
   const d = msg.data || {};
+  // 预览来源：手机暂存直取 / transfer 暂存 / 演示数据。
+  // 没有来源（如被控端 inbox 主动上行、只有 finalPath）时不渲染图片气泡，
+  // 否则微信式图片框会永远停在「加载预览…」的空框上。
+  const hasPreviewSource = !!(d.transferId || d.mobileStaged || d.isDemo);
   // 图片：像微信那样直接显示图片本身，而不是"文件行"
-  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function') {
+  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function' && hasPreviewSource) {
     return renderImageBubble(msg, { onSave, onDelete, getPreviewUrl });
   }
   const inbound = d.transferDirection === 'download';
@@ -207,7 +211,7 @@ export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
   card.appendChild(head);
 
   // 图片文件：直接给缩略图（懒加载 + 点击放大），不必先下载
-  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function') {
+  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function' && hasPreviewSource) {
     card.appendChild(buildThumb(msg, getPreviewUrl));
   }
 

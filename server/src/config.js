@@ -23,6 +23,8 @@ export function loadConfig(configPathArg) {
     host: process.env.LOCALLINK_HOST || raw.host || '0.0.0.0',
     port: Number(process.env.LOCALLINK_PORT || raw.port || 8100),
     publicBaseUrl: (process.env.LOCALLINK_PUBLIC_URL || raw.publicBaseUrl || `https://127.0.0.1:${raw.port || 8100}`).replace(/\/+$/, ''),
+    // 内网页「🏠 去我的云端」跳转地址（纯跳转、无缓存）：留空则不显示该入口；公网 cloudcone 地址由部署方填写
+    cloudOrigin: String(raw.cloudOrigin || '').trim().replace(/\/+$/, ''),
     tls: {
       certPath: resolveRel(raw.tls?.certPath, './certs/server.crt'),
       keyPath: resolveRel(raw.tls?.keyPath, './certs/server.key'),

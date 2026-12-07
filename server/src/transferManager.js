@@ -550,6 +550,37 @@ export class TransferManager extends EventEmitter {
     return path.join(this.config.storage.stagingDir, `${transferId}.bin`);
   }
 
+  /**
+   * 判断某个出现在设备 inbox 里的文件，是否就是最近由本服务端投递给该设备的同一文件
+   * （微信式语义：自己刚发过去的文件不能被 agent 的 inbox 监听回显成「设备发来文件」）。
+   * 匹配键：deviceId + 完成的 upload 传输 + 大小一致 + 文件名一致
+   * （文件名比对传输的落地名 finalPath，因此冲突改名后的 image (1).png 也能命中）。
+   */
+  wasJustDeliveredToDevice(deviceId, { name, size } = {}, windowMs = 30 * 60 * 1000) {
+    const base = path.basename(String(name || ''));
+    if (!deviceId || !base) return null;
+    const now = Date.now();
+    const sizeNum = Number(size || 0);
+    const match = (t) => {
+      if (!t || t.deviceId !== deviceId || t.direction !== 'upload') return false;
+      if (!['completed'].includes(t.status)) return false;
+      if (now - (t.completedAt || t.updatedAt || 0) > windowMs) return false;
+      if (sizeNum && (Number(t.size) || 0) !== sizeNum) return false;
+      return (
+        path.basename(String(t.finalPath || '')) === base ||
+        String(t.filename || '') === base ||
+        path.basename(String(t.destPath || '')) === base
+      );
+    };
+    for (const [, t] of this.transfers) {
+      if (match(t)) return this._publicView(t);
+    }
+    for (const h of this.history) {
+      if (match(h)) return h;
+    }
+    return null;
+  }
+
   _rmCounting(fullPath) {
     try {
       if (!fs.existsSync(fullPath)) return 0;
