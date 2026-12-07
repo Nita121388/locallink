@@ -25,6 +25,8 @@ node docs/polish/tools/shot.mjs --round R01 --phase before
   验收顺序固定为：`node --check 所有改动文件` → `shot.mjs` 跑通且无页面错误 → diff 复核 → commit。
 - QA 类大范围任务必须拆 ≤15 分钟小任务或交带 bash 的 worker；纯只读 reviewer 易 30 分钟超时。
 - 截图/调试页面错误优先用 shot.mjs（已增强 CDP 异常捕获：输出 file:line:col）。
+- **workflowScript 内不能有裸反引号**：任务文本里的 markdown 反引号会与模板字符串冲突导致解析失败（R4 实测）。
+  任务文本统一用普通引号或「」括起代码标识，或改用 "\n" 拼接的普通字符串。
 
 ## 每轮标准流程
 
