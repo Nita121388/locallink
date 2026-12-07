@@ -18,7 +18,7 @@ jobs:
       - name: node --check 全量 JS
         run: |
           set -e
-          for f in server/src/*.js server/scripts/*.js web/*.js web/components/*.js skills/locallink/scripts/*.mjs skills/locallink/scripts/*.js tests/*.mjs; do
+          for f in server/src/*.js server/scripts/*.js agent-node/src/*.js web/*.js web/components/*.js skills/locallink/scripts/*.mjs skills/locallink/scripts/*.js tests/*.mjs; do
             [ -f "$f" ] || continue
             node --check "$f"
           done

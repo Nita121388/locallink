@@ -1,4 +1,7 @@
-# LocalLink
+# 任意门 AnyDoor（LocalLink）
+
+> 产品名 **任意门 AnyDoor**（Logo：`web/icon.svg`，任意门里探头偷看的小白鬼）。仓库/服务/安装目录等工程标识仍为 `LocalLink`，
+> 以保持与已部署设备、服务名、`~/.locallink` 配置路径与全部自动化测试的兼容。
 
 [![ci](https://github.com/Nita121388/locallink/actions/workflows/ci.yml/badge.svg)](https://github.com/Nita121388/locallink/actions/workflows/ci.yml)
 
@@ -18,7 +21,8 @@
 | `agent/` | Windows .NET Framework 4.7.2/4.8 被控端（零 NuGet 依赖，可做 Windows 服务或 `--console` 运行） |
 | `deploy/` | TLS 证书生成（`gen-certs.sh`/`gen-certs.ps1`）、`systemd --user` 托管、Windows 双击自提权安装/卸载脚本 |
 | `scripts/` | 一键本地 Mock/演示环境（`run-mock.mjs`：脱离内网跑通全链路原型，可选拉起真 Agent） |
-| `tests/` | 自动化全链路端到端联调测试（`e2e-test.mjs`） |
+| `agent-node/` | 跨平台低功耗被控端（macOS + Linux，Node >= 22；多 Profile / WoL / launchd+systemd / 离线只读缓存） |
+| `tests/` | 自动化全链路端到端联调测试（`e2e-test.mjs` + `personal-e2e-test.mjs`） |
 
 ## 生产部署（极简流程）
 
@@ -44,6 +48,71 @@ loginctl enable-linger "$USER"
 2. 把该 `.zip` 拷到目标 Windows 电脑解压，**直接双击 `一键安装.bat`**（若弹管理员确认点“是”）。
 3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到 `C:\primary\project\locallink`、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
 
+
+## 个人公网多端互联 v2（`serverMode: "personal"`）
+
+同一套代码同时服务两种环境，**`config.json` 缺省 `serverMode` 视为 `"lan"`，公司内网版行为 100% 不变**：
+
+| 模式 | 用途 | 关键差异 |
+|---|---|---|
+| `lan`（默认） | 公司内网 `192.168.11.15:8100` | 匿名访客可发消息；心跳 15s；本机 Agent 免登 |
+| `personal` | 个人云端 `cloudcone` / `103.232.95.102:8100` | **彻底关闭匿名访客**；主口令（scrypt）认领；6 位码反向审批；手机扫码入网；心跳 60s；手机协议层禁 `exec` |
+
+### 个人模式新接口（§6 / §9.2）
+
+| 接口 | 鉴权 | 用途 |
+|---|---|---|
+| `GET /api/server/info` | 公开脱敏 | serverMode / certFingerprintShort / 配对参数 |
+| `POST /api/auth/master-login` | 公开 + 限流 | 主口令登录（同 IP 错 5 次锁 15 分钟），签发 365 天主人 Cookie |
+| `POST /api/pair/request` | 公开 + 限流 | 新设备敲门 → `{requestId, code6, pollSecret, expiresAt}`，SSE 推 `pair.request` |
+| `GET /api/pair/pending` / `POST /api/pair/:id/decide` | Owner | 待审批列表 / 同意或拒绝（`action: approve\|reject`） |
+| `GET /api/pair/status/:id` | pollSecret | 轮询审批；获批后一次性换会话 Cookie + 合体安装凭证（二次 404） |
+| `POST /api/pair/qr-create` | Owner | 5 分钟一次性手机扫码凭证 |
+| `GET /pair/:token` | 一次性 | 手机扫码即连（登记 `deviceKind: mobile`，只发 `text/file`） |
+| `GET /pair/:token/install.sh` `.ps1` `bundle.json` | 一次性 | 合体安装：校验 `certSha256` + 装 `agent-node` + `locallink` Skill + 多环境 CLI |
+| `POST /api/devices/register-mobile` | Owner | 把当前浏览器登记为手机设备（仅收发） |
+| `POST /api/devices/:id/wake?waitMs=15000` | Owner / Token | 同 `lanGroup` 在线节点广播 WoL 魔术包并等待上线 |
+
+数据资产边界（红线）：`work` 通道历史只落本机磁盘 `cache/work/` 与浏览器 localStorage，**没有任何接口会把它推到 personal 服务端**；离线只读由 `ll.mjs history --offline` 与前端「🏢 公司内网」胶囊呈现。
+
+### 跨平台 Agent（`agent-node/`）
+
+```bash
+node agent-node/src/index.js --config ~/.locallink/agent-node/config.json [--profile personal]
+```
+
+- 完整协议：`hello`（含 `platform/macAddresses/lanGroup/powerMode`）、`ping/pong`、`text.*`、`file.*`、`exec.run`（bash/zsh/sh，超时杀进程组，512KB 截断）、`presence.*`、`wol.send`、`127.0.0.1` identity 自证；
+- 多 Profile：独立收件箱 / presence / 缓存；离线指数退避 `3s→10s→30s→60s→300s`，网卡变化立即重连；
+- 低功耗：默认 `battery-friendly`（仅传输/执行期防休眠）；`always-on` 时 macOS 插电 `caffeinate -s`，切电池自动释放；
+- 免 sudo 托管：macOS `launchd`（`ProcessType=Background`）/ Linux `systemd --user`（合体安装脚本自动生成）。
+
+### 多环境 CLI（`skills/locallink/scripts/ll.mjs`）
+
+```bash
+ll.mjs devices --json                         # 聚合所有可达环境（每台设备带 profile/profileLabel）
+ll.mjs exec cloudcone 'docker ps'             # 未传 --profile：按设备名自动路由
+ll.mjs history DESKTOP-S09MO6O --profile work --offline   # 离线只读本机缓存
+```
+
+`config.json` 支持 `{defaultProfile, profiles:{work:{...}, personal:{...}}}`，同时向后兼容原有单配置。
+
+### 一键部署（个人云端）
+
+```bash
+bash deploy/deploy-cloudcone.sh                # 预演
+bash deploy/deploy-cloudcone.sh --apply        # 同步代码 + personal 初始化 + 证书 + 服务端/Agent 常驻 + Skill
+```
+
+脚本只允许目标为个人公网服务器；**不会**触碰 `192.168.11.15`。
+
+### v2 验收
+
+```bash
+node tests/personal-e2e-test.mjs         # 7 项：准入隔离/主口令锁定/6 位码审批/手机硬禁 exec/agent-node 全链路/多 Profile/WoL
+node tests/personal-browser-check.mjs    # 真实浏览器：门禁/审批/双 Tab 真二维码/离线只读/移动端（需 Chromium）
+node tests/e2e-test.mjs                  # 原有公司内网版回归
+node tests/browser-check.mjs             # 原有真实浏览器验收（需 Chromium）
+```
 
 ## 参与者模型（设备 / 访客；无账号）
 

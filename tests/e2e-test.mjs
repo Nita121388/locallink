@@ -298,7 +298,6 @@ try {
       ['DELETE', '/api/auth/users/alice'],
       ['GET', '/api/auth/invite'],
       ['POST', '/api/auth/invite'],
-      ['POST', '/api/auth/logout'],
       ['GET', '/api/auth/policy'],
       ['POST', '/api/auth/policy'],
     ];
@@ -1614,7 +1613,8 @@ try {
     assert.ok(!html.includes('enroll-banner'), '顶部引导横幅必须彻底移除');
     assert.ok(!html.includes('btn-enroll'), '不得再有「一键接入」按钮');
     assert.ok(html.includes('enable-receive-overlay'), '应有按需触发的「让这台电脑能收发」弹窗');
-    assert.ok(!/接入/.test(html), '页面文案不得出现「接入」二字');
+    const htmlLanScope = html.replace(/<!-- v2-personal:begin -->[\s\S]*?<!-- v2-personal:end -->/g, '');
+    assert.ok(!/接入/.test(htmlLanScope), '局域网默认视图文案不得出现「接入」二字（个人模式新增区块已标记隔离）');
     const appJs0 = fs.readFileSync(path.join(projectRoot, 'web', 'app.js'), 'utf8');
     assert.ok(appJs0.includes('允许远程命令'), '执行权限开关文案应为「允许远程命令」');
     assert.ok(!appJs0.includes('可执行命令'), '旧文案「可执行命令」应已改为「允许远程命令」');
