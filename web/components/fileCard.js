@@ -3,12 +3,6 @@
  */
 import { el, fmtBytes, fmtTime, toast } from './ui.js';
 
-const statusText = {
-  running: '传输中',
-  ready: '待下载',
-  done: '已完成',
-  error: '失败',
-};
 /** 脚注署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
 function fileFootActor(msg) {
   if (msg.direction === 'outbound') return '我';
@@ -28,6 +22,27 @@ const transferStatusText = {
   failed: '失败',
   canceled: '已取消',
 };
+
+/**
+ * 文件卡四态（R03 内联状态机）：pending / uploading / done / failed。
+ * 符号全库统一：进行中 ⏳、完成 ✓、异常 ⚠、手机暂存 🕘。
+ */
+function fileState(d, msg) {
+  const status = d.transferStatus || msg.status;
+  const inbound = d.transferDirection === 'download';
+  if (d.mobileStaged) return { cls: 'done', sym: '🕘', label: '已暂存 · 待手机查看' };
+  if (status === 'pending') return { cls: 'pending', sym: '⏳', label: '待发送' };
+  if (['staging', 'transferring', 'running'].includes(status)) return { cls: 'uploading', sym: '⏳', label: '传输中' };
+  if (status === 'failed' || status === 'error') return { cls: 'failed', sym: '⚠', label: '传输失败' };
+  if (status === 'canceled') return { cls: 'failed', sym: '⚠', label: '已取消' };
+  if (status === 'completed') return { cls: 'done', sym: '✓', label: inbound ? '已完成' : '对方已接收' };
+  if (status === 'ready' || status === 'done') {
+    return inbound
+      ? { cls: 'done', sym: '', label: '待下载' }
+      : { cls: 'done', sym: '⬆', label: '已发送' };
+  }
+  return { cls: 'uploading', sym: '⏳', label: transferStatusText[status] || status };
+}
 
 function progressOf(d) {
   const total = Number(d.bytesTotal || d.size || 0);
@@ -185,7 +200,7 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
   return fig;
 }
 
-export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
+export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRemove, getPreviewUrl } = {}) {
   const d = msg.data || {};
   // 预览来源：手机暂存直取 / transfer 暂存 / 演示数据。
   // 没有来源（如被控端 inbox 主动上行、只有 finalPath）时不渲染图片气泡，
@@ -198,9 +213,10 @@ export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
   const inbound = d.transferDirection === 'download';
   const status = d.transferStatus || msg.status;
   const pct = progressOf(d);
-  const done = ['completed', 'ready'].includes(status);
+  const st = fileState(d, msg);
+  const done = st.cls === 'done';
 
-  const card = el('div', { class: `file-card ${done ? 'done' : status === 'failed' ? 'error' : 'running'}` });
+  const card = el('div', { class: `file-card ${st.cls}` });
   const head = el('div', { class: 'file-head' });
   head.append(
     el('span', { class: 'file-icon', text: inbound ? '⬇' : '⬆' }),
@@ -212,6 +228,30 @@ export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
     const save = el('button', { class: 'btn ghost small', type: 'button', text: '保存到本机' });
     save.onclick = () => onSave?.(d);
     actions.appendChild(save);
+  }
+  if (st.cls === 'uploading' && onCancel) {
+    const cancel = el('button', { class: 'btn ghost small danger-text', type: 'button', text: '取消' });
+    cancel.onclick = (ev) => {
+      ev.stopPropagation();
+      onCancel(msg, d);
+    };
+    actions.appendChild(cancel);
+  }
+  if (st.cls === 'pending' && onRemove) {
+    const remove = el('button', { class: 'icon-btn tiny', type: 'button', title: '从待发送列表移除', text: '✕' });
+    remove.onclick = (ev) => {
+      ev.stopPropagation();
+      onRemove(msg, d);
+    };
+    actions.appendChild(remove);
+  }
+  if (st.cls === 'failed' && onRetry) {
+    const retry = el('button', { class: 'retry-btn', type: 'button', text: '重试' });
+    retry.onclick = (ev) => {
+      ev.stopPropagation();
+      onRetry(msg, d);
+    };
+    actions.appendChild(retry);
   }
   if (onDelete) {
     const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条文件消息', text: '🗑' });
@@ -229,14 +269,16 @@ export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
     card.appendChild(buildThumb(msg, getPreviewUrl));
   }
 
-  const bar = el('div', { class: 'progress-track small' });
-  const fill = el('div', { class: `progress-fill${status === 'failed' ? ' error' : ''}` });
-  fill.style.width = `${done ? 100 : pct}%`;
-  bar.appendChild(fill);
-  if (!done) card.appendChild(bar);
+  if (st.cls === 'uploading' || st.cls === 'failed') {
+    const bar = el('div', { class: 'progress-track small' });
+    const fill = el('div', { class: `progress-fill${st.cls === 'failed' ? ' error' : ''}` });
+    fill.style.width = `${pct}%`;
+    bar.appendChild(fill);
+    card.appendChild(bar);
+  }
 
-  const metaBits = [transferStatusText[status] || statusText[msg.status] || status];
-  if (!done && pct) metaBits.push(`${pct}%`);
+  const metaBits = [`${st.sym ? `${st.sym} ` : ''}${st.label}`];
+  if (st.cls === 'uploading' && pct) metaBits.push(`${pct}%`);
   if (d.errorMsg) metaBits.push(`${d.errorCode || 'E_ERROR'}: ${d.errorMsg}`);
   if (d.finalPath) metaBits.push(d.finalPath);
   card.appendChild(el('div', { class: 'file-meta muted small-text', text: metaBits.filter(Boolean).join(' · ') }));

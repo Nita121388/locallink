@@ -616,6 +616,54 @@ async function refreshTokens() {
 /** deviceId -> 上次拉取失败原因；渲染时优先显示「加载失败」而不是伪装成空记录 */
 const messageLoadErrors = new Map();
 
+// ---------------------------------------------------------------- 本地乐观回显（R3 状态机）
+
+/** 未确认的文本发送：deviceId -> [{tempId,text,target,ts,status:'pending'|'failed',reason}]（刷新即丢，可接受） */
+const localTextSends = new Map();
+/** 待发文件上传状态：File -> {status:'uploading'|'failed', pct, reason}（上传成功/移出列表后清除） */
+const pendingFileStates = new Map();
+/** 进行中的上传：File -> XMLHttpRequest（供「取消」按钮 abort） */
+const activeUploads = new Map();
+
+function addLocalText(deviceId, text, target) {
+  const list = localTextSends.get(deviceId) || [];
+  const entry = {
+    tempId: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    deviceId,
+    text,
+    target: target || 'inbox',
+    ts: Date.now(),
+    status: 'pending',
+    reason: '',
+  };
+  list.push(entry);
+  localTextSends.set(deviceId, list);
+  return entry;
+}
+
+function removeLocalText(deviceId, tempId) {
+  const list = localTextSends.get(deviceId);
+  if (!list) return;
+  const idx = list.findIndex((e) => e.tempId === tempId);
+  if (idx >= 0) list.splice(idx, 1);
+  if (!list.length) localTextSends.delete(deviceId);
+}
+
+/** SSE 确认回传：按文本 FIFO 移除最老的「发送中」本地条目（同文本连发也不会错配） */
+function consumeLocalText(deviceId, text) {
+  const list = localTextSends.get(deviceId);
+  if (!list || typeof text !== 'string') return;
+  const idx = list.findIndex((e) => e.status === 'pending' && e.text === text);
+  if (idx >= 0) list.splice(idx, 1);
+  if (!list.length) localTextSends.delete(deviceId);
+}
+
+/** 服务器消息列表里是否已有同文本的发出记录（SSE 丢包/重连时自愈用） */
+function hasServerTextSince(deviceId, text, sinceTs) {
+  const list = store.state.messages.get(deviceId) || [];
+  return list.some((m) => m.kind === 'text' && m.direction === 'outbound' && m.data?.text === text && Number(m.ts) >= sinceTs);
+}
+
 async function loadMessages(deviceId) {
   if (!deviceId) return;
   try {
@@ -706,6 +754,8 @@ function connectSse() {
   es.addEventListener('device.message', (ev) => {
     const msg = JSON.parse(ev.data);
     store.upsertMessage(msg);
+    // 乐观回显的文本收到服务器确认：移除本地「发送中」气泡
+    if (msg.kind === 'text' && msg.direction === 'outbound') consumeLocalText(msg.deviceId, msg.data?.text);
     if (msg.deviceId === store.state.selectedDeviceId) {
       renderTimeline();
       scrollTimelineToBottom();
@@ -1219,27 +1269,62 @@ function renderPendingFiles() {
   if (!files.length) {
     box.appendChild(el('div', { class: 'muted small-text pad', text: '这里先列出待发送的文件，确认后再一起发出；还没有选择：点「📎 添加文件」、拖入或 Ctrl+V 粘贴' }));
   } else {
-    files.forEach((f, idx) => {
+    files.forEach((f) => {
+      const state = pendingFileStates.get(f);
       const row = el('div', { class: 'pending-file-item' });
       row.append(
         el('span', { class: 'file-icon', text: '📎' }),
         el('span', { class: 'file-name', text: f.name, title: f.name }),
-        el('span', { class: 'muted small-text', text: fmtBytes(f.size) }),
-        el('span', { class: 'grow' })
+        el('span', { class: 'muted small-text', text: fmtBytes(f.size) })
       );
-      const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '移出待发列表', text: '✕' });
-      del.onclick = () => {
-        store.state.pendingFiles.splice(idx, 1);
+      const removeFromList = () => {
+        pendingFileStates.delete(f);
+        const list = store.state.pendingFiles || [];
+        const i = list.indexOf(f);
+        if (i >= 0) list.splice(i, 1);
+        store.state.pendingFiles = [...list];
         renderPendingFiles();
         renderComposerMode();
       };
-      row.appendChild(del);
+      const delBtn = () => {
+        const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '移出待发列表', text: '✕' });
+        del.onclick = removeFromList;
+        return del;
+      };
+      // 内联状态机：上传中 ⏳%+取消 / 失败 ⚠原因+重试+移除 / 待发 移除
+      if (state?.status === 'uploading') {
+        row.append(el('span', { class: 'msg-status pending', text: `⏳ ${state.pct}%` }));
+        const cancel = el('button', { class: 'icon-btn tiny', type: 'button', title: '取消上传', text: '⏹' });
+        cancel.onclick = () => {
+          const xhr = activeUploads.get(f);
+          if (xhr) xhr.abort();
+        };
+        row.appendChild(cancel);
+      } else if (state?.status === 'failed') {
+        row.append(
+          el('span', { class: 'msg-status failed', text: `⚠ ${state.reason || '发送失败'}` }),
+          el('span', { class: 'grow' })
+        );
+        const retry = el('button', { class: 'retry-btn', type: 'button', text: '重试' });
+        retry.onclick = async () => {
+          const dev = store.selectedDevice();
+          if (!dev) return toast(COPY.pickDevice, 'error');
+          const ok = await uploadOne(dev, f);
+          if (ok === true) removeFromList();
+          renderPendingFiles();
+        };
+        row.appendChild(retry);
+        row.appendChild(delBtn());
+      } else {
+        row.append(el('span', { class: 'grow' }), delBtn());
+      }
       box.appendChild(row);
     });
   }
   if (sendBtn) {
-    sendBtn.disabled = files.length === 0;
-    sendBtn.textContent = files.length ? `发送 ${files.length} 个文件` : '发送';
+    const anyUp = (store.state.pendingFiles || []).some((f) => pendingFileStates.get(f)?.status === 'uploading');
+    sendBtn.disabled = anyUp || files.length === 0;
+    sendBtn.textContent = anyUp ? '发送中…' : files.length ? `发送 ${files.length} 个文件` : '发送';
   }
 }
 
@@ -1258,21 +1343,50 @@ async function sendPendingFiles() {
   const files = [...(store.state.pendingFiles || [])];
   if (!files.length) return;
   if (store.state.readonly) return toast(COPY.readonlySend, 'error');
-  // 逐个上传，失败的留在待发列表里可重试；不再「先清空再上传」导致选择丢失
-  const failed = [];
+  // 逐个上传：失败/取消的留在待发列表（带原因），绝不静默丢选择；成功的立即从列表移除
+  const remaining = [];
+  let failedCount = 0;
   for (const file of files) {
-    const dest = store.state.composerSettings.destPath ? joinRemote(store.state.composerSettings.destPath, file.name) : file.name;
-    try {
-      await uploadFile(file, dest);
-    } catch (err) {
-      failed.push(file);
-      toast(friendlyError(`发送「${file.name}」`, err), 'error');
-    }
+    const outcome = await uploadOne(dev, file);
+    if (outcome === true) continue;
+    if (outcome === false) failedCount++;
+    remaining.push(file);
   }
-  store.state.pendingFiles = failed;
+  store.state.pendingFiles = remaining;
   renderPendingFiles();
-  if (failed.length) toast(`${failed.length} 个文件没发出去，已保留在待发列表，可重试`, 'error');
+  if (failedCount) toast(`${failedCount} 个文件没发出去：列表里已标出原因，可重试`, 'error');
   renderComposerMode();
+}
+
+/** 上传单个待发文件：返回 true 成功 / false 失败 / 'aborted' 取消 */
+async function uploadOne(dev, file) {
+  const dest = store.state.composerSettings.destPath
+    ? joinRemote(store.state.composerSettings.destPath, file.name)
+    : file.name;
+  pendingFileStates.set(file, { status: 'uploading', pct: 0 });
+  renderPendingFiles();
+  try {
+    await uploadFile(file, dest, {
+      onProgress: (loaded, total) => {
+        const pct = total ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+        pendingFileStates.set(file, { status: 'uploading', pct });
+        renderPendingFiles();
+      },
+    });
+    pendingFileStates.delete(file);
+    renderPendingFiles();
+    return true;
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      pendingFileStates.delete(file);
+      renderPendingFiles();
+      toast(`已取消上传「${file.name}」，文件仍在待发列表`, 'info');
+      return 'aborted';
+    }
+    pendingFileStates.set(file, { status: 'failed', reason: err.message || '未知错误' });
+    renderPendingFiles();
+    return false;
+  }
 }
 
 function renderViewSwitch() {
@@ -1469,6 +1583,16 @@ function renderTimeline() {
     return;
   }
   for (const msg of messages) box.appendChild(renderMessage(msg));
+  // 本地乐观回显（发送中/失败）追加末尾：服务器已有记录时自愈移除，绝不重复渲染
+  const locals = (localTextSends.get(dev.deviceId) || []).filter((e) => {
+    if (e.status === 'failed') return true;
+    if (hasServerTextSince(dev.deviceId, e.text, e.ts - 5000)) {
+      removeLocalText(dev.deviceId, e.tempId);
+      return false;
+    }
+    return true;
+  });
+  for (const e of locals) box.appendChild(renderLocalTextBubble(dev, e));
 }
 
 /** 是否有权删除这条消息：管理员任意；其他会话仅限自己发出的 */
@@ -1591,6 +1715,73 @@ function renderMessage(msg) {
   return wrap;
 }
 
+/** 本地乐观回显气泡：发送中 ⏳ / 失败 ⚠ + 原因 + 重发（失败落到消息本体，不只 toast） */
+function renderLocalTextBubble(dev, entry) {
+  const wrap = el('div', { class: 'tl-row right' });
+  const holder = el('div', { class: 'bubble-wrap' });
+  const bubble = el('div', { class: `bubble out ${entry.status === 'pending' ? 'pending' : 'failed'}` });
+  const sname = el('div', { class: 'bubble-sender' });
+  sname.append(el('span', { class: 'name', text: '我' }));
+  bubble.appendChild(sname);
+  bubble.appendChild(el('div', { class: 'bubble-text', text: entry.text }));
+  const foot = el('div', { class: 'bubble-foot muted small-text' });
+  foot.append(el('span', { text: fmtTime(entry.ts) }));
+  if (entry.status === 'pending') {
+    foot.append(el('span', { class: 'msg-status pending', text: '⏳ 发送中' }));
+  } else {
+    foot.append(el('span', { class: 'msg-status failed', text: `⚠ ${entry.reason || '发送失败'}` }));
+    const retry = el('button', { class: 'resend-btn', type: 'button', text: '重发' });
+    retry.onclick = () => resendLocalText(dev.deviceId, entry.tempId);
+    foot.appendChild(retry);
+  }
+  bubble.appendChild(foot);
+  holder.appendChild(bubble);
+  wrap.appendChild(holder);
+  return wrap;
+}
+
+/** 重发失败的文本：走同一接口，成功后等 SSE 确认（或历史自愈） */
+async function resendLocalText(deviceId, tempId) {
+  const entry = (localTextSends.get(deviceId) || []).find((e) => e.tempId === tempId);
+  if (!entry) return;
+  entry.status = 'pending';
+  entry.reason = '';
+  if (deviceId === store.state.selectedDeviceId) renderTimeline();
+  try {
+    await api(`/api/devices/${encodeURIComponent(deviceId)}/text`, {
+      method: 'POST',
+      body: JSON.stringify({ text: entry.text, target: entry.target || 'inbox' }),
+    });
+    scheduleLocalTextReconcile(deviceId, tempId);
+  } catch (err) {
+    entry.status = 'failed';
+    entry.reason = friendlyError('发送', err);
+    if (deviceId === store.state.selectedDeviceId) renderTimeline();
+  }
+}
+
+/**
+ * 发送后的兜底对账：SSE 正常时由 device.message 替换；
+ * 5 秒后仍未确认 → 主动拉一次历史自愈；SSE 在线却仍无记录 → 诚实标失败（绝不卡在「发送中」）。
+ */
+function scheduleLocalTextReconcile(deviceId, tempId) {
+  setTimeout(async () => {
+    const entries = localTextSends.get(deviceId) || [];
+    const entry = entries.find((e) => e.tempId === tempId && e.status === 'pending');
+    if (!entry) return;
+    try {
+      await loadMessages(deviceId);
+    } catch {}
+    if (deviceId === store.state.selectedDeviceId) renderTimeline();
+    const still = (localTextSends.get(deviceId) || []).find((e) => e.tempId === tempId && e.status === 'pending');
+    if (still && es && es.readyState === 1) {
+      still.status = 'failed';
+      still.reason = '没等到服务器确认，可能未送达';
+      if (deviceId === store.state.selectedDeviceId) renderTimeline();
+    }
+  }, 5000);
+}
+
 function scrollTimelineToBottom() {
   const box = $('timeline');
   if (box) box.scrollTop = box.scrollHeight;
@@ -1628,15 +1819,22 @@ async function sendComposer() {
 
   // 先发文字（若有），再发附件（若有）——一次点击把两件事都做完
   if (text.trim()) {
+    // 乐观回显：立即清空输入并插入「发送中」气泡；失败转 ⚠+重发，文本不丢
+    const entry = addLocalText(dev.deviceId, text, 'inbox');
+    $('composer-text').value = '';
+    autoGrow();
+    renderTimeline();
+    scrollTimelineToBottom();
     try {
       await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/text`, {
         method: 'POST',
         body: JSON.stringify({ text, target: 'inbox' }),
       });
-      $('composer-text').value = '';
-      autoGrow();
+      scheduleLocalTextReconcile(dev.deviceId, entry.tempId);
     } catch (err) {
-      toast(friendlyError('发送', err), 'error');
+      entry.status = 'failed';
+      entry.reason = friendlyError('发送', err);
+      renderTimeline();
       return;
     }
   }
@@ -1673,18 +1871,30 @@ function autoGrow() {
   ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
 }
 
-/** 上传文件（两段进度：→ 服务端暂存，→ 被控端拉取；进度由 SSE transfer.update 驱动） */
-function uploadFile(file, destPath) {
+/** 上传文件（两段进度：→ 服务端暂存，→ 被控端拉取；进度由 SSE transfer.update 驱动）
+ *  R3：浏览器→服务端段补 XHR 上传进度；支持「取消」（activeUploads + abort）。
+ */
+function uploadFile(file, destPath, { onProgress } = {}) {
   const dev = store.selectedDevice();
   if (!dev) return Promise.reject(new Error(COPY.pickDevice));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    activeUploads.set(file, xhr);
+    const release = () => {
+      if (activeUploads.get(file) === xhr) activeUploads.delete(file);
+    };
     xhr.open('POST', `/api/devices/${encodeURIComponent(dev.deviceId)}/upload`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
     xhr.setRequestHeader('X-Dest-Path', encodeURIComponent(destPath || file.name));
     xhr.setRequestHeader('X-Conflict', store.state.composerSettings.conflict);
+    if (onProgress && xhr.upload) {
+      xhr.upload.addEventListener('progress', (e) => {
+        if (e.lengthComputable) onProgress(e.loaded, e.total);
+      });
+    }
     xhr.onload = () => {
+      release();
       let json = null;
       try {
         json = JSON.parse(xhr.responseText);
@@ -1692,7 +1902,16 @@ function uploadFile(file, destPath) {
       if (xhr.status >= 200 && xhr.status < 300 && json?.ok) resolve(json);
       else reject(new Error(json?.msg || `上传失败 HTTP ${xhr.status}`));
     };
-    xhr.onerror = () => reject(new Error('上传失败（网络错误）'));
+    xhr.onerror = () => {
+      release();
+      reject(new Error('上传失败（网络错误）'));
+    };
+    xhr.onabort = () => {
+      release();
+      const err = new Error('已取消上传');
+      err.name = 'AbortError';
+      reject(err);
+    };
     xhr.send(file);
   });
 }

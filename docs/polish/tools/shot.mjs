@@ -90,6 +90,62 @@ const SCENES = [
     })()`,
   },
   {
+    name: 'chat-sent-text',
+    viewport: DESKTOP,
+    waitFor: `!!document.getElementById('composer-text') && !(document.getElementById('btn-composer-send')?.disabled)`,
+    setup: `(async () => {
+      // 确保有选中设备（首次打开没选中时点第一台）
+      if (!document.querySelector('#device-list .device-item.active')) {
+        const items = document.querySelectorAll('#device-list .device-item');
+        if (items.length) items[0].click();
+        await new Promise(r => setTimeout(r, 400));
+      }
+      const input = document.getElementById('composer-text');
+      const btn = document.getElementById('btn-composer-send');
+      if (!input || !btn || btn.disabled) return false;
+      input.value = '打磨轮演示消息';
+      btn.click();
+      // 等本地乐观气泡 + SSE 回传确认（R3 状态机）
+      await new Promise(r => setTimeout(r, 2200));
+      return true;
+    })()`,
+  },
+  {
+    name: 'file-pending',
+    viewport: DESKTOP,
+    setup: `(async () => {
+      // 待发文件列表（R3 文件状态机）：不可用文件对话框，按真实结构注入演示行
+      const zone = document.getElementById('composer-file-zone');
+      const list = document.getElementById('pending-file-list');
+      if (!zone || !list) return false;
+      zone.classList.remove('hidden');
+      const mk = (name, size, note) => {
+        const row = document.createElement('div');
+        row.className = 'pending-file-item';
+        row.dataset.demo = '1';
+        row.innerHTML = '<span class="file-icon">📎</span>'
+          + '<span class="file-name" title="' + name + '">' + name + '</span>'
+          + '<span class="muted small-text">' + size + '</span>'
+          + '<span class="grow"></span>'
+          + (note ? '<span class="muted small-text">' + note + '</span>' : '')
+          + '<button class="icon-btn tiny" type="button" title="移出待发列表">✕</button>';
+        return row;
+      };
+      list.appendChild(mk('演示文件.zip', '2.4 MB', ''));
+      list.appendChild(mk('汇报材料.pdf', '860 KB', ''));
+      // 让发送按钮呈现真实的「发送 N 个文件」态（注入行不经过 store，需手动对齐按钮文案）
+      const sendBtn = document.getElementById('btn-send-files');
+      if (sendBtn) { sendBtn.textContent = '发送 2 个文件'; sendBtn.disabled = false; }
+      await new Promise(r => setTimeout(r, 300));
+      return true;
+    })()`,
+    reset: `(() => {
+      document.querySelectorAll('#pending-file-list [data-demo]').forEach(n => n.remove());
+      document.getElementById('composer-file-zone')?.classList.add('hidden');
+      return true;
+    })()`,
+  },
+  {
     name: 'ssh-admin-dialog',
     viewport: DESKTOP,
     setup: `(async () => {
@@ -161,6 +217,10 @@ const serverCfg = {
 };
 const serverCfgPath = path.join(TMP, 'server-config.json');
 fs.writeFileSync(serverCfgPath, JSON.stringify(serverCfg, null, 2));
+
+// 清空上一次运行留下的 mock 消息/传输记录，保证「同场景同输入」截图可比（tmp 为可丢弃的 mock 数据）
+fs.rmSync(path.join(TMP, 'data', 'messages.jsonl'), { force: true });
+fs.rmSync(path.join(TMP, 'data', 'transfers.jsonl'), { force: true });
 
 const srv = createServerApp(serverCfgPath);
 await new Promise((r) => srv.httpsServer.listen(0, '127.0.0.1', r));
@@ -258,8 +318,14 @@ const pageErrors = [];
 ws.onmessage = (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
-  if (msg.method === 'Runtime.exceptionThrown') pageErrors.push(msg.params.exceptionDetails?.text || 'exception');
-  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') pageErrors.push('console.error');
+  if (msg.method === 'Runtime.exceptionThrown') {
+    const d = msg.params.exceptionDetails || {};
+    const where = d.url ? ' @ ' + d.url.split('/').pop() + ':' + d.lineNumber + ':' + d.columnNumber : '';
+    pageErrors.push('exception' + where + ': ' + ((d.exception && (d.exception.description || d.exception.value)) || d.text || '?' ).toString().slice(0, 500));
+  }
+  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+    pageErrors.push('console.error: ' + (msg.params.args || []).map((a) => a.value || a.description || '').join(' ').slice(0, 300));
+  }
 };
 const send = (method, params = {}) => new Promise((resolve) => {
   const id = nextId++;
@@ -316,7 +382,7 @@ for (const scene of orderedScenes) {
   }
 }
 
-if (pageErrors.length) console.log('  [页面错误] ' + [...new Set(pageErrors)].slice(0, 5).join(' | '));
+if (pageErrors.length) console.log('  [页面错误] ' + [...new Set(pageErrors)].join('\n          | '));
 console.log(`\n完成 ${okCount}/${orderedScenes.length} 张 -> ${path.relative(ROOT, OUT_DIR)}`);
 
 cleanup();

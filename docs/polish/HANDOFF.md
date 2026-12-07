@@ -20,6 +20,12 @@ node docs/polish/tools/shot.mjs --round R01 --phase before
 - 修改代码 → 重跑 `--phase after` → 截图自动同名对比。
 - agent-node 充当被控设备（macOS 可用，替代 Windows agent exe）。
 
+## 子代理事故教训（2026-12-07）
+- **中断子代理后必须重跑检查**：中断瞬间仍可能有延迟写入落盘（R3 实测：app.js 被写入多余 `}`，而此前的 node --check 已通过）。
+  验收顺序固定为：`node --check 所有改动文件` → `shot.mjs` 跑通且无页面错误 → diff 复核 → commit。
+- QA 类大范围任务必须拆 ≤15 分钟小任务或交带 bash 的 worker；纯只读 reviewer 易 30 分钟超时。
+- 截图/调试页面错误优先用 shot.mjs（已增强 CDP 异常捕获：输出 file:line:col）。
+
 ## 每轮标准流程
 
 1. 评审组并行出问题清单（引用 RUBRIC 编号 + 文件:选择器定位）。
