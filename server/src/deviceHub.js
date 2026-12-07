@@ -17,6 +17,34 @@ export function normalizeIp(raw) {
   return ip || 'unknown';
 }
 
+/** 设备在线状态（设计 09 §9.2.1）：online / sleep-wakeable / mobile-standby / offline */
+export const DEVICE_STATUS = Object.freeze({
+  ONLINE: 'online',
+  SLEEP_WAKEABLE: 'sleep-wakeable',
+  MOBILE_STANDBY: 'mobile-standby',
+  OFFLINE: 'offline',
+});
+export const PLATFORM_LABELS = Object.freeze({ macos: 'macOS', linux: 'Linux', windows: 'Windows', mobile: '手机' });
+
+export function normalizePlatform(raw) {
+  const v = String(raw || '').toLowerCase();
+  if (v === 'darwin' || v === 'mac' || v === 'macos' || v === 'osx') return 'macos';
+  if (v === 'win' || v === 'win32' || v === 'windows') return 'windows';
+  if (v === 'linux' || v === 'ubuntu' || v === 'debian') return 'linux';
+  if (v === 'ios' || v === 'android' || v === 'mobile') return 'mobile';
+  return v || '';
+}
+
+export function normalizeMacList(raw) {
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const out = [];
+  for (const item of list) {
+    const mac = String(item || '').trim().toUpperCase().replace(/-/g, ':');
+    if (/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(mac) && !/^00(:00){5}$/.test(mac)) out.push(mac);
+  }
+  return Array.from(new Set(out));
+}
+
 export class DeviceHub extends EventEmitter {
   constructor(config, authManager, auditLogger) {
     super();
@@ -24,6 +52,7 @@ export class DeviceHub extends EventEmitter {
     this.auth = authManager;
     this.audit = auditLogger;
     this.connections = new Map(); // deviceId -> connection state
+    this.mobileSse = new Map(); // deviceId -> 活跃 SSE 连接数（手机端在线判定）
     this.wss = new WebSocketServer({
       noServer: true,
       maxPayload: 2 * 1024 * 1024, // 控制面最大 2MB，防异常大帧
@@ -118,6 +147,10 @@ export class DeviceHub extends EventEmitter {
           webLoginKey,
           presence,
           presenceExpiresAt,
+          platform,
+          macAddresses,
+          lanGroup,
+          powerMode,
         } = msg.data || {};
         const deviceCfg = this.auth.verifyDevice(deviceId, token);
         if (!deviceCfg) {
@@ -152,6 +185,10 @@ export class DeviceHub extends EventEmitter {
           webLoginKey: typeof webLoginKey === 'string' ? webLoginKey : '',
           presence: normalizePresence(presence),
           presenceExpiresAt: Number(presenceExpiresAt) || 0,
+          platform: normalizePlatform(platform || os),
+          macAddresses: normalizeMacList(macAddresses),
+          lanGroup: String(lanGroup || '').trim(),
+          powerMode: String(powerMode || '').trim(),
           remoteIp,
           ws,
           connectedAt: Date.now(),
@@ -164,6 +201,16 @@ export class DeviceHub extends EventEmitter {
         };
 
         this.connections.set(deviceId, connState);
+
+        // 持久化 hello 扩展字段（设计 09 §9.2.1）：供设备离线后展示「休眠可唤醒」与 WoL 信令路由
+        this._persistDeviceMeta(deviceId, {
+          platform: connState.platform,
+          macAddresses: connState.macAddresses,
+          lanGroup: connState.lanGroup,
+          powerMode: connState.powerMode,
+          hostname: connState.hostname,
+          lastSeenAt: Date.now(),
+        });
 
         if (prev) {
           this._cleanupConnectionState(prev, 'replaced by newer connection');
@@ -319,10 +366,18 @@ export class DeviceHub extends EventEmitter {
   }
 
   _toDeviceView(conn) {
+    const entry = (this.config.devices || []).find((d) => d.deviceId === conn.deviceId) || {};
     return {
       deviceId: conn.deviceId,
       label: conn.label,
       online: true,
+      status: DEVICE_STATUS.ONLINE,
+      deviceKind: entry.deviceKind || 'desktop',
+      platform: conn.platform || normalizePlatform(conn.os) || entry.platform || '',
+      platformLabel: PLATFORM_LABELS[conn.platform || normalizePlatform(conn.os) || entry.platform] || '',
+      macAddresses: conn.macAddresses || entry.macAddresses || [],
+      lanGroup: conn.lanGroup || entry.lanGroup || '',
+      powerMode: conn.powerMode || entry.powerMode || '',
       connId: conn.connId,
       hostname: conn.hostname,
       os: conn.os,
@@ -341,24 +396,158 @@ export class DeviceHub extends EventEmitter {
     };
   }
 
+  /** 离线设备可唤醒判定：已记录 MAC + 同 lanGroup 至少 1 台在线桌面 Agent */
+  isSleepWakeable(entry) {
+    const macs = normalizeMacList(entry.macAddresses);
+    if (!macs.length) return false;
+    if (entry.deviceKind === 'mobile') return false;
+    const group = String(entry.lanGroup || '').trim();
+    for (const [, conn] of this.connections) {
+      if (group && conn.lanGroup && conn.lanGroup !== group) continue;
+      if (!group && conn.lanGroup) continue; // 无分组信息时不猜测跨网段
+      if (conn.deviceId === entry.deviceId) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** 离线设备视图（保留最近上报的平台/网卡/电源信息供 UI 展示） */
+  _offlineView(cfg) {
+    const isMobile = cfg.deviceKind === 'mobile';
+    const sseActive = (this.mobileSse.get(cfg.deviceId) || 0) > 0;
+    let status = DEVICE_STATUS.OFFLINE;
+    if (isMobile) status = sseActive ? DEVICE_STATUS.ONLINE : DEVICE_STATUS.MOBILE_STANDBY;
+    else if (this.isSleepWakeable(cfg)) status = DEVICE_STATUS.SLEEP_WAKEABLE;
+    const platform = normalizePlatform(cfg.platform) || (isMobile ? 'mobile' : '');
+    return {
+      deviceId: cfg.deviceId,
+      label: cfg.label || cfg.deviceId,
+      online: isMobile ? sseActive : false,
+      status,
+      deviceKind: cfg.deviceKind || 'desktop',
+      platform,
+      platformLabel: PLATFORM_LABELS[platform] || '',
+      macAddresses: normalizeMacList(cfg.macAddresses),
+      lanGroup: cfg.lanGroup || '',
+      powerMode: cfg.powerMode || '',
+      hostname: cfg.hostname || '',
+      os: '',
+      arch: '',
+      agentVer: '',
+      capabilities: isMobile ? ['text', 'file'] : [],
+      localIps: [],
+      remoteIp: '',
+      presence: 'offline',
+      presenceExpiresAt: 0,
+      lastSeenAt: cfg.lastSeenAt || null,
+    };
+  }
+
   listDevices() {
     return this.config.devices.map((cfg) => {
       const conn = this.connections.get(cfg.deviceId);
       if (conn) return this._toDeviceView(conn);
-      return {
-        deviceId: cfg.deviceId,
-        label: cfg.label || cfg.deviceId,
-        online: false,
-        hostname: '',
-        os: '',
-        arch: '',
-        agentVer: '',
-        capabilities: [],
-        localIps: [],
-        remoteIp: '',
-        presence: 'offline',
-        presenceExpiresAt: 0,
+      return this._offlineView(cfg);
+    });
+  }
+
+  /** 手机端（纯 Web/PWA）在线判定：由 SSE 连接计数驱动 */
+  markMobileSse(deviceId, delta) {
+    if (!deviceId) return;
+    const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!entry || entry.deviceKind !== 'mobile') return;
+    const next = Math.max(0, (this.mobileSse.get(deviceId) || 0) + Number(delta || 0));
+    if (next === 0) this.mobileSse.delete(deviceId);
+    else this.mobileSse.set(deviceId, next);
+  }
+
+  /** hello 扩展字段持久化到 config.devices（设备离线后仍可用于 WoL / 平台微标） */
+  _persistDeviceMeta(deviceId, meta) {
+    try {
+      const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+      if (!entry) return;
+      Object.assign(entry, meta);
+      this.auth._persistConfig();
+    } catch {
+      // 配置只读时不影响在线运行
+    }
+  }
+
+  /**
+   * 向同 lanGroup 的在线 Agent 下发 wol.send（设计 09 §9.2.2）
+   * 返回 { sent, via, mac, alreadyOnline }
+   */
+  async sendWol(deviceId, { broadcastIp, port } = {}) {
+    const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!entry) {
+      const err = new Error('设备不存在');
+      err.code = 'E_NOFILE';
+      throw err;
+    }
+    if (this.connections.has(deviceId)) return { sent: false, alreadyOnline: true, mac: '' };
+    const macs = normalizeMacList(entry.macAddresses);
+    if (!macs.length) {
+      const err = new Error('这台设备尚未上报网卡 MAC 地址，无法唤醒');
+      err.code = 'E_UNAVAILABLE';
+      throw err;
+    }
+    const group = String(entry.lanGroup || '').trim();
+    const proxies = [];
+    for (const [peerId, conn] of this.connections) {
+      if (peerId === deviceId) continue;
+      if (group && conn.lanGroup && conn.lanGroup !== group) continue;
+      if (!group && conn.lanGroup) continue;
+      proxies.push(peerId);
+    }
+    if (!proxies.length) {
+      const err = new Error('同一局域网内没有在线的常开设备，无法发送唤醒包');
+      err.code = 'E_UNAVAILABLE';
+      throw err;
+    }
+    const target = String(broadcastIp || entry.broadcastIp || this.config.wol?.broadcastIp || '255.255.255.255');
+    const targetPort = Number(port || this.config.wol?.port) || 9;
+    const via = [];
+    let lastErr = null;
+    for (const peerId of proxies) {
+      try {
+        const data = await this.sendRpc(
+          peerId,
+          'wol.send',
+          { mac: macs[0], macAddresses: macs, broadcastIp: target, port: targetPort },
+          8000
+        );
+        if (data && (data.sent === true || data.sent === undefined)) via.push(peerId);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!via.length) {
+      const err = new Error(lastErr ? `唤醒包发送失败: ${lastErr.message}` : '唤醒包发送失败');
+      err.code = lastErr?.code || 'E_UNAVAILABLE';
+      throw err;
+    }
+    return { sent: true, via, mac: macs[0], lanGroup: group, broadcastIp: target, port: targetPort };
+  }
+
+  /** 等待设备重连上线（POST /api/devices/:id/wake?waitMs=15000） */
+  waitOnline(deviceId, waitMs = 15000) {
+    if (this.connections.has(deviceId)) return Promise.resolve(true);
+    const timeoutMs = Math.min(Math.max(Number(waitMs) || 15000, 0), 120000);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.off('device.online', onOnline);
+        resolve(ok);
       };
+      const onOnline = (d) => {
+        if (d && d.deviceId === deviceId) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      if (timer.unref) timer.unref();
+      this.on('device.online', onOnline);
     });
   }
 

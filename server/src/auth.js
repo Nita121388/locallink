@@ -49,6 +49,28 @@ const codedError = (code, msg) => {
 /** 本机设备主人：设备免登录固定授予的权限（设计 08 权限纠偏：不再自动含 admin） */
 export const DEVICE_SCOPES = Object.freeze(['read', 'transfer', 'exec']);
 
+/** 个人模式主人（master passphrase）会话权限 */
+export const MASTER_SCOPES = Object.freeze(['read', 'transfer', 'exec', 'admin']);
+
+const SCRYPT_DEFAULTS = Object.freeze({ N: 16384, r: 8, p: 1, keylen: 64 });
+
+/** scrypt 加盐哈希（设计 09 §3.2 / §9.2.4）：只落盘 salt + hash，绝不明文保存口令 */
+function scryptHash(passphrase, saltHex, params = SCRYPT_DEFAULTS) {
+  const { N, r, p, keylen } = { ...SCRYPT_DEFAULTS, ...(params || {}) };
+  return crypto.scryptSync(String(passphrase), Buffer.from(String(saltHex), 'hex'), keylen, { N, r, p });
+}
+
+/** 生成主口令哈希记录（init-config 与运行时共用同一套参数） */
+export function hashMasterPassphrase(passphrase) {
+  const salt = crypto.randomBytes(32).toString('hex');
+  return {
+    enabled: true,
+    salt,
+    hash: scryptHash(passphrase, salt).toString('hex'),
+    ...SCRYPT_DEFAULTS,
+  };
+}
+
 /** 会话 Cookie：无状态签名 token（服务端重启不掉登录） */
 function b64url(buf) {
   return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -119,9 +141,59 @@ export class AuthManager {
         dailyBytes: 2 * 1024 * 1024 * 1024,
       };
     }
+    // 个人模式红线（设计 09 §3.1）：彻底关闭匿名访客
+    if (this.config.serverMode === 'personal') {
+      this.config.auth.guest.enabled = false;
+    }
+    // 个人主口令（master passphrase）：已设置则保留，未设置则 enabled=false
+    if (!this.config.auth.master || typeof this.config.auth.master !== 'object') {
+      this.config.auth.master = { enabled: false, salt: '', hash: '', ...SCRYPT_DEFAULTS };
+    }
     // 旧账号体系残留字段：忽略但保留在文件里不报错
     this.config.users = [];
     this.config.admin = undefined;
+  }
+
+  /** 是否已设置个人主口令 */
+  hasMasterPassphrase() {
+    const m = this._master();
+    return !!(m.enabled && m.salt && m.hash);
+  }
+
+  _master() {
+    this._reloadIfChanged();
+    if (!this.config.auth.master || typeof this.config.auth.master !== 'object') {
+      this.config.auth.master = { enabled: false, salt: '', hash: '', ...SCRYPT_DEFAULTS };
+    }
+    return this.config.auth.master;
+  }
+
+  /** 设置/轮换主口令（scrypt 加盐，落盘仅哈希） */
+  setMasterPassphrase(passphrase) {
+    const pass = String(passphrase || '');
+    if (pass.length < 8) throw codedError('E_USAGE', '主口令至少 8 个字符');
+    const salt = crypto.randomBytes(32).toString('hex');
+    const hash = scryptHash(pass, salt).toString('hex');
+    const m = this._master();
+    m.enabled = true;
+    m.salt = salt;
+    m.hash = hash;
+    Object.assign(m, SCRYPT_DEFAULTS);
+    this._persistConfig();
+    return true;
+  }
+
+  /** 校验主口令（常数时间比较） */
+  verifyMasterPassphrase(passphrase) {
+    const m = this._master();
+    if (!m.enabled || !m.salt || !m.hash) return false;
+    let actual;
+    try {
+      actual = scryptHash(String(passphrase || ''), m.salt, m).toString('hex');
+    } catch {
+      return false;
+    }
+    return timingSafeEqualHex(actual, String(m.hash));
   }
 
   _persistConfig() {
@@ -187,12 +259,12 @@ export class AuthManager {
     return { blocked: false };
   }
 
-  recordLoginFailure(ip, scope = 'login') {
+  recordLoginFailure(ip, scope = 'login', { limit = 5, lockMs = 5 * 60 * 1000 } = {}) {
     const key = this._rlKey(ip, scope);
     const rec = this.loginFailures.get(key) || { count: 0, lockedUntil: 0 };
     rec.count += 1;
-    if (rec.count >= 5) {
-      rec.lockedUntil = Date.now() + 5 * 60 * 1000;
+    if (rec.count >= limit) {
+      rec.lockedUntil = Date.now() + lockMs;
       rec.count = 0;
     }
     this.loginFailures.set(key, rec);
@@ -250,7 +322,15 @@ export class AuthManager {
       return {
         username: 'admin:ssh',
         isAdminSession: true,
-        scopes: Array.isArray(payload.s) ? payload.s : ['read', 'transfer', 'exec', 'admin'],
+        scopes: Array.isArray(payload.s) ? payload.s : MASTER_SCOPES.slice(),
+      };
+    }
+    // 个人模式主人会话（主口令登录 / 首个认领设备）：365 天，无需 SSH
+    if (payload.m) {
+      return {
+        username: 'owner:master',
+        isMaster: true,
+        scopes: Array.isArray(payload.s) ? payload.s : MASTER_SCOPES.slice(),
       };
     }
     // 账号会话已彻底移除：旧 Cookie 一律视为未认证
@@ -270,7 +350,8 @@ export class AuthManager {
     this._reloadIfChanged();
     const cfg = this.config.auth.guest || {};
     return {
-      enabled: cfg.enabled !== false,
+      // 个人模式：无论配置怎么改都强制关闭匿名访客（红线）
+      enabled: this.config.serverMode === 'personal' ? false : cfg.enabled !== false,
       allowRead: cfg.allowRead === true,
       ratePerMinute: Number(cfg.ratePerMinute) || 20,
       maxFileBytes: Number(cfg.maxFileBytes) || 200 * 1024 * 1024,
@@ -403,6 +484,24 @@ export class AuthManager {
     };
   }
 
+  /**
+   * 个人模式主人会话（主口令登录，设计 09 §3.2 场景 B）
+   * - 1 年免登（记住 TTL，默认 365 天）；
+   * - 固定全量权限，但不绑定任何设备（管理全部个人设备与工作区）。
+   */
+  createMasterSession({ ttlDays = null } = {}) {
+    const days = Number(ttlDays) || Number(this.config.auth.rememberTtlDays) || 365;
+    const scopes = MASTER_SCOPES.slice();
+    const iat = Date.now();
+    const exp = iat + days * 24 * 3600 * 1000;
+    return {
+      token: this._sign({ m: 1, iat, exp, s: scopes }),
+      maxAgeSec: Math.floor(days * 24 * 3600),
+      scopes,
+      actor: 'owner:master',
+    };
+  }
+
   verifyDevice(deviceId, token) {
     if (!deviceId || !token) return null;
     const entry = this.config.devices.find((d) => d.deviceId === deviceId);
@@ -443,10 +542,17 @@ export class AuthManager {
         }
         return {
           ok: true,
-          actor: user.isDevice ? `device:${user.deviceId}` : user.isGuest ? `guest:${user.guestId}` : 'admin:ssh',
+          actor: user.isDevice
+            ? `device:${user.deviceId}`
+            : user.isGuest
+              ? `guest:${user.guestId}`
+              : user.isMaster
+                ? 'owner:master'
+                : 'admin:ssh',
           authType: 'cookie',
           scopes,
           isAdmin: scopes.includes('admin'),
+          isMaster: !!user.isMaster,
           username: user.username,
           deviceId: user.deviceId || null,
           guestId: user.guestId || null,

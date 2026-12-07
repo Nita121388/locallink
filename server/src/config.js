@@ -18,6 +18,8 @@ export function loadConfig(configPathArg) {
 
   return {
     configPath,
+    // 运行模式（设计 09 §3.1）：缺省/未知值一律视为 "lan"，公司内网版行为 100% 不变
+    serverMode: raw.serverMode === 'personal' ? 'personal' : 'lan',
     host: process.env.LOCALLINK_HOST || raw.host || '0.0.0.0',
     port: Number(process.env.LOCALLINK_PORT || raw.port || 8100),
     publicBaseUrl: (process.env.LOCALLINK_PUBLIC_URL || raw.publicBaseUrl || `https://127.0.0.1:${raw.port || 8100}`).replace(/\/+$/, ''),
@@ -33,7 +35,10 @@ export function loadConfig(configPathArg) {
       maxFileSizeBytes: Number(raw.storage?.maxFileSizeBytes || 2 * 1024 * 1024 * 1024),
       stagingRetentionHours: Number(raw.storage?.stagingRetentionHours || 24),
     },
-    heartbeatSec: Number(raw.heartbeatSec || 15),
+    // 个人模式默认 60 秒心跳（低功耗）；lan 模式维持 15 秒
+    heartbeatSec: Number(
+      raw.heartbeatSec || (raw.serverMode === 'personal' ? 60 : 15)
+    ),
     rpcTimeoutMs: Number(raw.rpcTimeoutMs || 15000),
     transferTokenTtlSec: Number(raw.transferTokenTtlSec || 1800),
     apiTokens: Array.isArray(raw.apiTokens) ? raw.apiTokens : [],
@@ -41,5 +46,18 @@ export function loadConfig(configPathArg) {
     // 去账号化（设计 07）：账号体系已移除；旧 config.json 残留的 users/admin 字段直接忽略
     users: [],
     auth: raw.auth && typeof raw.auth === 'object' ? raw.auth : {},
+    // 配对（6 位码反向审批 / 5 分钟一次性二维码 / 合体安装脚本）
+    pair: {
+      requestTtlSec: Number(raw.pair?.requestTtlSec || 300),
+      qrTtlSec: Number(raw.pair?.qrTtlSec || 300),
+      installTokenTtlSec: Number(raw.pair?.installTokenTtlSec || 1800),
+    },
+    // WoL 魔术包默认参数（服务端只下发信令，实际广播由同局域网在线 Agent 执行）
+    wol: {
+      port: Number(raw.wol?.port || 9),
+      broadcastIp: String(raw.wol?.broadcastIp || '255.255.255.255'),
+    },
+    // mobile 设备（纯 Web/PWA，无 WS 连接）接收内容的服务端暂存目录
+    mobileStagingDir: resolveRel(raw.mobileStagingDir || raw.storage?.mobileStagingDir, './data/mobile-staging'),
   };
 }

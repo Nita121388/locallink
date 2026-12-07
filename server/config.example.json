@@ -1,4 +1,5 @@
 {
+  "serverMode": "lan",
   "host": "0.0.0.0",
   "port": 8100,
   "publicBaseUrl": "https://192.168.11.15:8100",
@@ -14,6 +15,9 @@
     "stagingRetentionHours": 24
   },
   "heartbeatSec": 15,
+  "pair": { "requestTtlSec": 300, "qrTtlSec": 300, "installTokenTtlSec": 1800 },
+  "wol": { "port": 9, "broadcastIp": "255.255.255.255" },
+  "mobileStagingDir": "./data/mobile-staging",
   "rpcTimeoutMs": 15000,
   "transferTokenTtlSec": 1800,
   "auth": {
