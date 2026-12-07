@@ -470,6 +470,26 @@
   </div>
 </div>
 
+<!-- 弹窗 5：远程命令执行确认（R6 分级确认） -->
+<div id="exec-confirm-overlay" class="modal-backdrop hidden">
+  <div class="modal sm">
+    <div class="modal-head">
+      <span class="modal-title">在这台设备上执行</span>
+      <button id="exec-confirm-close" class="btn btn-ghost small" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <p style="margin:0;">命令将在 <strong id="exec-confirm-device">—</strong> 上执行：</p>
+      <pre id="exec-confirm-cmd" class="exec-confirm-cmd">—</pre>
+      <div id="exec-confirm-risk" class="exec-risk-badge hidden">⚠ 高危命令：可能删除文件或关闭设备，请确认无误</div>
+      <label class="check-row"><input id="exec-confirm-remember" type="checkbox" /><div><strong>5 分钟内相同命令不再询问</strong><div class="check-sub">只对当前这次打开的页面生效，刷新即失效</div></div></label>
+    </div>
+    <div class="modal-foot">
+      <button id="exec-confirm-cancel" class="btn btn-secondary small" type="button">取消</button>
+      <button id="exec-confirm-go" class="btn btn-primary small" type="button">执行</button>
+    </div>
+  </div>
+</div>
+
 <script type="module" src="app.js"></script>
 </body>
 </html>

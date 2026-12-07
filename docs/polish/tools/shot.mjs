@@ -164,6 +164,106 @@ const SCENES = [
     })()`,
   },
   {
+    name: 'exec-confirm-normal',
+    viewport: DESKTOP,
+    waitFor: `!!document.getElementById('composer-text')`,
+    setup: `(async () => {
+      // 1) 选中一台设备
+      if (!document.querySelector('#device-list .device-item.active')) {
+        const items = document.querySelectorAll('#device-list .device-item');
+        if (items.length) items[0].click();
+        await new Promise(r => setTimeout(r, 500));
+      }
+      // 2) 切到「允许远程」（本机设备主人可切；失败则返回 false 供 TL 判断）
+      let presenceOk = false;
+      try {
+        const devId = document.querySelector('#device-list .device-item.active')?.dataset.id;
+        if (devId) {
+          const res = await fetch('/api/devices/' + encodeURIComponent(devId) + '/presence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'available', ttlMinutes: 0 }),
+          });
+          presenceOk = res.ok;
+          await new Promise(r => setTimeout(r, 700));
+        }
+      } catch (e) {}
+      // 3) 切到 PS 模式（对方可执行时才显示）
+      const psBtn = [...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'powershell');
+      if (!psBtn || psBtn.classList.contains('hidden')) return false;
+      psBtn.click();
+      await new Promise(r => setTimeout(r, 300));
+      // 4) 输入演示命令并发送 → 触发确认弹窗
+      const input = document.getElementById('composer-text');
+      if (!input) return false;
+      input.value = 'ipconfig /all';
+      document.getElementById('btn-composer-send').click();
+      await new Promise(r => setTimeout(r, 1400));
+      return presenceOk;
+    })()`,
+    reset: `(async () => {
+      document.getElementById('exec-confirm-cancel')?.click();
+      document.getElementById('exec-confirm-overlay')?.classList.add('hidden');
+      const devId = document.querySelector('#device-list .device-item.active')?.dataset.id;
+      if (devId) {
+        await fetch('/api/devices/' + encodeURIComponent(devId) + '/presence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
+        }).catch(() => {});
+      }
+      return true;
+    })()`,
+  },
+  {
+    name: 'exec-confirm-danger',
+    viewport: DESKTOP,
+    waitFor: `!!document.getElementById('composer-text')`,
+    setup: `(async () => {
+      if (!document.querySelector('#device-list .device-item.active')) {
+        const items = document.querySelectorAll('#device-list .device-item');
+        if (items.length) items[0].click();
+        await new Promise(r => setTimeout(r, 500));
+      }
+      let presenceOk = false;
+      try {
+        const devId = document.querySelector('#device-list .device-item.active')?.dataset.id;
+        if (devId) {
+          const res = await fetch('/api/devices/' + encodeURIComponent(devId) + '/presence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'available', ttlMinutes: 0 }),
+          });
+          presenceOk = res.ok;
+          await new Promise(r => setTimeout(r, 700));
+        }
+      } catch (e) {}
+      const psBtn = [...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'powershell');
+      if (!psBtn || psBtn.classList.contains('hidden')) return false;
+      psBtn.click();
+      await new Promise(r => setTimeout(r, 300));
+      const input = document.getElementById('composer-text');
+      if (!input) return false;
+      input.value = 'Remove-Item -Recurse C:/tmp';
+      document.getElementById('btn-composer-send').click();
+      await new Promise(r => setTimeout(r, 1400));
+      return presenceOk;
+    })()`,
+    reset: `(async () => {
+      document.getElementById('exec-confirm-cancel')?.click();
+      document.getElementById('exec-confirm-overlay')?.classList.add('hidden');
+      const devId = document.querySelector('#device-list .device-item.active')?.dataset.id;
+      if (devId) {
+        await fetch('/api/devices/' + encodeURIComponent(devId) + '/presence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
+        }).catch(() => {});
+      }
+      return true;
+    })()`,
+  },
+  {
     name: 'ssh-admin-dialog',
     viewport: DESKTOP,
     setup: `(async () => {

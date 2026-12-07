@@ -1859,7 +1859,71 @@ async function sendComposer() {
   renderComposerMode();
 }
 
+/**
+ * R6 分级确认：高危模式（红徽章）+ 800ms 防连点 + 可选会话记忆（5 分钟同命令免询问）。
+ * 单点拦截 runExec，覆盖聊天输入区 / 命令历史重跑 / execCard 重跑三入口（G4/G5）。
+ */
+const EXEC_RISK_RE = /(^|[\s;&|])\b(rm|del|erase|format|shutdown|reboot|kill|taskkill|mkfs|dd|reg add|remove-item|stop-computer)\b/i;
+const execConfirmMemory = new Map(); // `${deviceId}\n${script}` -> 过期时间戳
+
+function execConfirmOpen(dev, script) {
+  const overlay = $('exec-confirm-overlay');
+  if (!overlay) return Promise.resolve(true); // DOM 未就绪时不阻塞（宁可用）
+  return new Promise((resolve) => {
+    $('exec-confirm-device').textContent = dev.label || dev.name || dev.deviceId;
+    $('exec-confirm-cmd').textContent = script || '';
+    const risky = EXEC_RISK_RE.test(script || '');
+    $('exec-confirm-risk').classList.toggle('hidden', !risky);
+    const remember = $('exec-confirm-remember');
+    if (remember) remember.checked = false;
+    overlay.classList.remove('hidden');
+    // 防连点：打开后 800ms 内「执行」禁用；高危命令强制 1500ms
+    const go = $('exec-confirm-go');
+    const armAt = Date.now() + (risky ? 1500 : 800);
+    go.disabled = true;
+    const armTimer = setTimeout(() => { go.disabled = false; go.focus(); }, Math.max(0, armAt - Date.now()));
+    const cancelBtn = $('exec-confirm-cancel');
+    cancelBtn.focus();
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(armTimer);
+      document.removeEventListener('keydown', onKey);
+      go.onclick = null;
+      cancelBtn.onclick = null;
+      const closeBtn = $('exec-confirm-close');
+      if (closeBtn) closeBtn.onclick = null;
+      overlay.classList.add('hidden');
+      if (ok && remember?.checked) {
+        execConfirmMemory.set(`${dev.deviceId}\n${script}`, Date.now() + 5 * 60 * 1000);
+      }
+      resolve(ok);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') finish(false); };
+    document.addEventListener('keydown', onKey);
+    go.onclick = () => finish(true);
+    cancelBtn.onclick = () => finish(false);
+    const closeBtn = $('exec-confirm-close');
+    if (closeBtn) closeBtn.onclick = () => finish(false);
+  });
+}
+
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
+  // R6：三入口（发送/历史重跑/execCard 重跑）统一在此确认
+  const dev = store.selectedDevice();
+  if (dev) {
+    const key = `${dev.deviceId}\n${script}`;
+    const memoUntil = execConfirmMemory.get(key);
+    if (!(memoUntil && memoUntil > Date.now())) {
+      const ok = await execConfirmOpen(dev, script);
+      if (!ok) return false;
+    }
+  }
+  return runExecDirect(script, shell, timeoutMs, workDir);
+}
+
+async function runExecDirect(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
   const dev = store.selectedDevice();
   if (!dev) {
     toast(COPY.pickDevice, 'error');
@@ -2087,7 +2151,8 @@ function renderDbTable() {
     tr.appendChild(el('td', {}, nameCell));
     tr.appendChild(el('td', {}, el('span', { class: 'n-pill p-purple', text: d.shell || 'shell' })));
     tr.appendChild(el('td', { class: 'muted small-text', text: (d.durationMs || 0) + ' ms' }));
-    tr.appendChild(el('td', { class: 'muted small-text', text: fmtDateTime(m.ts) }));
+    const execSender = m.sender ? ' · ' + (displaySenderName(m.sender, dev) || '') : '';
+    tr.appendChild(el('td', { class: 'muted small-text', text: fmtDateTime(m.ts) + execSender, title: '发起时间与发起人' }));
     const ok = m.status === 'done';
     const label = ok ? '退出码 ' + (d.exitCode ?? 0) : m.status === 'running' ? '运行中' : '失败 ' + (d.exitCode ?? '-');
     tr.appendChild(el('td', {}, el('span', { class: 'n-pill ' + (ok ? 'p-green' : m.status === 'running' ? 'p-blue' : 'p-rose'), text: label })));
