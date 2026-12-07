@@ -320,7 +320,7 @@ export function maybeShowGate(me) {
         const codeEl = el('div', { class: 'g-code6', text: formatCode(res.code6) });
         const countdown = el('div', { class: 'g-countdown' });
         codeDisplay.append(
-          el('div', { class: 'g-code-label', text: `请在已登录设备的「审批」里同意：${deviceName}` }),
+          el('div', { class: 'g-code-label', text: `请在已认领为主人的设备上审批：${deviceName}` }),
           codeEl,
           countdown
         );
@@ -470,7 +470,7 @@ export function maybeShowGate(me) {
       [
         ['1', '校验服务器安全指纹'],
         ['2', '装 Node.js（已装则跳过）'],
-        ['3', '装后台服务（开机自启 · 默认仅收发）'],
+        ['3', '装后台服务（开机自启 · 默认可收发）'],
         ['4', '装 AI 跨机工具（Skill + 多环境配置）'],
       ].forEach(([n, t]) => {
         stepper.append(el('div', { class: 'g-step' }, el('b', { text: n + '. ' }), el('span', { text: t })));
@@ -1087,13 +1087,26 @@ export function platformLabel(platform) {
   return '';
 }
 
-/** 设备行补充：平台微标 + 状态标签（💤 休眠可唤醒 / 📱 手机·仅收发） */
+/** 设备行补充：平台微标 + 状态标签（📴 缓存快照 / 💤 休眠可唤醒 / 📱 手机·可收发） */
 export function decorateDeviceRow(dev, topNode) {
+  // 离线只读（缓存快照）：优先说明「这是本机快照，当前不在该网」，不叠加实时平台/休眠标签，
+  // 避免出现「本机 + 离线」这种自相矛盾的呈现（G8）
+  if (dev.cached) {
+    topNode.insertBefore(
+      el('span', {
+        class: 'micro-tag micro-cached',
+        text: '📴 缓存快照',
+        title: '离线只读：正在看本机缓存的数据，当前不在该设备网',
+      }),
+      topNode.firstChild
+    );
+    return;
+  }
   if (dev.deviceKind === 'mobile') {
     const nameText = String(dev.label || dev.name || '');
     const mobileIcon = /手机|phone|iphone|ipad|android/i.test(nameText) ? '📱' : '📱 手机';
     topNode.insertBefore(el('span', { class: 'micro-tag micro-mobile', text: mobileIcon, title: '手机设备' }), topNode.firstChild);
-    topNode.append(el('span', { class: 'tag tag-safe', text: '仅收发' }));
+    topNode.append(el('span', { class: 'tag tag-safe', text: '可收发' }));
     return;
   }
   const p = platformIcon(dev.platform);
@@ -1114,7 +1127,7 @@ export async function wakeDevice(deviceId) {
       body: JSON.stringify({}),
     });
     if (res.alreadyOnline) {
-      ctx.toast('设备已经在线啦', 'info');
+      ctx.toast('设备已在线，无需唤醒', 'info');
     } else if (res.online) {
       ctx.toast('唤醒成功，设备已上线', 'info');
     } else {
@@ -1155,22 +1168,38 @@ function mountMobileNav() {
   if (document.body.dataset.v2MobileBound === '1') return;
   document.body.dataset.v2MobileBound = '1';
   const mq = window.matchMedia('(max-width: 768px)');
+  const bar = $('v2-tabbar');
+
+  // 公司内网模式没有「审批」概念：隐藏审批 Tab，Tab 栏三等分（否则手机端没有设备/聊天入口）
+  const approveTab = bar?.querySelector('[data-mtab="approve"]');
+  if (approveTab) approveTab.classList.toggle('hidden', !isPersonal());
+  if (bar) bar.style.gridTemplateColumns = isPersonal() ? '' : 'repeat(3, 1fr)';
+  // 「我的」面板里，环境切换与「登记为手机」都是个人模式专属
+  const meLabel = $('v2-m-me')?.querySelector('label');
+  if (meLabel) meLabel.classList.toggle('hidden', !isPersonal());
+  $('v2-register-mobile')?.classList.toggle('hidden', !isPersonal());
+
+  const setTab = (name) => {
+    document.body.dataset.mtab = name;
+    bar?.querySelectorAll('[data-mtab]').forEach((b) => b.classList.toggle('active', b.dataset.mtab === name));
+    if (name === 'approve') refreshPending();
+    if (name === 'devices') ctx.refreshDevices?.();
+  };
   const apply = () => {
-    const mobile = mq.matches && isPersonal();
+    // 两种模式都要生效：内网手机端如果只在个人模式启用 v2-mobile，会完全没有导航（P0）
+    const mobile = mq.matches;
     document.body.classList.toggle('v2-mobile', mobile);
     if (mobile && !document.body.dataset.mtab) document.body.dataset.mtab = 'chat';
   };
   mq.addEventListener?.('change', apply);
   apply();
-  const bar = $('v2-tabbar');
   if (!bar) return;
   bar.querySelectorAll('[data-mtab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.body.dataset.mtab = btn.dataset.mtab;
-      bar.querySelectorAll('[data-mtab]').forEach((b) => b.classList.toggle('active', b === btn));
-      if (btn.dataset.mtab === 'approve') refreshPending();
-      if (btn.dataset.mtab === 'devices') ctx.refreshDevices?.();
-    });
+    btn.addEventListener('click', () => setTab(btn.dataset.mtab));
+  });
+  // 移动端「设备」页只用来挑设备：点了设备行自动切到聊天页
+  $('device-list')?.addEventListener('click', () => {
+    if (document.body.classList.contains('v2-mobile') && document.body.dataset.mtab === 'devices') setTab('chat');
   });
   const closeExec = $('v2-emergency-exec-off');
   if (closeExec) {
@@ -1182,7 +1211,7 @@ function mountMobileNav() {
           method: 'POST',
           body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
         });
-        ctx.toast('已紧急关闭本机的远程执行权限（仅收发）', 'info');
+        ctx.toast('已紧急关闭本机的远程执行权限（可收发）', 'info');
         ctx.refreshDevices?.();
       } catch (err) {
         ctx.toast(err.message, 'error');
@@ -1194,7 +1223,7 @@ function mountMobileNav() {
     regMobile.addEventListener('click', async () => {
       try {
         await ctx.api('/api/devices/register-mobile', { method: 'POST', body: JSON.stringify({ label: `我的手机` }) });
-        ctx.toast('已把本浏览器登记为手机设备（仅收发）', 'info');
+        ctx.toast('已把本浏览器登记为手机设备（可收发）', 'info');
         location.reload();
       } catch (err) {
         ctx.toast(err.message, 'error');
@@ -1317,7 +1346,7 @@ function mountOwnerActions() {
 
   if (disconnect) {
     disconnect.onclick = async () => {
-      if (!window.confirm('断开后本浏览器会回到"未登录"状态（可重新走认领/审批流程）。设备本身不受影响，继续运行。')) return;
+      if (!window.confirm('断开后本浏览器会回到门禁页（可重新走认领/审批流程）。设备本身不受影响，继续运行。')) return;
       try {
         await ctx.api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
       } catch {
@@ -1348,7 +1377,7 @@ function mountCloudJump() {
   const btn = el('button', {
     class: 'env-cloud-jump',
     type: 'button',
-    title: `打开我的云端 ${target}（过云端门禁 / 主口令登录）`,
+    title: `打开我的云端 ${target}（过门禁 / 主口令认领）`,
     text: '🏠 去我的云端 ↗',
     onclick: () => {
       window.location.href = target;
@@ -1362,10 +1391,12 @@ export function initV2(appCtx) {
   mountComposerResize(); // 两种模式都要能调整输入框高度
   ctx = appCtx;
   if (!isPersonal()) {
-    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源）+ 云端跳转，界面其余保持原样
+    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源）+ 云端跳转，界面其余保持原样；
+    // 但移动端底部导航两种模式都要挂（否则内网手机端没有任何设备/聊天入口）
     store.on('devices', saveWorkCache);
     store.on('messages', saveWorkCache);
     mountCloudJump();
+    mountMobileNav();
     return;
   }
   mountEnvSwitcher();

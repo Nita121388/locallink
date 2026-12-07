@@ -550,7 +550,6 @@ async function onLoggedIn(me) {
   store.state.clientIp = me.clientIp || '';
   // 顶栏身份徽标：管理员（本机）/ 访客
   renderAuthBadge();
-  $('client-ip').textContent = me.clientIp ? `出口 IP: ${me.clientIp}` : '';
   document.querySelectorAll('.admin-only').forEach((n) => n.classList.toggle('hidden', !store.state.isAdmin));
   await Promise.all([
     refreshDevices(),
@@ -585,13 +584,18 @@ async function refreshTokens() {
   }
 }
 
+/** deviceId -> 上次拉取失败原因；渲染时优先显示「加载失败」而不是伪装成空记录 */
+const messageLoadErrors = new Map();
+
 async function loadMessages(deviceId) {
   if (!deviceId) return;
   try {
     const data = await api(`/api/devices/${encodeURIComponent(deviceId)}/messages?limit=200`);
     store.setMessages(deviceId, data.messages || []);
     store.markRead(deviceId);
+    messageLoadErrors.delete(deviceId);
   } catch (err) {
+    messageLoadErrors.set(deviceId, err.message || '网络错误');
     console.warn('加载消息失败', err);
   }
 }
@@ -764,7 +768,7 @@ function showNameCard(sender, ev) {
       el('div', { class: 'name-card-title', text: sender.name || sender.id }),
       el('span', {
         class: `trust-badge ${sender.trust || ''}`,
-        text: isGuest ? '未验证访客' : sender.trust === 'device' ? '设备' : sender.trust === 'verified' ? '已验证账号' : 'Token',
+        text: isGuest ? '未验证访客' : sender.trust === 'device' ? '设备' : sender.trust === 'verified' ? '已验证' : '系统',
       }),
     ])
   );
@@ -808,6 +812,13 @@ function showNameCard(sender, ev) {
 
 /** 老消息没有 sender 时按 actor 兜底 */
 /** 我自己的参与者 id：guest:<id> / device:<id> / user:<name> */
+/** 气泡脚注显示名：解析不出人话名字（uuid/匿名串）时退回当前会话设备名 */
+function displaySenderName(sender, dev) {
+  const name = String(sender?.name || '').trim();
+  if (name && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(name) && !/^g-/.test(name)) return name;
+  return (dev && (dev.label || dev.name)) || '对方';
+}
+
 function mySenderId() {
   const me = store.state.me;
   if (!me) return '';
@@ -842,7 +853,20 @@ function renderDevices() {
   const onlineCount = devices.filter((d) => d.online).length;
   if ($('device-count')) $('device-count').textContent = `${onlineCount}/${devices.length}`;
   if (!devices.length) {
-    list.appendChild(el('div', { class: 'muted small-text pad', text: '还没有设备' }));
+    // 空态只给一个动作：能接入就接入，不能就告诉用户下一步去哪（不再堆解释文字）
+    const empty = el('div', { class: 'muted small-text pad' }, [el('div', { text: '还没有设备' })]);
+    const cta = el('button', { class: 'btn btn-primary small guest-join-cta', type: 'button', text: '➕ 添加设备' });
+    cta.onclick = () => {
+      const addBtn = $('v2-sidebar-add');
+      const joinBtn = $('btn-guest-join');
+      const selfBtn = $('btn-add-self');
+      if (addBtn && !addBtn.classList.contains('hidden')) addBtn.click();
+      else if (joinBtn && !joinBtn.classList.contains('hidden')) joinBtn.click();
+      else if (selfBtn && !selfBtn.classList.contains('hidden')) selfBtn.click();
+      else toast('设备列表为空：让要接入的电脑打开这个网页，或把一键安装包发给它', 'info');
+    };
+    empty.appendChild(cta);
+    list.appendChild(empty);
     return;
   }
   for (const dev of devices) {
@@ -868,22 +892,24 @@ function renderDevices() {
     // 平台微标 + 💤 休眠可唤醒 / 📱 手机·仅收发（设计 09 §4.1）
     v2.decorateDeviceRow(dev, top);
     if (dev.online && (dev.presence || 'receive-only') === 'available') {
-      top.append(el('span', { class: 'tag tag-exec', text: '⚡ 允许远程' }));
+      top.append(el('span', { class: 'tag tag-exec', text: presenceLabel('available') }));
     } else if (dev.online && dev.presence === 'paused') {
-      top.append(el('span', { class: 'tag tag-paused', text: '📤 仅发送' }));
+      top.append(el('span', { class: 'tag tag-paused', text: presenceLabel('paused') }));
     }
     if (unread) top.append(el('span', { class: 'unread-badge', text: String(unread) }));
     info.appendChild(top);
 
     const sub = el('div', { class: 'device-preview' });
-    // 随机名（形容词+名词）背后是哪台机器：直接带出主机名，避免「一机两名」时认不出
-    const sameName = dev.hostname && dev.hostname === (dev.label || dev.name);
+    // 副标题只表达「这台设备现在能干什么」：能力细节与主机名收进 title 悬停提示，不再拼成长串被截断
     if (latest) {
       sub.textContent = summarize(latest);
+    } else if (dev.cached) {
+      // 缓存快照：不写「离线」，说明它只是不在当前设备网的快照
+      sub.textContent = '快照 · 当前不在这个网';
     } else if (dev.online) {
-      sub.textContent = `${capLabel(dev.capabilities)}${dev.hostname && !sameName ? ` · 主机 ${dev.hostname}` : ''}`;
+      sub.textContent = presenceSummary(dev);
     } else {
-      sub.textContent = `${dev.hostname ? `主机 ${dev.hostname}` : '未知主机'} · 离线`;
+      sub.textContent = '离线';
     }
     info.appendChild(sub);
     node.appendChild(info);
@@ -897,14 +923,13 @@ function renderDevices() {
 }
 
 
-/** 能力代号 → 人话（不把 file/text/exec 这类黑话露给用户） */
-function capLabel(caps) {
-  const list = Array.isArray(caps) ? caps : [];
-  const out = [];
-  if (list.includes('text')) out.push('收文本');
-  if (list.includes('file')) out.push('收文件');
-  if (list.includes('exec')) out.push('可执行');
-  return out.join(' · ') || '仅在线';
+/** 设备行副标题：接单状态的人话版（与三态开关同名，不另造词） */
+function presenceSummary(dev) {
+  if (dev.status === 'sleep-wakeable') return '休眠 · 可唤醒';
+  const p = dev.presence || 'receive-only';
+  if (p === 'paused') return `${PRESENCE_NAMES.paused} · 不收内容`;
+  if (p === 'available') return `${PRESENCE_NAMES['receive-only']} · 可执行`;
+  return PRESENCE_NAMES['receive-only'];
 }
 
 function summarize(msg) {
@@ -942,7 +967,12 @@ function buildModeSwitch() {
     items,
     store.state.execMode,
     (v) => {
+      // store.setComposerMode 在非 file 模式会清空待发列表（历史行为）；
+      // 附件区现在跨模式常驻，这里保住用户已选的文件不被静默丢弃
+      const keep = [...(store.state.pendingFiles || [])];
       store.setComposerMode(v);
+      if (v !== 'file') store.state.pendingFiles = keep;
+      renderPendingFiles();
       renderComposerMode();
     },
     'segmented small'
@@ -985,7 +1015,10 @@ function renderWorkspaceHead() {
     headAvatar.style.background = a.bg || '#e2e8f0';
   }
   const badge = $('cur-device-badge');
-  if (dev.deviceKind === 'mobile') {
+  if (dev.cached) {
+    badge.textContent = '📴 缓存快照';
+    badge.className = 'tag tag-paused';
+  } else if (dev.deviceKind === 'mobile') {
     badge.textContent = dev.online ? '📱 在线' : '📱 待机 · 消息已暂存';
     badge.className = `tag ${dev.online ? 'tag-online' : 'tag-offline'}`;
   } else if (dev.status === 'sleep-wakeable') {
@@ -1012,47 +1045,45 @@ function renderWorkspaceHead() {
   if (!presenceSwitchEl) {
     presenceSwitchEl = segmentedTabs(
       [
-        { value: 'paused', label: '📤 仅发送' },
-        { value: 'receive-only', label: '🛡️ 可收发' },
-        { value: 'available', label: '⚡ 允许远程' },
+        { value: 'paused', label: presenceLabel('paused') },
+        { value: 'receive-only', label: presenceLabel('receive-only') },
+        { value: 'available', label: presenceLabel('available') },
       ],
       'receive-only',
       (v) => setPresence(v),
       'segmented small presence-toggle'
     );
     const titles = {
-      paused: '仅发送：不收别人发来的文本/文件/命令，自己仍可继续向外发',
-      'receive-only': '可收发：收别人发的文本/文件，不执行远程命令',
-      available: '允许远程：收文本/文件，并允许执行远程命令（仅本机能开）',
+      paused: `${PRESENCE_NAMES.paused}：不收别人发来的文本/文件/命令，自己仍可继续向外发`,
+      'receive-only': `${PRESENCE_NAMES['receive-only']}：收别人发的文本/文件，不执行远程命令`,
+      available: `${PRESENCE_NAMES.available}：收文本/文件，并允许执行远程命令（仅本机能开）`,
     };
     for (const btn of presenceSwitchEl.children) btn.title = titles[btn.dataset.value] || '';
     $('presence-switch').appendChild(presenceSwitchEl);
   }
 
-  // 头部副标题只放「身份/网络」信息；能力（收文本/收文件/可执行）已在左栏设备副标题展示，
-  // 这里不再重复（去重：2026-12-07）
-  const meta = [
-    dev.hostname ? `主机 ${dev.hostname}` : '',
-    dev.remoteIp ? `IP ${dev.remoteIp}` : '',
-    dev.agentVer ? `agent ${dev.agentVer}` : '',
-  ].filter(Boolean);
+  // 头部副标题只放主机名（IP/agent 版本属工程信息，收进 ⚙️ 菜单，不再怼脸）
+  const meta = [dev.hostname ? `主机 ${dev.hostname}` : ''].filter(Boolean);
   $('cur-device-meta').textContent = meta.join(' · ');
 
   // 接单状态徽标
   const presenceBadge = $('cur-presence-badge');
   const presence = dev.online ? dev.presence || 'receive-only' : 'offline';
   presenceBadge.classList.remove('hidden');
-  if (presence === 'available') {
-    presenceBadge.textContent = '⚡ 允许远程';
+  if (dev.cached) {
+    // 缓存快照环境：不显示实时接单状态，避免与「本机」标签自相矛盾（G8）
+    presenceBadge.classList.add('hidden');
+  } else if (presence === 'available') {
+    presenceBadge.textContent = presenceLabel('available');
     presenceBadge.className = 'tag tag-exec';
   } else if (presence === 'paused') {
-    presenceBadge.textContent = '📤 仅发送';
+    presenceBadge.textContent = presenceLabel('paused');
     presenceBadge.className = 'tag tag-paused';
   } else if (presence === 'offline') {
     // 离线时不再重复显示「离线」——上方状态徽标已经表达过
     presenceBadge.classList.add('hidden');
   } else {
-    presenceBadge.textContent = '🛡️ 可收发';
+    presenceBadge.textContent = presenceLabel('receive-only');
     presenceBadge.className = 'tag tag-safe';
   }
 
@@ -1087,21 +1118,26 @@ function renderWorkspaceHead() {
   renderSettingsMenu();
 }
 
-/** 本机切换接单状态（📤 仅发送 / 🛡️ 可收发 / ⚡ 允许远程，ttlMinutes:0 持久生效，随时可切回） */
-const PRESENCE_LABEL = {
-  paused: '📤 仅发送',
-  'receive-only': '🛡️ 可收发',
-  available: '⚡ 允许远程',
+/** 接单状态三态：全库唯一名字来源（仅发送 / 可收发 / 允许远程），任何文案不得另造叫法 */
+const PRESENCE_NAMES = {
+  paused: '仅发送',
+  'receive-only': '可收发',
+  available: '允许远程',
 };
-const PRESENCE_DONE = {
-  paused: '已切换为「仅发送」：不收别人发来的内容，自己仍可向外发',
-  'receive-only': '已切换为「可收发」：收文本/文件，不执行远程命令',
-  available: '已切换为「允许远程」：可执行远程命令，随时可切回',
+const PRESENCE_EMOJI = { paused: '📤', 'receive-only': '🛡️', available: '⚡' };
+const presenceLabel = (mode) => `${PRESENCE_EMOJI[mode] || ''} ${PRESENCE_NAMES[mode] || mode}`;
+
+/** 切换后的说明（不重复引用名字以外的叫法） */
+const PRESENCE_DETAIL = {
+  paused: '不收别人发来的内容，自己仍可向外发',
+  'receive-only': '收文本/文件，不执行远程命令',
+  available: '可执行远程命令，随时可切回',
 };
+const presenceDoneText = (mode) => `已切换为「${PRESENCE_NAMES[mode] || mode}」：${PRESENCE_DETAIL[mode] || ''}`;
 
 async function setPresence(mode) {
   const dev = store.selectedDevice();
-  if (!dev || !PRESENCE_LABEL[mode]) return;
+  if (!dev || !PRESENCE_NAMES[mode]) return;
   if ((dev.presence || 'receive-only') === mode) return;
   try {
     const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/presence`, {
@@ -1112,7 +1148,7 @@ async function setPresence(mode) {
     renderWorkspaceHead();
     renderDevices();
     renderComposerMode();
-    toast(PRESENCE_DONE[data.presence] || PRESENCE_DONE[mode], 'info');
+    toast(presenceDoneText(data.presence || mode), 'info');
   } catch (err) {
     toast(err.message, 'error');
     renderWorkspaceHead();
@@ -1152,7 +1188,7 @@ function renderPendingFiles() {
   const files = store.state.pendingFiles || [];
   box.innerHTML = '';
   if (!files.length) {
-    box.appendChild(el('div', { class: 'muted small-text pad', text: '还没有待发送的文件：点「＋ 选择文件」，或把文件拖进来 / Ctrl+V 粘贴' }));
+    box.appendChild(el('div', { class: 'muted small-text pad', text: '还没有待发送的文件：点「📎 添加文件」，或把文件拖进来 / Ctrl+V 粘贴' }));
   } else {
     files.forEach((f, idx) => {
       const row = el('div', { class: 'pending-file-item' });
@@ -1166,6 +1202,7 @@ function renderPendingFiles() {
       del.onclick = () => {
         store.state.pendingFiles.splice(idx, 1);
         renderPendingFiles();
+        renderComposerMode();
       };
       row.appendChild(del);
       box.appendChild(row);
@@ -1191,9 +1228,22 @@ async function sendPendingFiles() {
   if (!dev) return toast('请先在左侧选择设备', 'error');
   const files = [...(store.state.pendingFiles || [])];
   if (!files.length) return;
-  store.state.pendingFiles = [];
+  if (store.state.readonly) return toast('当前是缓存快照，发送不了：切回实时后重试', 'error');
+  // 逐个上传，失败的留在待发列表里可重试；不再「先清空再上传」导致选择丢失
+  const failed = [];
+  for (const file of files) {
+    const dest = store.state.composerSettings.destPath ? joinRemote(store.state.composerSettings.destPath, file.name) : file.name;
+    try {
+      await uploadFile(file, dest);
+    } catch (err) {
+      failed.push(file);
+      toast(`${file.name}: ${err.message}`, 'error');
+    }
+  }
+  store.state.pendingFiles = failed;
   renderPendingFiles();
-  await sendFiles(files, store.state.composerSettings.destPath);
+  if (failed.length) toast(`${failed.length} 个文件没发出去，已保留在待发列表，可重试`, 'error');
+  renderComposerMode();
 }
 
 function renderViewSwitch() {
@@ -1220,14 +1270,18 @@ function renderComposerMode() {
     store.state.execMode = 'text';
   }
   const mode = store.state.execMode;
+  // 文本/文件通道对所有人常驻；只有 PS/CMD 这批依赖「允许远程」的 Tab 才按 canExec 隐藏
   for (const btn of modeSwitchEl.children) {
     const v = btn.dataset.value;
-    btn.classList.toggle('hidden', !canExec);
+    const execTab = v === 'powershell' || v === 'cmd';
+    btn.classList.toggle('hidden', execTab && !canExec);
     btn.classList.toggle('active', v === mode);
   }
-  // 没有任何可执行模式时，整条分段控件隐藏（普通用户只看到输入框）
   const wrap = $('mode-switch');
-  if (wrap) wrap.classList.toggle('hidden', !canExec || !modeSwitchEl.children.length);
+  if (wrap) {
+    const visibleCount = [...modeSwitchEl.children].filter((b) => !b.classList.contains('hidden')).length;
+    wrap.classList.toggle('hidden', visibleCount === 0);
+  }
 
   const isExec = mode === 'powershell' || mode === 'cmd';
   const blockedByPaused = devOnline && devPresence === 'paused';
@@ -1243,19 +1297,25 @@ function renderComposerMode() {
   $('timeout-row')?.classList.toggle('hidden', !isExec);
 
   const warn = $('cmd-warn');
-  if (warn) warn.classList.toggle('show', blockedByPaused);
+  if (warn) {
+    warn.classList.toggle('show', blockedByPaused);
+    // 三段式：发生了什么 + 为什么 + 怎么办（名字统一取自 PRESENCE_NAMES）
+    if (blockedByPaused) {
+      warn.textContent = `这台设备是「${PRESENCE_NAMES.paused}」状态，收不到你发的内容；要发的话，需在它自己的页面上切到「${PRESENCE_NAMES['receive-only']}」`;
+    }
+  }
   $('btn-quick-enable-exec')?.classList.add('hidden');
 
   $('composer-hint').textContent = store.state.readonly
-    ? '📴 当前是「本机缓存」环境，只能看历史；切回实时环境后才能发送'
+    ? '📴 当前查看的是缓存快照，只能看历史；切回实时后才能发送'
     : isMobileDev
     ? '📱 手机端仅支持收发文本与文件，不支持远程执行命令'
     : blockedByPaused
-      ? '对方当前为「仅发送」：它不收任何内容；要给它发东西，需在它自己网页上切到「可收发」'
+      ? `这台设备是「${PRESENCE_NAMES.paused}」状态，收不到内容；需在它自己的页面上切到「${PRESENCE_NAMES['receive-only']}」`
       : isExec
-        ? '命令发给被控端的 shell · Enter 执行 · Shift+Enter 换行'
+        ? '命令会在这台设备上执行 · Enter 执行 · Shift+Enter 换行'
         : hasAttachments
-          ? 'Enter 直接发送（文字 + 附件一起发）· 拖拽或 Ctrl+V 可继续添加'
+          ? 'Enter 发送（文字和附件一起发）· 继续拖入或粘贴可添加文件'
           : 'Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送';
   $('composer-text').placeholder = isExec
     ? mode === 'cmd'
@@ -1354,10 +1414,27 @@ function renderTimeline() {
   renderParticipants(messages);
   box.innerHTML = '';
   if (!messages.length) {
+    const loadErr = messageLoadErrors.get(dev.deviceId);
+    if (loadErr) {
+      // 弱网/失败：明确说「没加载出来」并给重试，绝不伪装成「没有记录」
+      const retry = el('button', { class: 'btn btn-secondary small', type: 'button', text: '重试' });
+      retry.onclick = async () => {
+        await loadMessages(dev.deviceId);
+        renderTimeline();
+      };
+      box.appendChild(
+        el('div', { class: 'timeline-empty muted small-text' }, [
+          el('div', { text: '聊天记录加载失败' }),
+          el('div', { text: `原因：${loadErr}。检查网络后点重试。` }),
+          retry,
+        ])
+      );
+      return;
+    }
     box.appendChild(
       el('div', { class: 'timeline-empty muted small-text' }, [
         el('div', { text: '还没有往来记录' }),
-        el('div', { text: '发一条文本，或把文件拖进来；被控端主动上报的内容也会出现在这里。' }),
+        el('div', { text: '发一条文本，或把文件拖进来。' }),
       ])
     );
     return;
@@ -1457,14 +1534,19 @@ function renderMessage(msg) {
   const sname = el('div', { class: 'bubble-sender' });
   sname.append(
     el('span', { class: 'name', text: sender.name || '匿名' }),
+    // 身份标签：设备/访客/已验证（不再出现「账号」这类去账号化前的旧词）
     el('span', {
-      text: sender.trust === 'guest' ? '访客' : sender.trust === 'device' ? '设备' : '账号',
+      text: sender.trust === 'guest' ? '访客' : sender.trust === 'device' ? '设备' : sender.trust === 'verified' ? '已验证' : '系统',
     })
   );
   bubble.appendChild(sname);
   bubble.appendChild(el('div', { class: 'bubble-text', text: msg.data?.text || '' }));
   const foot = el('div', { class: 'bubble-foot muted small-text' });
-  foot.append(el('span', { text: fmtTime(msg.ts) }), el('span', { text: msg.actor || '' }));
+  // 脚注只留「我/对方」：解析不出人话名字时退回当前会话设备名，原始 actor 串收进 title，不再直接渲染
+  const who = outbound ? '我' : displaySenderName(sender, dev);
+  foot.append(el('span', { text: fmtTime(msg.ts) }), el('span', { text: who, title: msg.actor || '' }));
+  // 离线手机的文本会先暂存：诚实标注「已暂存」，不伪装成已送达
+  if (msg.data?.mobileStaged) foot.append(el('span', { class: 'delivery-queued', text: '🕘 已暂存，待手机查看' }));
   const copy = el('button', { class: 'icon-btn tiny', type: 'button', title: '复制文本', text: '⧉' });
   copy.onclick = async () => toast((await copyText(msg.data?.text || '')) ? '已复制' : '复制失败', 'info');
   foot.appendChild(copy);
@@ -1490,15 +1572,26 @@ function scrollTimelineToBottom() {
 async function sendComposer() {
   const dev = store.selectedDevice();
   if (!dev) return toast('请先选择设备', 'error');
+  // 守卫前置：只读快照 / 对方「仅发送」时，Enter 与按钮同样禁止（不再等后端报错）
+  if (store.state.readonly) {
+    return toast('当前是缓存快照，发送不了：切回实时后重试', 'error');
+  }
+  const devPresence = dev.presence || 'receive-only';
+  if (dev.online && devPresence === 'paused') {
+    return toast(`这台设备是「${PRESENCE_NAMES.paused}」状态，收不到内容：等它切到「${PRESENCE_NAMES['receive-only']}」再发`, 'error');
+  }
   const isExec = store.state.execMode === 'powershell' || store.state.execMode === 'cmd';
   const text = $('composer-text').value;
   const files = store.state.pendingFiles || [];
 
   if (isExec) {
     if (!text.trim()) return;
-    await runExec(text, store.state.execMode, Number($('composer-timeout')?.value) || 30000, store.state.composerSettings.workDir);
-    $('composer-text').value = '';
-    autoGrow();
+    const ok = await runExec(text, store.state.execMode, Number($('composer-timeout')?.value) || 30000, store.state.composerSettings.workDir);
+    // 只有执行成功才清空输入：失败保留命令，方便改完重试（不再二次惩罚）
+    if (ok) {
+      $('composer-text').value = '';
+      autoGrow();
+    }
     return;
   }
 
@@ -1524,18 +1617,24 @@ async function sendComposer() {
 
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
   const dev = store.selectedDevice();
-  if (!dev) return toast('请先选择设备', 'error');
-  if (!(dev.capabilities || []).includes('exec')) {
-    return toast('这台设备未开启执行器（安装时未勾选）', 'error');
+  if (!dev) {
+    toast('请先选择设备', 'error');
+    return false;
   }
-  if (!script.trim()) return;
+  if (!(dev.capabilities || []).includes('exec')) {
+    toast('这台设备未开启执行器（安装时未勾选）', 'error');
+    return false;
+  }
+  if (!script.trim()) return false;
   try {
     await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/exec`, {
       method: 'POST',
       body: JSON.stringify({ shell, script, timeoutMs, workDir }),
     });
+    return true;
   } catch (err) {
     toast(err.message, 'error');
+    return false;
   }
 }
 
@@ -1651,7 +1750,7 @@ function renderDbTable() {
 
   const titles = { files: '📁 远程文件', transfers: '⇄ 传输记录', commands: '⚡ 命令历史' };
   const descs = {
-    files: '点文件夹进入下一级；支持搜索、类型筛选与多选批量拉取。',
+    files: '点文件夹进入下一级；支持搜索、类型筛选与多选批量下载。',
     transfers: '这台设备的全部传输历史，含大小、状态与时间。',
     commands: '在这台设备上执行过的命令，可一键重跑。',
   };
@@ -1688,7 +1787,7 @@ function renderDbTable() {
       const nameCell = el('div', { class: 'name-cell' });
       nameCell.append(el('span', { text: t.direction === 'download' ? '⬇' : '⬆' }), el('span', { class: 'name-text', text: t.filename || '(未命名)' }));
       tr.appendChild(el('td', {}, nameCell));
-      tr.appendChild(el('td', {}, el('span', { class: 'n-pill p-blue', text: t.direction === 'download' ? '拉取' : '推送' })));
+      tr.appendChild(el('td', {}, el('span', { class: 'n-pill p-blue', text: t.direction === 'download' ? '下载' : '发送' })));
       tr.appendChild(el('td', { class: 'muted small-text', text: fmtBytes(t.size || 0) }));
       tr.appendChild(el('td', { class: 'muted small-text', text: fmtDateTime(t.createdAt) }));
       const st = stMap[t.status] || ['p-stone', t.status || '-'];
@@ -1880,10 +1979,10 @@ function bindNotionTable() {
         });
         ok += 1;
       } catch (err) {
-        toast(`${name} 拉取失败：${err.message}`, 'error');
+        toast(`${name} 下载失败：${err.message}`, 'error');
       }
     }
-    if (ok) toast(`已开始回传 ${ok} 个文件，完成后在「传输记录」保存`, 'info');
+    if (ok) toast(`已开始下载 ${ok} 个文件，完成后在「传输记录」保存`, 'info');
     browseSelected.clear();
     renderBrowse();
   });
@@ -1967,7 +2066,7 @@ function renderBrowse() {
             method: 'POST',
             body: JSON.stringify({ srcPath: joinRemote(path, f.name) }),
           });
-          toast('已开始回传，完成后在「传输记录」保存', 'info');
+          toast('已开始下载，完成后在「传输记录」保存', 'info');
         } catch (err) {
           toast(err.message, 'error');
         }
@@ -2407,7 +2506,7 @@ function openEnableReceive() {
   $('enable-receive-status').classList.add('hidden');
   $('enable-receive-desc').textContent = needsSelfRegister()
     ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。重新登记一次即可恢复收发。'
-    : '这台电脑现在只能向外发，不收东西。装上本机组件（一次性，无需账号）即可接收文本、文件与远程命令。';
+    : '这台电脑现在只能向外发，不收东西。装上本机组件（一次性，无需注册）即可接收文本、文件与远程命令。';
   $('btn-enable-download').textContent = needsSelfRegister() ? '⬇️ 重新登记本机' : '⬇️ 下载本机组件';
   // 组件装完会自动上线：轻量轮询，命中即静默刷新
   clearInterval(enableReceiveTimer);
@@ -2527,7 +2626,7 @@ $('btn-presence-off').onclick = async () => {
     store.upsertDevice({ ...dev, presence: data.presence, presenceExpiresAt: data.expiresAt });
     renderWorkspaceHead();
     renderDevices();
-    toast(`已替 ${dev.label || dev.deviceId} 切回「仅收发文本/文件」`, 'info');
+    toast(`已替 ${dev.label || dev.deviceId} 切回「可收发」`, 'info');
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -2618,20 +2717,21 @@ $('btn-composer-file').onclick = () => $('composer-file').click();
 $('btn-pick-files').onclick = () => $('composer-file').click();
 $('btn-send-files').onclick = () => sendPendingFiles();
 
-/** 拖拽/粘贴进来的文件：文件模式收进待发列表，文本模式立刻发送 */
-function handleIncomingFiles(files, destDir) {
-  if (store.state.execMode === 'file') {
-    addPendingFiles(files);
+/** 拖拽/粘贴进聊天区的文件：默认进待发列表复核；只有拖到文件列表区（list-view）才立即上传 */
+function handleIncomingFiles(files, destDir, { immediate = false } = {}) {
+  if (immediate) {
+    sendFiles(files, destDir);
     return;
   }
-  sendFiles(files, destDir);
+  addPendingFiles(files);
 }
 // 便于自动化验收：暴露统一的"收到文件"入口（网页行为与拖拽/粘贴完全一致）
 window.__handleFiles = (files) => handleIncomingFiles(files, store.state.composerSettings.destPath);
 
 $('composer-file').onchange = () => {
+  // 选文件一律先进待发列表：用户可以看到、移除、确认后再发（不再选完立即上传）
   const files = Array.from($('composer-file').files || []);
-  if (files.length) handleIncomingFiles(files, store.state.composerSettings.destPath);
+  if (files.length) addPendingFiles(files);
   $('composer-file').value = '';
 };
 
@@ -2692,7 +2792,6 @@ if (uploadBtn) uploadBtn.onclick = () => $('composer-file')?.click();
 // 全区拖拽 / 粘贴
 bindDropAndPaste($('chat-view'), (files) => handleIncomingFiles(files, store.state.composerSettings.destPath));
 bindDropAndPaste($('browse-drop'), (files) => sendFiles(files, store.state.browsePath), { pasteTarget: null });
-
 // ---------------------------------------------------------------- 渲染汇总
 
 function renderAll() {

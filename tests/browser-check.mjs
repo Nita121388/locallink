@@ -292,12 +292,12 @@ try {
   const menuState = await evaluate(`(() => {
     const menu = document.getElementById('settings-menu');
     const sshBtn = document.getElementById('btn-ssh-admin');
-    const tip = sshBtn?.querySelector('.settings-tooltip');
+    const sub = sshBtn?.querySelector('.settings-item-sub');
     return {
       open: !menu.classList.contains('hidden'),
       sshInsideMenu: !!sshBtn && menu.contains(sshBtn),
       sshVisible: !!sshBtn && !sshBtn.classList.contains('hidden'),
-      tooltip: tip ? tip.textContent.trim() : '',
+      tooltip: sub ? sub.textContent.trim() : '',
       hasRandomAvatar: !!document.getElementById('btn-random-avatar'),
       hasName: (document.getElementById('settings-name').textContent || '').length > 0,
       logoutHidden: document.getElementById('btn-admin-logout').classList.contains('hidden'),
@@ -319,8 +319,8 @@ try {
   check('工作区头部不再平铺换名按钮', menuState.headerHasRename === false);
   check('「🔑 认证管理员」收在二级菜单内（不在顶栏平铺）', menuState.sshInsideMenu && menuState.sshVisible);
   check(
-    '「🔑 认证管理员」有清晰中文 Tooltip（仅面向有 SSH 免密权限的运维人员）',
-    /仅拥有中心服务器 SSH 免密登录权限的运维人员使用/.test(menuState.tooltip),
+    '「🔑 认证管理员」有一行面向运维人员的副标题（长 Tooltip 已收敛）',
+    /面向服务器运维人员/.test(menuState.tooltip),
     menuState.tooltip.slice(0, 40)
   );
   check('非管理员时菜单显示「认证管理员」而不显示「退出管理员」', menuState.logoutHidden === true);

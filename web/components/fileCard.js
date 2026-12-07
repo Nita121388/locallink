@@ -9,6 +9,17 @@ const statusText = {
   done: '已完成',
   error: '失败',
 };
+/** 脚注署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
+function fileFootActor(msg) {
+  if (msg.direction === 'outbound') return '我';
+  if (msg.sender?.name) return msg.sender.name;
+  const actor = String(msg.actor || '');
+  if (!actor || actor === 'system') return '系统';
+  if (actor.startsWith('device:')) return '对方';
+  if (actor.startsWith('guest:')) return '访客';
+  return actor;
+}
+
 const transferStatusText = {
   staging: '暂存中',
   transferring: '传输中',
@@ -79,16 +90,19 @@ function openLightbox(url) {
   if (!box || !img) return;
   img.src = url;
   box.classList.remove('hidden');
+  // Esc 关闭：用命名监听器，关闭时移除，避免覆盖别处的 document.onkeydown（且不再泄漏监听器）
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
   const close = () => {
     box.classList.add('hidden');
     img.src = '';
+    document.removeEventListener('keydown', onKey);
   };
+  document.addEventListener('keydown', onKey);
   box.onclick = close;
   const btn = document.getElementById('v2-lightbox-close');
   if (btn) btn.onclick = close;
-  document.onkeydown = (e) => {
-    if (e.key === 'Escape') close();
-  };
 }
 
 
@@ -226,7 +240,7 @@ export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
   if (d.errorMsg) metaBits.push(`${d.errorCode || 'E_ERROR'}: ${d.errorMsg}`);
   if (d.finalPath) metaBits.push(d.finalPath);
   card.appendChild(el('div', { class: 'file-meta muted small-text', text: metaBits.filter(Boolean).join(' · ') }));
-  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${msg.actor || ''}` }));
+  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${fileFootActor(msg)}` }));
   return card;
 }
 

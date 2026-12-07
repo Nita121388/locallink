@@ -49,8 +49,7 @@
           <div class="settings-section">
             <button id="btn-ssh-admin" class="settings-item admin-entry" type="button">
               <span class="settings-item-title">🔑 认证管理员</span>
-              <span class="settings-item-sub">通过服务器 SSH 免密权限认证</span>
-              <span class="settings-tooltip" role="tooltip">仅拥有中心服务器 SSH 免密登录权限的运维人员使用。验证一次后本浏览器 1 年免密保持管理员身份，可管理全部设备与服务端全局存储。普通用户日常发消息、传文件或管理本机无需操作。</span>
+              <span class="settings-item-sub">面向服务器运维人员，验证一次长期有效</span>
             </button>
             <button id="btn-admin-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
             <!-- v2-personal:begin -->
@@ -116,13 +115,13 @@
     <section class="workspace" id="workspace">
       <div id="drag-overlay" class="drag-overlay">
         <div class="drag-emoji">📂</div>
-        <div class="drag-title">松手即传给 <span id="drag-target-name">当前设备</span></div>
-        <div class="drag-sub">局域网直连 · 极速传输</div>
+        <div class="drag-title">松手即发送给 <span id="drag-target-name">当前设备</span></div>
       </div>
 
       <div id="no-device-hint" class="empty-state">
         <h3>还没有设备</h3>
-        <p class="muted small-text">直接发文本、传文件即可；想让这台电脑收文件时，再在输入区点「🛡️ 可收发」。</p>
+        <p class="muted small-text">让另一台电脑或手机加入这个网，就能互相收发文件、文本，并让它在那边执行命令。</p>
+        <button class="btn btn-primary" type="button" onclick="(document.getElementById('v2-sidebar-add') || document.getElementById('btn-guest-join') || document.getElementById('btn-add-self'))?.click()">➕ 添加设备</button>
       </div>
 
       <div id="device-view" class="device-view hidden">
@@ -135,7 +134,7 @@
                 <span id="cur-device-name" class="main-title">—</span>
                 <span id="badge-local" class="tag tag-self hidden">本机</span>
                 <span id="cur-device-badge" class="tag tag-offline">离线</span>
-                <span id="cur-presence-badge" class="tag tag-safe">仅收件</span>
+                <span id="cur-presence-badge" class="tag tag-safe">可收发</span>
               </div>
               <div id="cur-device-meta" class="main-sub"></div>
             </div>
@@ -146,7 +145,7 @@
             <!-- v2-personal:end -->
             <div id="view-switch"></div>
             <div id="presence-switch" class="hidden"></div>
-            <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「仅收发文本/文件」（安全阀，不能替对方开启执行）">关闭执行</button>
+            <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「可收发」（安全阀，不能替对方开启执行）">关闭执行</button>
             <button id="btn-remove-device" class="btn btn-danger small hidden">移除设备</button>
           </div>
         </div>
@@ -164,19 +163,19 @@
           <div id="timeline" class="timeline"></div>
           <div class="composer-wrap">
             <div id="cmd-warn" class="cmd-warn">
-              <span>🛡️ 当前设备处于「仅收发」安全模式，无法执行远程命令。</span>
+              <span>🛡️ 这台设备只收内容，不能执行远程命令。</span>
               <button id="btn-quick-enable-exec" class="btn btn-secondary small hidden" type="button">开启「允许远程命令」</button>
             </div>
             <div class="composer-toolbar">
               <div id="mode-switch"></div>
               <div class="quick-chips">
-                <button id="btn-composer-file" class="chip-btn" title="选择文件发送">📎 添加文件</button>
+                <button id="btn-composer-file" class="chip-btn" title="添加文件">📎 添加文件</button>
               </div>
             </div>
             <div id="composer-file-zone" class="composer-file-zone hidden">
               <div id="pending-file-list" class="pending-file-list"></div>
               <div class="pending-file-actions">
-                <button id="btn-pick-files" class="btn btn-secondary small" type="button">＋ 选择文件</button>
+                <button id="btn-pick-files" class="btn btn-secondary small" type="button">＋ 添加文件</button>
                 <span id="pending-file-hint" class="muted small-text">也可以把文件拖进来或 Ctrl+V 粘贴</span>
                 <span class="grow"></span>
                 <button id="btn-send-files" class="btn btn-primary small" type="button" disabled>发送</button>
@@ -206,7 +205,7 @@
               <div class="notion-title-row">
                 <h1 class="notion-h1" id="v2-notion-title">📁 远程文件</h1>
                 <div class="notion-actions">
-                  <button id="v2-btn-upload" class="btn btn-primary small" type="button">＋ 传入文件</button>
+                  <button id="v2-btn-upload" class="btn btn-primary small" type="button">＋ 添加文件</button>
                 </div>
               </div>
               <div class="notion-desc" id="v2-notion-desc">点文件夹进入下一级；搜索与类型筛选可即时过滤。</div>
@@ -259,7 +258,7 @@
               <div class="notion-tfoot" id="v2-table-foot">共 0 项</div>
               <div id="v2-bulk-bar" class="bulk-bar">
                 <span id="v2-bulk-count">已选 0 项</span>
-                <button class="bulk-btn" id="v2-bulk-download" type="button">⬇ 批量拉取到本机</button>
+                <button class="bulk-btn" id="v2-bulk-download" type="button">⬇ 批量下载到本机</button>
                 <button class="bulk-btn" id="v2-bulk-copy" type="button">📋 复制路径</button>
                 <button class="bulk-btn" id="v2-bulk-clear" type="button">取消</button>
               </div>
@@ -333,7 +332,7 @@
       </select>
     </label>
     <button id="v2-emergency-exec-off" class="btn btn-danger-soft v2-m-btn" type="button">🛑 紧急关闭本机远程执行</button>
-    <button id="v2-register-mobile" class="btn btn-secondary v2-m-btn" type="button">📱 把本浏览器登记为手机设备（仅收发）</button>
+    <button id="v2-register-mobile" class="btn btn-secondary v2-m-btn" type="button">📱 把本浏览器登记为手机设备（可收发）</button>
     <p class="muted small-text">在浏览器菜单选「添加到主屏幕」即可像 App 一样使用；手机不可被远程执行命令。</p>
   </section>
 </div>
@@ -355,7 +354,7 @@
     <div class="modal-body">
       <div class="grid-2">
         <div class="stat-card">
-          <h4>💻 被控机本地占用</h4>
+          <h4>💻 这台电脑的占用</h4>
           <div id="ds-agent-block" class="storage-body"></div>
         </div>
         <div class="stat-card">
@@ -365,12 +364,12 @@
       </div>
       <div class="clean-checks">
         <div class="check-title">勾选要清理的项目：</div>
-        <label class="check-row"><input id="ds-clean-messages" type="checkbox" /><div><strong>清空聊天记录</strong><div class="check-sub">原子压缩 messages.jsonl，不影响本地文件</div></div></label>
+        <label class="check-row"><input id="ds-clean-messages" type="checkbox" /><div><strong>清空聊天记录</strong><div class="check-sub">不影响对方电脑上的文件</div></div></label>
         <label class="check-row"><input id="ds-clean-staging" type="checkbox" /><div><strong>释放服务端暂存</strong><div class="check-sub">跳过传输中任务，只释放可回收部分</div></div></label>
-        <label class="check-row"><input id="ds-clean-guests" type="checkbox" /><div><strong>清理访客隔离文件</strong><div class="check-sub">清理本机 guests/ 下未接受的文件</div></div></label>
-        <label class="check-row"><input id="ds-clean-inbox" type="checkbox" /><div><strong class="danger-text">清空本机 inbox 全部收件文件</strong><div class="check-sub">危险：不可恢复</div></div></label>
+        <label class="check-row"><input id="ds-clean-guests" type="checkbox" /><div><strong>清理访客待收文件</strong><div class="check-sub">清理访客发来但还没接收的文件</div></div></label>
+        <label class="check-row"><input id="ds-clean-inbox" type="checkbox" /><div><strong class="danger-text">清空收到的全部文件</strong><div class="check-sub">危险：不可恢复</div></div></label>
       </div>
-      <p class="muted small-text" style="margin:0;">默认不会删除被控机本地已落盘文件，除非你显式勾选对应项。</p>
+      <p class="muted small-text" style="margin:0;">默认不会删除这台电脑上已保存的文件，除非你显式勾选对应项。</p>
     </div>
     <div class="modal-foot">
       <button id="btn-device-storage-refresh" class="btn btn-secondary small" type="button">↻ 刷新</button>
@@ -407,7 +406,7 @@
     <div class="modal-body">
       <div id="fd-info" class="stat-card"></div>
       <label class="check-row"><input id="fd-del-staging" type="checkbox" checked /><div><strong>删除聊天记录 + 释放服务端暂存</strong><div class="check-sub">默认执行，安全无副作用</div></div></label>
-      <label class="check-row"><input id="fd-del-local" type="checkbox" /><div><strong class="danger-text" id="fd-del-local-label">同时删除被控机本地文件</strong><div class="check-sub">默认不勾选，防止误删重要资料</div></div></label>
+      <label class="check-row"><input id="fd-del-local" type="checkbox" /><div><strong class="danger-text" id="fd-del-local-label">同时删除对方电脑上的文件</strong><div class="check-sub">默认不勾选，防止误删重要资料</div></div></label>
     </div>
     <div class="modal-foot">
       <button id="btn-file-del-cancel" class="btn btn-secondary small" type="button">取消</button>
@@ -454,14 +453,13 @@
       <button id="btn-ssh-close" class="btn btn-ghost small" type="button">✕</button>
     </div>
     <div class="modal-body">
-      <p class="muted small-text" style="margin:0;">在已配好服务器 SSH 免密登录的终端粘贴下面这条命令回车即可（无需输入密码）。</p>
+      <p class="muted small-text" style="margin:0;">在已配置 SSH 免密的终端粘贴命令并回车，无需密码；提示 Permission denied 说明当前电脑没有管理员权限，日常收发无需认证。</p>
       <pre id="ssh-command" class="guide-cmd ssh-command">生成中…</pre>
       <div class="ssh-actions">
         <button id="btn-ssh-copy" class="btn btn-primary small" type="button">📋 一键复制</button>
         <button id="btn-ssh-renew" class="btn btn-secondary small" type="button">↻ 重新生成</button>
       </div>
       <div id="ssh-status" class="ssh-status">⏳ 正在生成一次性校验码…</div>
-      <p class="muted small-text" style="margin:0;">若提示 Permission denied，说明当前电脑没有管理员 SSH 权限；普通收发消息、传文件或管理本机无需认证。</p>
     </div>
     <div class="modal-foot">
       <button id="btn-ssh-cancel" class="btn btn-secondary small" type="button">关闭</button>

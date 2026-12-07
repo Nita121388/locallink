@@ -117,6 +117,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .status-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: var(--radius-pill);
   font-size: 12px; font-weight: 500; background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border);
+  /* design #13：窄屏顶栏胶囊被压成上下两行（“实时”/“连接”），禁止内部换行且不参与压缩 */
+  white-space: nowrap; flex: 0 0 auto;
 }
 .status-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse 2s infinite; }
 .status-pill.offline { background: var(--bg-subtle); color: var(--text-muted); border-color: var(--border); }
@@ -198,8 +200,15 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .btn-danger:hover, .btn.danger:hover { background: #fee4e2; }
 .btn-danger-solid { background: var(--red); color: #fff; }
 .btn-danger-solid:hover { background: #b91c1c; }
-.btn-ghost.btn-ghost, .btn.ghost { border-color: transparent; }
+/* 软底危险按钮（拒绝 / 紧急关闭）：与实心红区分，但必须保留红色警示语义（design #2） */
+.btn-danger-soft { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+.btn-danger-soft:hover:not(:disabled) { background: #fee4e2; }
+/* 修正：原选择器写成 .btn-ghost.btn-ghost（要求 class 出现两次，永不命中），导致 20+ 处 ghost 按钮无 hover 反馈（design #3） */
+.btn-ghost, .btn.ghost { background: transparent; border-color: transparent; }
+.btn-ghost:hover, .btn.ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
 .btn.small { padding: 4px 10px; font-size: 12px; }
+/* 图标型 ghost 小按钮（✕/➕/🔄）提升命中区，避免 ~22×20px 过小 */
+.btn-ghost.small { padding: 5px 8px; }
 .btn.full { width: 100%; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn:disabled:active { transform: none; }
@@ -315,6 +324,9 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .tag-self { background: var(--brand); color: #fff; }
 .tag-online { background: var(--green-soft); color: var(--green); }
 .tag-offline { background: var(--bg-subtle); color: var(--text-muted); }
+/* 设备行平台微标基础规格（design #5：原仅在 ≤768px 媒体查询有样式，桌面端无 font-size/行高） */
+.micro-tag { display: inline-flex; align-items: center; font-size: 11px; line-height: 16px; opacity: .85; flex: 0 0 auto; }
+.micro-tag.micro-cached { color: var(--text-secondary); background: var(--bg-subtle); border-radius: 6px; padding: 0 5px; }
 .tag-exec { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
 .tag-safe { background: var(--bg-subtle); color: var(--text-secondary); border-color: var(--border); }
 .tag-paused { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
@@ -347,9 +359,10 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .segmented button.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-xs); }
 .segmented button.active[data-value="available"] { background: var(--amber-soft); color: var(--amber); }
 .segmented button.active[data-value="paused"] { background: var(--brand-soft); color: var(--brand); }
-#presence-switch button[data-value="paused"] { color: var(--brand); }
+/* presence 三态：仅激活项带语义色，非激活统一次要色（design #9，原三色同亮看不出当前档） */
+#presence-switch button.active[data-value="paused"] { color: var(--brand); }
 .segmented.small button { padding: 4px 10px; font-size: 12px; }
-#presence-switch button[data-value="available"] { color: var(--amber); }
+#presence-switch button.active[data-value="available"] { color: var(--amber); }
 
 /* 存储占用胶囊 */
 .storage-capsule {
@@ -700,8 +713,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
   position: fixed; left: 50%; top: 66px; transform: translateX(-50%);
   background: #101828; color: #fff; padding: 8px 16px; border-radius: var(--radius-pill);
   font-size: 13px; font-weight: 500; z-index: 200; box-shadow: var(--shadow-sm);
-  animation: msgPop 0.25s var(--ease-spring); max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: msgPop 0.25s var(--ease-spring); max-width: min(560px, 80vw); white-space: normal; text-align: left; overflow-wrap: anywhere;
 }
+/* design #26：原 nowrap+ellipsis 会静默截断带路径/错误码的长错误，用户看不到真正原因 */
 .toast.hidden { animation: none; }
 .toast.error { background: #7f1d1d; }
 .toast.info { background: #101828; }
@@ -727,6 +741,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .btn-success:hover:not(:disabled) { background: #15803d; }
 .dot-gray { background: #d3d2ce; }
 .dot-amber { background: var(--amber); }
+/* 补缺失定义（design #4：v2.js 三处 dot-green 原渲染为 7px 透明点，看不出哪个环境实时） */
+.dot-green { background: var(--green); }
 
 /* ---------- 顶栏环境切换胶囊 ---------- */
 .env-switcher {

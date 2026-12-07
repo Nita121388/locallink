@@ -1,10 +1,29 @@
 /**
  * Codex / AGY 风格命令执行卡片（独立卡片，不互相覆盖）
  *
- * 默认展开规则：运行中 / 失败 / 超时 -> 展开；历史成功 -> 折叠。
- * 动作：复制命令、复制输出、重跑、折叠切换。
+ * 折叠规则（G6 安全优先）：所有输出默认折叠（运行中仅显示状态行）；
+ * 输出里命中敏感模式（token/密码/密钥）的行显示时打码，需点「👁」才看原文。
+ * 动作：复制命令、复制输出、重跑（执行中禁用）、折叠切换。
  */
-import { copyText, el, escapeHtml, fmtBytes, fmtTime, toast } from './ui.js';
+import { copyText, el, escapeHtml, fmtTime, toast } from './ui.js';
+
+// 敏感输出打码（G6：命令输出里常见 token/密码/密钥，默认不可见）
+const SENSITIVE_LINE = /(token|passw|secret|api[_-]?key)/i;
+const maskLine = (line) => {
+  const m = line.match(/^([^:=]{0,48}[:=])\s*(.+)$/);
+  return m ? `${m[1]} ***` : '***（敏感内容已隐藏）';
+};
+
+/** 输出区署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
+function actorLabel(msg) {
+  if (msg.direction === 'outbound') return '我';
+  if (msg.sender?.name) return msg.sender.name;
+  const actor = String(msg.actor || '');
+  if (!actor || actor === 'system') return '系统';
+  if (actor.startsWith('device:')) return '对方';
+  if (actor.startsWith('guest:')) return '访客';
+  return actor;
+}
 
 function statusOf(msg) {
   const d = msg.data || {};
@@ -27,8 +46,10 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
   const d = msg.data || {};
   const status = statusOf(msg);
   const exit = d.exitCode;
-  const shouldOpen =
-    status.cls === 'running' ? true : status.cls === 'done' ? false : true; // 失败/超时默认展开
+  // G6：输出一律默认折叠（运行中保留展开以便看到状态行，但没有输出内容）
+  const shouldOpen = status.cls === 'running';
+
+  const outputLines = [d.stdout, d.stderr].filter(Boolean).join('\n').split(/\r?\n/).filter((l) => l !== '').length;
 
   const card = el('div', {
     class: `exec-card ${status.cls}${compact ? ' compact' : ''}`,
@@ -48,6 +69,7 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
   if (d.durationMs != null) metaParts.push(`${d.durationMs}ms`);
   if (exit != null) metaParts.push(`exit ${exit}`);
   if (d.timedOut) metaParts.push('已强杀');
+  if (outputLines) metaParts.push(`输出 ${outputLines} 行`); // 折叠时也能看到有没有输出、有多少
   const meta = el('span', { class: 'exec-meta', text: metaParts.join(' · ') });
 
   const actions = el('div', { class: 'exec-actions' });
@@ -63,6 +85,13 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
     toast((await copyText(text)) ? '输出已复制' : '复制失败', 'info');
   };
   const rerun = el('button', { class: 'icon-btn', type: 'button', title: '重跑', text: '↻' });
+  // G3：执行中的命令不可重跑（避免并发重复执行高危命令）
+  if (status.cls === 'running') {
+    rerun.disabled = true;
+    rerun.title = '执行中，不能重跑';
+    rerun.style.opacity = '0.4';
+    rerun.style.cursor = 'not-allowed';
+  }
   rerun.onclick = (ev) => {
     ev.stopPropagation();
     onRerun?.({
@@ -100,19 +129,33 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
   if (infoBits.length) body.appendChild(el('div', { class: 'exec-inforow muted small-text', text: infoBits.join('  ·  ') }));
 
   if (d.errorMsg) body.appendChild(el('pre', { class: 'exec-stderr mono-text', text: `${d.errorCode || 'E_ERROR'}: ${d.errorMsg}` }));
-  if (status.cls === 'running') body.appendChild(el('div', { class: 'exec-running muted small-text', text: '执行中…（长脚本可点右上 ↻ 重跑或等待超时）' }));
-  if (d.stdout) {
-    body.appendChild(el('div', { class: 'exec-section-label', text: `stdout · ${fmtBytes(d.stdoutBytes || d.stdout.length)}` }));
-    body.appendChild(el('pre', { class: 'exec-stdout mono-text', text: d.stdout }));
-  }
-  if (d.stderr) {
-    body.appendChild(el('div', { class: 'exec-section-label', text: 'stderr' }));
-    body.appendChild(el('pre', { class: 'exec-stderr mono-text', text: d.stderr }));
-  }
+  if (status.cls === 'running') body.appendChild(el('div', { class: 'exec-running muted small-text', text: '执行中…（等待结果，超时将自动结束）' }));
+
+  // 输出渲染（带敏感打码 + 行数；G6：默认折叠，由头部 ▸ 展开）
+  const appendOutput = (label, raw, cls) => {
+    const lines = String(raw).split(/\r?\n/);
+    const hasSensitive = lines.some((l) => SENSITIVE_LINE.test(l));
+    const shown = hasSensitive ? lines.map(maskLine).join('\n') : raw;
+    const head = el('div', { class: 'exec-section-label' });
+    head.append(el('span', { text: `${label} · ${lines.filter((l) => l !== '').length} 行` }));
+    if (hasSensitive) {
+      const reveal = el('button', { class: 'icon-btn tiny', type: 'button', title: '显示原文（可能含敏感信息）', text: '👁', 'aria-label': '显示原文' });
+      reveal.onclick = (ev) => {
+        ev.stopPropagation();
+        pre.textContent = raw;
+        reveal.remove();
+      };
+      head.append(el('span', { class: 'muted small-text', text: '已隐藏疑似密钥/密码' }), reveal);
+    }
+    const pre = el('pre', { class: `${cls} mono-text`, text: shown });
+    body.append(head, pre);
+  };
+  if (d.stdout) appendOutput('stdout', d.stdout, 'exec-stdout');
+  if (d.stderr) appendOutput('stderr', d.stderr, 'exec-stderr');
   if (!d.stdout && !d.stderr && !d.errorMsg && status.cls !== 'running') {
     body.appendChild(el('div', { class: 'muted small-text', text: '（无输出）' }));
   }
-  body.appendChild(el('div', { class: 'exec-foot muted small-text', text: `${fmtTime(msg.ts)} · ${msg.actor || ''}` }));
+  body.appendChild(el('div', { class: 'exec-foot muted small-text', text: `${fmtTime(msg.ts)} · ${actorLabel(msg)}` }));
   card.appendChild(body);
 
   toggle.onclick = (ev) => {

@@ -1635,8 +1635,8 @@ try {
     // 设计 08 §3.1：管理员认证必须收进 ⚙️ 二级菜单（主界面零打扰），不得顶栏平铺
     assert.ok(html.includes('btn-settings'), '顶栏应有 ⚙️ 二级菜单入口');
     assert.ok(html.includes('settings-menu'), '应有 ⚙️ 下拉菜单容器');
-    assert.ok(html.includes('settings-tooltip'), '「🔑 认证管理员」应有中文 Tooltip');
-    assert.ok(html.includes('仅拥有中心服务器 SSH 免密登录权限的运维人员使用'), 'Tooltip 应说明仅面向有 SSH 免密权限的运维人员');
+    assert.ok(html.includes('面向服务器运维人员'), '「🔑 认证管理员」应有一行面向运维人员的副标题（长 Tooltip 已收敛）');
+    assert.ok(!html.includes('settings-tooltip'), '长 Tooltip 已移除，不得回退');
     assert.ok(html.includes('ssh-auth-overlay'), '应有 SSH 认证弹窗');
     assert.ok(html.includes('ssh-command'), '认证弹窗应展示 SSH 命令');
     const topbarStart = html.indexOf('<header class="topbar"');
