@@ -1006,12 +1006,17 @@ function mountAddDevice() {
 
 function openAddDeviceModal() {
   const overlay = $('v2-add-device-overlay');
+  const trigger = document.activeElement;
   overlay.classList.remove('hidden');
+  overlay._restoreFocus = () => { if (trigger && document.contains(trigger)) trigger.focus(); };
   renderAddDeviceModal('desktop');
+  overlay.querySelector('button:not(.hidden), input:not(.hidden)')?.focus();
 }
 
 function closeAddDeviceModal() {
-  $('v2-add-device-overlay').classList.add('hidden');
+  const overlay = $('v2-add-device-overlay');
+  overlay.classList.add('hidden');
+  overlay._restoreFocus?.();
   clearInterval(qrTimer);
   qrTimer = null;
 }
@@ -1079,7 +1084,7 @@ async function createQr(qrBox, meta) {
     });
     meta.append(
       countdown,
-      el('div', { class: 'qr-lead', text: '用手机相机扫码，直接连入我的云端' }),
+      el('div', { class: 'qr-lead', text: '用手机相机扫码，直接连入我的设备网' }),
       el('div', { class: 'qr-badges' },
         el('span', { class: 'tag tag-online', text: '扫码即连' }),
         el('span', { class: 'tag tag-safe', text: '免装 App' }),
@@ -1429,7 +1434,7 @@ function mountCloudJump() {
   const btn = el('button', {
     class: 'env-cloud-jump',
     type: 'button',
-    title: `打开我的云端 ${target}（过门禁 / 主口令认领）`,
+    title: `打开我的设备网 ${target}（过门禁 / 主口令认领）`,
     text: '🏠 去我的云端 ↗',
     onclick: () => {
       window.location.href = target;

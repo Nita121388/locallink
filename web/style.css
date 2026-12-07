@@ -16,7 +16,7 @@
 
   --text-primary: #1f1f1f;
   --text-secondary: #5c5b57;
-  --text-muted: #91908b;
+  --text-muted: #706f6b; /* R9：原 #91908b 对白底 3.2:1 不达 AA 4.5:1，加深至 ~5:1 */
 
   --brand: #2563eb;
   --brand-hover: #1d4ed8;

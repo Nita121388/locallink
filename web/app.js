@@ -65,6 +65,7 @@ function classifyError(err) {
     return { reason: '连不上服务器', next: '检查网络后重试' };
   }
   if (/\b401\b|会话已失效|unauthorized/i.test(m)) return { reason: '登录状态已过期', next: '刷新页面即可恢复' };
+  if (/本机身份只能操作本机设备/.test(m)) return { reason: '本机身份只能看自己这台设备', next: '切回本机设备，或到 ⚙️ 里认证管理员后再看其他设备' };
   if (/\b403\b|权限|forbidden/i.test(m)) return { reason: '当前身份没有权限', next: '需要管理员身份时可在 ⚙️ 里认证' };
   if (/离线|offline|不在线|未上线/.test(m)) return { reason: '对方设备离线', next: '等它上线后再试' };
   if (/超时|timeout|timed out|ETIMEDOUT/i.test(m)) return { reason: '等待超时了', next: '设备可能繁忙，可重试一次' };
@@ -181,12 +182,20 @@ function stopSshPoll() {
 }
 function closeSshAuth() {
   stopSshPoll();
-  $('ssh-auth-overlay')?.classList.add('hidden');
+  const overlay = $('ssh-auth-overlay');
+  overlay?.classList.add('hidden');
+  overlay._restoreFocus?.();
 }
 
 async function startSshAuth() {
   closeSettingsMenu();
-  $('ssh-auth-overlay').classList.remove('hidden');
+  const overlay = $('ssh-auth-overlay');
+  const trigger = document.activeElement;
+  overlay.classList.remove('hidden');
+  const restore = () => { if (trigger && document.contains(trigger)) trigger.focus(); };
+  overlay._restoreFocus = restore;
+  const firstBtn = overlay.querySelector('button:not(.hidden)');
+  firstBtn?.focus();
   await renewSshChallenge();
 }
 
@@ -1039,10 +1048,10 @@ function renderDevices() {
       renderAll();
     };
     node.onclick = selectDeviceRow;
-    // R8 键盘可达（ux #15）：Tab 可达、Enter/Space 选中、aria-selected 标记当前会话
+    // R8 键盘可达（ux #15）：Tab 可达、Enter/Space 选中、aria-current 标记当前会话
     node.tabIndex = 0;
     node.setAttribute('role', 'button');
-    node.setAttribute('aria-selected', dev.deviceId === store.state.selectedDeviceId ? 'true' : 'false');
+    node.setAttribute('aria-current', dev.deviceId === store.state.selectedDeviceId ? 'true' : 'false');
     node.setAttribute('aria-label', `${dev.label || dev.name || dev.deviceId}，${dev.cached ? '缓存快照' : dev.online ? '在线' : '离线'}${isLocal ? '，本机' : ''}`);
     node.addEventListener('keydown', (ev) => {
       if ((ev.key === 'Enter' || ev.key === ' ') && !ev.repeat) {
@@ -1488,6 +1497,8 @@ function renderComposerMode() {
 
   // 附件区：有附件就显示，不需要用户先切"文件模式"
   $('composer-file-zone')?.classList.toggle('hidden', !hasAttachments);
+  // 待发区已打开时，隐藏工具栏同名入口（同一动作只留一个可见入口，design R9-#5）
+  $('btn-composer-file')?.classList.toggle('hidden', hasAttachments);
   if (hasAttachments && !isExec) renderPendingFiles();
   const box = document.querySelector('.composer-box');
   if (box) box.classList.remove('hidden');
@@ -1633,7 +1644,7 @@ function renderTimeline() {
       box.appendChild(
         el('div', { class: 'timeline-empty muted small-text' }, [
           el('div', { text: '聊天记录加载失败' }),
-          el('div', { text: `原因：${loadErr}。检查网络后点重试。` }),
+          el('div', { text: typeof loadErr === 'string' ? `原因：${loadErr}` : `原因：${loadErr.reason}。${loadErr.next}` }),
           retry,
         ])
       );
@@ -1773,7 +1784,7 @@ function renderMessage(msg) {
   foot.appendChild(copy);
   if (deletable) {
     const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条消息', 'aria-label': '删除这条消息', text: '🗑' });
-    del.onclick = () => deleteMessageRecord(msg);
+    del.onclick = () => { if (window.confirm('删除这条消息？')) deleteMessageRecord(msg); };
     foot.appendChild(del);
   }
   bubble.appendChild(foot);
@@ -1930,9 +1941,12 @@ function execConfirmOpen(dev, script) {
     overlay.classList.remove('hidden');
     // 防连点：打开后 800ms 内「执行」禁用；高危命令强制 1500ms
     const go = $('exec-confirm-go');
+    // 高危：主按钮同步红色实心（破坏性语义一致，不再最高危反而最温和）
+    go.classList.toggle('btn-danger-solid', risky);
+    go.classList.toggle('btn-primary', !risky);
     const armAt = Date.now() + (risky ? 1500 : 800);
     go.disabled = true;
-    const armTimer = setTimeout(() => { go.disabled = false; go.focus(); }, Math.max(0, armAt - Date.now()));
+    const armTimer = setTimeout(() => { go.disabled = false; }, Math.max(0, armAt - Date.now()));
     const cancelBtn = $('exec-confirm-cancel');
     cancelBtn.focus();
     let settled = false;

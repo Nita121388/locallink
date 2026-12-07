@@ -88,7 +88,7 @@
     <div class="offline-strip-inner">
       <span>📴 <strong>离线只读模式</strong> · 正在浏览本机缓存的公司历史与文件，公司数据绝不上传公网</span>
     </div>
-    <button id="v2-offline-back" class="btn btn-secondary small" type="button">切回 🏠 我的云端</button>
+    <button id="v2-offline-back" class="btn btn-secondary small" type="button">切回 🏠 我的设备网</button>
   </div>
   <!-- v2-personal:end -->
 
@@ -179,7 +179,7 @@
               <div id="pending-file-list" class="pending-file-list"></div>
               <div class="pending-file-actions">
                 <button id="btn-pick-files" class="btn btn-secondary small" type="button">＋ 添加文件</button>
-                <span id="pending-file-hint" class="muted small-text">也可以把文件拖进来或 Ctrl+V 粘贴</span>
+                <span id="pending-file-hint" class="muted small-text">也可以把文件拖进来或直接粘贴</span>
                 <span class="grow"></span>
                 <button id="btn-send-files" class="btn btn-primary small" type="button" disabled>发送</button>
               </div>
@@ -422,7 +422,7 @@
   <img id="v2-lightbox-img" alt="预览" />
   <button id="v2-lightbox-close" class="v2-lightbox-close" type="button" title="关闭" aria-label="关闭预览">✕</button>
 </div>
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
 <!-- 弹窗：让这台电脑能收发（用户主动点「🛡️ 可收发」才出现，平时零打扰） -->
 <div id="enable-receive-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="enable-receive-title">
