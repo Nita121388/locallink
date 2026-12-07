@@ -1,12 +1,15 @@
 ---
 name: locallink
-description: 通过公司内网 LocalLink 通道操作实验室 Windows 被控机（文本收发、文件上传下载、受控执行命令）。当用户要求"给某台实验室内网机器发文件/取日志/看收件箱/在上面跑个命令"时使用；被控机入站端口全封、不能 SSH/RDP，只能走本 Skill。
+description: 通过 LocalLink 自连通道跨机操作设备（公司内网 Windows 被控机 + 个人云端 macOS/Linux/Windows 设备）：文本收发、文件上传下载、受控执行命令、离线查历史。当用户要求"给某台机器发文件/取日志/看收件箱/在上面跑个命令/查公司历史"时使用；被控机入站端口全封、不能 SSH/RDP，只能走本 Skill。
 ---
 
 # LocalLink Skill
 
-公司内网**禁止 SSH**、被控机**入站端口不可用**，LocalLink 是被控端主动出站到中心服务器（`https://192.168.11.15:8100`）的自建通道。
-本 Skill 用零依赖 CLI `scripts/ll.mjs` 通过内网 HTTPS 操作这些机器。
+**禁止 SSH**、被控机**入站端口不可用**，LocalLink 是被控端主动出站到中心服务器的自建通道：
+- 🏢 公司内网：`https://192.168.11.15:8100`（Profile：`work`）
+- 🏠 我的云端：`https://103.232.95.102:8100`（Profile：`personal`）
+
+本 Skill 用零依赖 CLI `scripts/ll.mjs` 操作这些机器；支持**多环境自动路由**——直接说设备名，CLI 自己找环境。
 
 ## 前置检查（必做，别跳）
 
@@ -21,23 +24,38 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 
 | 目的 | 命令 |
 |---|---|
-| 列设备（含 online / capabilities） | `ll.mjs devices --json` |
+| 列设备（聚合全部环境，含 online / status / profile） | `ll.mjs devices --json` |
 | 发文本到收件箱 | `ll.mjs send-text <设备> '文本'` 或 `@本地文件` |
 | 读收件箱最新文本 | `ll.mjs get-text <设备>` |
 | 列白名单目录 | `ll.mjs ls <设备> [路径] -p '*.log'` |
 | 上传文件（走 HTTPS 数据面） | `ll.mjs push <设备> <本地文件> [目标名] [--overwrite]` |
 | 下载文件（校验 sha256） | `ll.mjs pull <设备> <远端路径> [本地目录]` |
-| 执行命令 | `ll.mjs exec <设备> '<脚本>' --shell cmd --timeout 30000` |
+| 执行命令 | `ll.mjs exec <设备> '<脚本>' --shell bash --timeout 30000` |
+| 查历史消息（含离线本机缓存） | `ll.mjs history <设备> [--offline]` |
 
-`<设备>` 可以写 deviceId，也可以写 label（如 `DESKTOP-S09MO6O`，唯一模糊匹配生效）。
+`<设备>` 可以写 deviceId，也可以写 label（如 `cloudcone`、`DESKTOP-S09MO6O`，唯一模糊匹配生效）。
+
+## 多环境自动路由（双环境用户必读）
+
+- 不传 `--profile` 时，CLI 在**所有可达环境**里按设备名自动匹配：在公司找 `DESKTOP-S09MO6O` 自动走 `work`，找 `cloudcone` 自动走 `personal`；
+- 跨环境重名时 CLI 会报 `E_AMBIGUOUS` 并提示传 `--profile work|personal`；
+- 手机设备（`deviceKind: mobile`）只能收发文本/文件，`exec` 会被服务端硬拦（`E_UNSUPPORTED_MOBILE`）；
+- 设备显示 `💤 sleep-wakeable`（休眠可唤醒）时，`exec`/`push`/`pull` 会**自动发唤醒包并等待上线**（默认 15s，`--wait` 可调）；
+- `history --profile work --offline`：在家也能只读查公司历史（只读本机缓存，数据绝不上传公网）。
+
+```bash
+# 跨机协作示例（Antigravity / CLI 直接说人话设备名）：
+node ~/.agents/skills/locallink/scripts/ll.mjs exec cloudcone 'docker ps' --shell bash
+node ~/.agents/skills/locallink/scripts/ll.mjs history DESKTOP-S09MO6O --profile work --offline
+```
 
 ## 操作纪律（安全红线）
 
 1. **先探测再动手**：任何多步操作前先 `devices --json` 看 `online` 与 `capabilities`。
    - `capabilities` 不含 `exec` = 该机没开执行器。直接告诉用户"需要在安装时勾选允许远程执行并重装"，**严禁**尝试绕过。
    - 遇到 `E_DENY` / `E_OFFLINE` / `E_TIMEOUT`：原样报告错误码，不做"重试到成功"的骚操作。
-2. **shell 选型**：简单探测、文件检查、`dir`/`type`/`findstr` 一律用 `--shell cmd`（实测 70–130ms）；
-   `powershell` 冷启动 4–11s（火绒扫描 `powershell.exe`），只在需要复杂逻辑/对象管道时用。
+2. **shell 选型**：macOS/Linux 设备用 `--shell bash`（或 `zsh`/`sh`）；Windows 用 `--shell cmd`（实测 70–130ms），
+   `powershell` 冷启动 4–11s，只在需要复杂逻辑/对象管道时用。不传 `--shell` 时按设备平台自动选。
 3. **通道边界**：
    - 传文件一律 `push` / `pull`（HTTPS 数据面，支持 2GB），**绝不能**把文件内容塞进 `exec` 脚本或 `send-text`；
    - 单个脚本 ≤ 256KB；单条文本 ≤ 1MB；

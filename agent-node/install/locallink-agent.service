@@ -1,0 +1,19 @@
+# LocalLink Agent Node（Linux，systemd --user 托管，无需 sudo）
+# 安装：cp locallink-agent.service ~/.config/systemd/user/
+#       systemctl --user daemon-reload && systemctl --user enable --now locallink-agent
+#       loginctl enable-linger $USER
+[Unit]
+Description=LocalLink Agent Node (personal multi-profile)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env node __INSTALL_ROOT__/agent-node/src/index.js --config %h/.locallink/agent-node/config.json
+Restart=always
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

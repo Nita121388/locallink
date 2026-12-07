@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.locallink.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>__INSTALL_ROOT__/agent-node/src/index.js</string>
+    <string>--config</string>
+    <string>__HOME__/.locallink/agent-node/config.json</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- 低功耗关键：后台进程类型，允许系统空闲休眠前节流；Agent 心跳 60s + 零轮询 -->
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/.locallink/logs/agent.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.locallink/logs/agent.err.log</string>
+</dict>
+</plist>

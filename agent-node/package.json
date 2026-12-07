@@ -1,0 +1,17 @@
+{
+  "name": "locallink-agent-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LocalLink 跨平台低功耗被控端（macOS / Linux，Node >= 22，多 Profile + WoL + 离线只读缓存）",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

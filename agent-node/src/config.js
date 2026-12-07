@@ -1,0 +1,134 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Agent 配置加载（向后兼容单配置 + 新增 profiles 多环境）
+ *
+ * 兼容三种输入：
+ *  1) 旧 Windows 风格单配置：{ serverWssUrl, deviceId, deviceToken, pinnedCertSha256: [], inboxDir, ... }
+ *  2) 合体安装脚本写入的单 Profile：{ baseUrl, certSha256, deviceId, deviceToken, inboxDir, ... }
+ *  3) 多环境：{ defaultProfile, profiles: { work: {...}, personal: {...} } }
+ */
+
+export const AGENT_VERSION = '0.1.0';
+
+export function expandHome(p) {
+  const s = String(p || '').trim();
+  if (!s) return s;
+  if (s === '~') return os.homedir();
+  if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
+  return s;
+}
+
+export function detectPlatform() {
+  if (process.platform === 'darwin') return 'macos';
+  if (process.platform === 'win32') return 'windows';
+  return 'linux';
+}
+
+function deriveBaseUrl(profile) {
+  if (profile.baseUrl) return String(profile.baseUrl).replace(/\/+$/, '');
+  if (profile.serverWssUrl) {
+    return String(profile.serverWssUrl)
+      .replace(/^wss:/, 'https:')
+      .replace(/^ws:/, 'http:')
+      .replace(/\/agent\/?$/, '')
+      .replace(/\/+$/, '');
+  }
+  return '';
+}
+
+function deriveWssUrl(profile, baseUrl) {
+  if (profile.serverWssUrl) return String(profile.serverWssUrl);
+  if (!baseUrl) return '';
+  return `${baseUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')}/agent`;
+}
+
+export function normalizeProfile(name, raw, configDir) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const baseUrl = deriveBaseUrl(p);
+  const wssUrl = deriveWssUrl(p, baseUrl);
+  const certSha256 = String(
+    p.certSha256 || (Array.isArray(p.pinnedCertSha256) ? p.pinnedCertSha256[0] : p.pinnedCertSha256) || ''
+  )
+    .replace(/:/g, '')
+    .toLowerCase();
+  const resolvePath = (value, fallback) => {
+    const v = expandHome(value || fallback);
+    if (!v) return '';
+    return path.isAbsolute(v) ? v : path.resolve(configDir, v);
+  };
+  const inboxDir = resolvePath(p.inboxDir, path.join(configDir, '..', 'inbox', name));
+  const allowedRoots = (Array.isArray(p.allowedRoots) && p.allowedRoots.length ? p.allowedRoots : [inboxDir]).map((r) =>
+    resolvePath(r, '')
+  );
+  const logsDir = resolvePath(p.logsDir, path.join(configDir, '..', 'logs', name));
+  const cacheDir = resolvePath(p.cacheDir, path.join(configDir, '..', 'cache', name));
+
+  return {
+    name,
+    label: String(p.label || name),
+    baseUrl,
+    wssUrl,
+    certSha256,
+    deviceId: String(p.deviceId || ''),
+    deviceToken: String(p.deviceToken || ''),
+    // API Token 可选：有则可用于离线缓存增量同步（CLI 会自己缓存，Agent 不强制）
+    apiToken: String(p.apiToken || ''),
+    platform: String(p.platform || detectPlatform()).toLowerCase(),
+    lanGroup: String(p.lanGroup || '').trim(),
+    powerMode: ['always-on', 'battery-friendly', 'wol-sleep'].includes(p.powerMode) ? p.powerMode : 'battery-friendly',
+    presence: ['available', 'receive-only', 'paused'].includes(p.presence) ? p.presence : 'receive-only',
+    inboxDir,
+    allowedRoots,
+    logsDir,
+    cacheDir,
+    offlineCache: p.offlineCache !== false,
+    connectPolicy: ['always', 'pauseWhenWorkOnline'].includes(p.connectPolicy)
+      ? p.connectPolicy
+      : p.runtime?.connectPolicy === 'pauseWhenWorkOnline'
+        ? 'pauseWhenWorkOnline'
+        : 'always',
+    identityPort: Number(p.identityPort || p.runtime?.identityPort || 0),
+    maxConcurrentTransfers: Number(p.maxConcurrentTransfers || p.runtime?.maxConcurrentTransfers || 3),
+    execEnabled: p.execEnabled !== false,
+    heartbeatFallbackSec: Number(p.heartbeatFallbackSec || p.runtime?.heartbeatFallbackSec || 60),
+  };
+}
+
+export function loadAgentConfig(configPath, { profile = null } = {}) {
+  const full = path.resolve(expandHome(configPath));
+  if (!fs.existsSync(full)) {
+    throw new Error(`Agent 配置文件不存在: ${full}`);
+  }
+  const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+  const configDir = path.dirname(full);
+  const isMulti = raw.profiles && typeof raw.profiles === 'object';
+  const profileMap = isMulti ? raw.profiles : { default: raw };
+  const allProfiles = {};
+  for (const [name, p] of Object.entries(profileMap)) {
+    allProfiles[name] = normalizeProfile(name, p, configDir);
+  }
+  const requested = profile || raw.defaultProfile || Object.keys(allProfiles)[0];
+  const activeProfiles = {};
+  for (const [name, p] of Object.entries(allProfiles)) {
+    if (profile && name !== profile) continue;
+    activeProfiles[name] = p;
+  }
+  if (!Object.keys(activeProfiles).length) {
+    throw new Error(`配置里没有 Profile: ${requested}`);
+  }
+  for (const [name, p] of Object.entries(activeProfiles)) {
+    if (!p.deviceId || !p.deviceToken) throw new Error(`Profile「${name}」缺少 deviceId / deviceToken`);
+    if (!p.wssUrl) throw new Error(`Profile「${name}」缺少 baseUrl / serverWssUrl`);
+  }
+  return {
+    configPath: full,
+    configDir,
+    defaultProfile: requested,
+    profiles: activeProfiles,
+    allProfiles,
+    isMulti,
+  };
+}

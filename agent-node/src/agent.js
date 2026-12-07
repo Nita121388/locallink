@@ -1,0 +1,1116 @@
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import EventEmitter from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import WebSocket from 'ws';
+
+import { AGENT_VERSION } from './config.js';
+import { MessageCache } from './cache.js';
+import { IdentityServer } from './identity.js';
+import { PathGuard, PathDeniedError, resolveConflictTarget } from './pathGuard.js';
+import { createLogger, PowerManager } from './power.js';
+import { downloadToFile, uploadFile } from './tls.js';
+import { sendWol } from './wol.js';
+
+const MAX_CAPTURE_BYTES = 512 * 1024;
+const BACKOFF_STEPS = [3_000, 10_000, 30_000, 60_000, 300_000];
+const SHELL_ALIASES = {
+  bash: 'bash',
+  zsh: 'zsh',
+  sh: 'sh',
+  powershell: 'powershell',
+  ps: 'powershell',
+  pwsh: 'pwsh',
+  cmd: 'cmd',
+};
+
+function collectMacAddresses() {
+  const out = [];
+  try {
+    for (const list of Object.values(os.networkInterfaces() || {})) {
+      for (const ni of list || []) {
+        if (!ni || ni.internal) continue;
+        const mac = String(ni.mac || '').toUpperCase();
+        if (/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(mac) && !/^00(:00){5}$/.test(mac)) out.push(mac);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return Array.from(new Set(out));
+}
+
+function collectLocalIps() {
+  const out = [];
+  try {
+    for (const list of Object.values(os.networkInterfaces() || {})) {
+      for (const ni of list || []) {
+        if (!ni || ni.internal || ni.family !== 'IPv4') continue;
+        out.push(ni.address);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return Array.from(new Set(out));
+}
+
+function decodeBuffer(buf) {
+  // 被控端统一按严格 UTF-8 解码；失败时回退 latin1，绝不把二进制写进 JSON 字符串
+  const strict = new TextDecoder('utf-8', { fatal: true });
+  try {
+    return strict.decode(buf);
+  } catch {
+    return new TextDecoder('utf-8').decode(buf);
+  }
+}
+
+function nowIsoStamp() {
+  return new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+}
+
+/**
+ * 单个 Profile 的运行实例：一条独立 WSS 连接 + 独立收件箱 + 独立 presence。
+ */
+export class ProfileAgent extends EventEmitter {
+  constructor(profile, options = {}) {
+    super();
+    this.profile = profile;
+    this.log = createLogger(profile.logsDir);
+    this.name = profile.name;
+    this.webLoginKey = crypto.randomBytes(32).toString('hex');
+    this.presence = profile.presence || 'receive-only';
+    this.presenceExpiresAt = 0;
+    this.presenceTimer = null;
+    this.ws = null;
+    this.connected = false;
+    this.stopped = false;
+    this.suspended = false;
+    this.backoffIndex = 0;
+    this.reconnectTimer = null;
+    this.watchdogTimer = null;
+    this.lastActivityAt = Date.now();
+    this.activeTasks = 0;
+    this.startedAt = Date.now();
+    this.pendingTransfers = new Map(); // transferId -> { canceled }
+    this.runningExecs = new Map(); // rpcId -> child
+    this.inboxWatcher = null;
+    this.inboxPending = new Set();
+    // 自己刚接收落盘的文件名 → 时间戳：watcher 看到时跳过，避免「上传」和「收到文件」重复两条
+    this.selfWritten = new Map();
+    this.inboxTimer = null;
+    this.netFingerprint = this._netFingerprint();
+
+    this.pathGuard = new PathGuard(profile.inboxDir, profile.allowedRoots);
+    this.cache = new MessageCache({ dir: profile.cacheDir, profile: profile.name, enabled: profile.offlineCache });
+    this.power = new PowerManager({
+      mode: profile.powerMode,
+      logsDir: profile.logsDir,
+      log: (m) => this.log.info(m),
+    });
+    this.identity = new IdentityServer({
+      deviceId: profile.deviceId,
+      webLoginKey: this.webLoginKey,
+      label: profile.label,
+      platform: profile.platform,
+      version: AGENT_VERSION,
+      identityPort: options.identityPort ?? profile.identityPort,
+    });
+    this.macAddresses = collectMacAddresses();
+    this._loadPresence();
+  }
+
+  // ---------------------------------------------------------------- 生命周期
+
+  async start() {
+    fs.mkdirSync(this.profile.inboxDir, { recursive: true });
+    fs.mkdirSync(this.profile.logsDir, { recursive: true });
+    this.cache.ensure();
+    const port = await this.identity.start();
+    if (port) this.log.info(`identity 服务: http://127.0.0.1:${port}/identity`);
+    else this.log.warn('identity 服务启动失败（8137-8146 全被占用），本机识别将退化');
+    this._startInboxWatcher();
+    await this.power.start();
+    this._connect();
+    this._startWatchdog();
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.presenceTimer) clearTimeout(this.presenceTimer);
+    if (this.inboxTimer) clearTimeout(this.inboxTimer);
+    try { this.inboxWatcher?.close(); } catch {}
+    this.identity.stop();
+    this.power.stop();
+    for (const child of this.runningExecs.values()) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+    }
+    this.runningExecs.clear();
+    try { this.ws?.terminate(); } catch {}
+    this.ws = null;
+    this.connected = false;
+  }
+
+  status() {
+    return {
+      profile: this.name,
+      label: this.profile.label,
+      baseUrl: this.profile.baseUrl,
+      deviceId: this.profile.deviceId,
+      connected: this.connected,
+      suspended: this.suspended,
+      presence: this.presence,
+      identityPort: this.identity.port,
+      activeTasks: this.activeTasks,
+      uptimeSec: Math.round((Date.now() - this.startedAt) / 1000),
+      macAddresses: this.macAddresses,
+      lanGroup: this.profile.lanGroup,
+      powerMode: this.profile.powerMode,
+    };
+  }
+
+  setSuspended(suspended) {
+    const next = !!suspended;
+    if (this.suspended === next) return;
+    this.suspended = next;
+    this.log.info(`profile ${this.name}: ${next ? '已挂起（work 在线策略）' : '恢复连接'}`);
+    if (next) {
+      try { this.ws?.close(4000, 'suspended by connectPolicy'); } catch {}
+      this.connected = false;
+    } else {
+      this.backoffIndex = 0;
+      this._connect();
+    }
+    this.emit('state', this.status());
+  }
+
+  // ---------------------------------------------------------------- 连接与重连
+
+  _netFingerprint() {
+    return collectLocalIps().sort().join(',');
+  }
+
+  _startWatchdog() {
+    // 低功耗：每 15 秒只做一次极轻量的本地检查（网卡变化）+ 心跳超时判定，不轮询服务端
+    this.watchdogTimer = setInterval(() => {
+      const fp = this._netFingerprint();
+      if (fp !== this.netFingerprint) {
+        this.netFingerprint = fp;
+        this.macAddresses = collectMacAddresses();
+        this.log.info('检测到本机网卡变化，立即重连');
+        this.backoffIndex = 0;
+        try { this.ws?.terminate(); } catch {}
+        if (!this.connected) this._connectNow();
+        return;
+      }
+      if (this.connected) {
+        const hb = (this.heartbeatSec || this.profile.heartbeatFallbackSec) * 1000;
+        if (Date.now() - this.lastActivityAt > hb * 3 + 15_000) {
+          this.log.warn('心跳超时，主动断连重连');
+          try { this.ws?.terminate(); } catch {}
+        }
+      }
+    }, 15_000);
+    if (this.watchdogTimer.unref) this.watchdogTimer.unref();
+  }
+
+  _connectNow() {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this._connect();
+  }
+
+  _scheduleReconnect(reason) {
+    if (this.stopped || this.suspended) return;
+    // 指数退避：3s → 10s → 30s → 60s → 300s（封顶），不报错、不弹窗
+    const delay = BACKOFF_STEPS[Math.min(this.backoffIndex, BACKOFF_STEPS.length - 1)];
+    this.backoffIndex += 1;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this._connect(), delay);
+    if (this.reconnectTimer.unref) this.reconnectTimer.unref();
+    this.log.warn(`连接断开（${reason || 'unknown'}），${Math.round(delay / 1000)}s 后重试`);
+  }
+
+  _connect() {
+    if (this.stopped || this.suspended) return;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+    const url = this.profile.wssUrl;
+    let ws;
+    try {
+      ws = new WebSocket(url, {
+        handshakeTimeout: 12_000,
+        rejectUnauthorized: false,
+        perMessageDeflate: false,
+      });
+    } catch (err) {
+      this._scheduleReconnect(err.message);
+      return;
+    }
+    this.ws = ws;
+
+    ws.on('open', () => {
+      // 证书指纹固定校验：不匹配立即断开，绝不把 deviceToken 发给假冒服务器
+      try {
+        const socket = ws._socket;
+        const cert = socket.getPeerCertificate ? socket.getPeerCertificate(true) : null;
+        const expected = this.profile.certSha256;
+        if (expected) {
+          if (!cert || !cert.raw) throw new Error('无法读取服务端证书');
+          const fp = crypto.createHash('sha256').update(cert.raw).digest('hex');
+          if (fp !== expected) {
+            this._pinFail = `证书指纹不匹配（期望 ${expected.slice(0, 16)}…，实际 ${fp.slice(0, 16)}…）`;
+            throw new Error(this._pinFail);
+          }
+        } else {
+          this.log.warn('未配置 certSha256：仅依赖 TLS 防中间人（建议补齐指纹固定）');
+        }
+      } catch (err) {
+        this.log.error(`TLS 校验失败: ${err.message}`);
+        this._pinFail = err.message;
+        try { ws.terminate(); } catch {}
+        return;
+      }
+      this.lastActivityAt = Date.now();
+      this._sendHello();
+    });
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+      this.lastActivityAt = Date.now();
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return;
+      }
+      this._onMessage(msg).catch((err) => this.log.error(`消息处理异常: ${err.message}`));
+    });
+
+    ws.on('error', (err) => {
+      if (!this.connected) this.log.warn(`连接失败: ${err.message}`);
+    });
+
+    ws.on('close', (code, reason) => {
+      const wasConnected = this.connected;
+      this.connected = false;
+      this.ws = null;
+      if (wasConnected) {
+        this.emit('state', this.status());
+        this.auditLog(`离线 (${code} ${reason ? reason.toString() : ''})`);
+      }
+      if (!this.stopped && !this.suspended) this._scheduleReconnect(`code ${code}`);
+    });
+  }
+
+  _sendHello() {
+    this._send({
+      v: 1,
+      id: `hello-${crypto.randomBytes(4).toString('hex')}`,
+      type: 'hello',
+      ts: Date.now(),
+      data: {
+        deviceId: this.profile.deviceId,
+        hostname: os.hostname(),
+        os: `${os.type()} ${os.release()}`,
+        arch: process.arch,
+        agentVer: AGENT_VERSION,
+        capabilities: this.profile.execEnabled ? ['file', 'text', 'exec'] : ['file', 'text'],
+        token: this.profile.deviceToken,
+        localIps: collectLocalIps(),
+        identityPort: this.identity.port,
+        webLoginKey: this.webLoginKey,
+        presence: this.presence,
+        presenceExpiresAt: this.presenceExpiresAt,
+        platform: this.profile.platform,
+        macAddresses: this.macAddresses,
+        lanGroup: this.profile.lanGroup,
+        powerMode: this.profile.powerMode,
+      },
+    });
+  }
+
+  _send(msg) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch (err) {
+      this.log.warn(`发送失败: ${err.message}`);
+      return false;
+    }
+  }
+
+  _sendEvent(type, data) {
+    return this._send({ v: 1, id: `evt-${crypto.randomBytes(5).toString('hex')}`, type, ts: Date.now(), data });
+  }
+
+  _sendOk(id, data) {
+    return this._send({ v: 1, id, type: 'ok', ts: Date.now(), data: data || {} });
+  }
+
+  _sendErr(id, code, msg) {
+    return this._send({ v: 1, id, type: 'err', ts: Date.now(), data: { code, msg } });
+  }
+
+  auditLog(message) {
+    this.log.info(`[audit] ${message}`);
+  }
+
+  // ---------------------------------------------------------------- 消息分发
+
+  async _onMessage(msg) {
+    if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'hello.ok') {
+      const wasConnected = this.connected;
+      this.connected = true;
+      this.backoffIndex = 0;
+      this._pinFail = null;
+      this.heartbeatSec = Number(msg.data?.heartbeatSec) || this.profile.heartbeatFallbackSec;
+      this.log.info(
+        `已连接 ${this.profile.baseUrl}（profile=${this.name} heartbeat=${this.heartbeatSec}s conn=${msg.data?.connId || '-'}）`
+      );
+      this.emit('state', this.status());
+      if (!wasConnected) this.emit('connected', this.status());
+      return;
+    }
+    if (msg.type === 'ping') {
+      this._send({
+        v: 1,
+        id: msg.id,
+        type: 'pong',
+        ts: Date.now(),
+        data: { uptimeSec: Math.round((Date.now() - this.startedAt) / 1000), activeTasks: this.activeTasks },
+      });
+      return;
+    }
+    if (msg.type === 'ok' || msg.type === 'err') return; // Agent 不主动发 RPC
+
+    // exec.run 可能很久：放到后台，结果自行用同一个 id 回传（不阻塞心跳）
+    if (msg.type === 'exec.run') {
+      this._dispatchAsync(msg, () => this._execRun(msg), { sendOk: false });
+      return;
+    }
+    if (msg.type === 'exec.kill') {
+      this._sendOk(msg.id, { killed: this.execKill(msg.data?.id || msg.id) });
+      return;
+    }
+
+    const handler = this._handlerFor(msg.type);
+    if (!handler) {
+      this._sendErr(msg.id, 'E_INTERNAL', `不支持的消息类型: ${msg.type}`);
+      return;
+    }
+    // 传输是后台长任务：立即回 ack（accepted），进度与终态走 file.progress / file.result 事件
+    if (msg.type === 'file.pull' || msg.type === 'file.push') {
+      this._dispatchAsync(msg, () => handler.call(this, msg.data || {}), { sendOk: true });
+      return;
+    }
+    if (msg.type === 'system.uninstall') {
+      this._sendOk(msg.id, { ok: true, mode: 'agent-node' });
+      setTimeout(() => process.exit(0), 800);
+      return;
+    }
+    try {
+      const data = await handler.call(this, msg.data || {}, msg);
+      this._sendOk(msg.id, data);
+    } catch (err) {
+      const code = err.isPathDenied || err.code === 'E_DENY'
+        ? 'E_DENY'
+        : err.code === 'E_NOFILE'
+          ? 'E_NOFILE'
+          : err.code || 'E_INTERNAL';
+      this._sendErr(msg.id, code, err.message);
+    }
+  }
+
+  _dispatchAsync(msg, fn, { sendOk = false } = {}) {
+    this.activeTasks += 1;
+    Promise.resolve()
+      .then(fn)
+      .then((data) => {
+        if (sendOk && msg.id) this._sendOk(msg.id, data);
+      })
+      .catch((err) => this._sendErr(msg.id, err.code || 'E_INTERNAL', err.message))
+      .finally(() => {
+        this.activeTasks = Math.max(0, this.activeTasks - 1);
+      });
+  }
+
+  _handlerFor(type) {
+    const map = {
+      'text.set': this._textSet,
+      'text.get': this._textGet,
+      'file.list': this._fileList,
+      'file.pull': this._filePull,
+      'file.push': this._filePush,
+      'file.move': this._fileMove,
+      'file.cancel': this._fileCancel,
+      'presence.set': this._presenceSet,
+      'presence.get': this._presenceGet,
+      'storage.stat': this._storageStat,
+      'storage.clean': this._storageClean,
+      'wol.send': this._wolSend,
+    };
+    return map[type] || null;
+  }
+
+  // ---------------------------------------------------------------- presence
+
+  _presenceFile() {
+    return path.join(this.profile.logsDir, '..', `presence.${this.name}.txt`);
+  }
+
+  _loadPresence() {
+    try {
+      const raw = fs.readFileSync(this._presenceFile(), 'utf8').trim();
+      if (['available', 'receive-only', 'paused'].includes(raw)) this.presence = raw;
+    } catch {
+      this.presence = this.profile.presence || 'receive-only';
+    }
+  }
+
+  _persistPresence() {
+    try {
+      fs.writeFileSync(this._presenceFile(), this.presence, 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  _presenceSet(data) {
+    const mode = ['available', 'receive-only', 'paused'].includes(data.mode) ? data.mode : 'receive-only';
+    const ttlMinutes = Number(data.ttlMinutes) >= 0 ? Number(data.ttlMinutes) : 0;
+    this.presence = mode;
+    this.presenceExpiresAt = ttlMinutes > 0 ? Date.now() + ttlMinutes * 60_000 : 0;
+    this._persistPresence();
+    if (this.presenceTimer) clearTimeout(this.presenceTimer);
+    if (ttlMinutes > 0) {
+      this.presenceTimer = setTimeout(() => {
+        this.presence = 'receive-only';
+        this.presenceExpiresAt = 0;
+        this._persistPresence();
+        this._sendEvent('presence.changed', { mode: 'receive-only', expiresAt: 0 });
+      }, ttlMinutes * 60_000);
+      if (this.presenceTimer.unref) this.presenceTimer.unref();
+    }
+    this._sendEvent('presence.changed', { mode, expiresAt: this.presenceExpiresAt });
+    this.log.info(`presence → ${mode}（ttl=${ttlMinutes}min）`);
+    return { mode, expiresAt: this.presenceExpiresAt };
+  }
+
+  _presenceGet() {
+    return { mode: this.presence, expiresAt: this.presenceExpiresAt };
+  }
+
+  _assertNotPaused(what) {
+    if (this.presence === 'paused') {
+      const err = new Error(`本机当前为「仅发送」，不收${what}`);
+      err.code = 'E_PAUSED';
+      throw err;
+    }
+  }
+
+  // ---------------------------------------------------------------- 文本
+
+  _textSet(data) {
+    this._assertNotPaused('文本');
+    if (String(data.target || 'inbox').toLowerCase() === 'clipboard') {
+      const err = new Error('当前未安装桌面助手（agent-node 不支持剪贴板）');
+      err.code = 'E_NO_SESSION';
+      throw err;
+    }
+    const text = String(data.text ?? '');
+    const inbox = fs.mkdirSync(this.profile.inboxDir, { recursive: true }) || this.profile.inboxDir;
+    const latest = path.join(inbox, '.inbox-latest.txt');
+    fs.writeFileSync(latest, text, 'utf8');
+    const savedPath = path.join(inbox, `text-${nowIsoStamp()}.txt`);
+    fs.writeFileSync(savedPath, text, 'utf8');
+    this.activeTasks += 1;
+    this.cache.append({
+      kind: 'text',
+      direction: 'inbound',
+      deviceId: this.profile.deviceId,
+      deviceLabel: this.profile.label,
+      text,
+      savedPath,
+      bytes: Buffer.byteLength(text, 'utf8'),
+    });
+    this.activeTasks -= 1;
+    return { target: 'inbox', savedPath, bytes: Buffer.byteLength(text, 'utf8') };
+  }
+
+  _textGet(data) {
+    if (String(data.target || 'inbox').toLowerCase() === 'clipboard') {
+      const err = new Error('当前未安装桌面助手（agent-node 不支持剪贴板）');
+      err.code = 'E_NO_SESSION';
+      throw err;
+    }
+    const latest = path.join(this.profile.inboxDir, '.inbox-latest.txt');
+    if (!fs.existsSync(latest)) return { text: '', updatedAt: 0 };
+    return { text: fs.readFileSync(latest, 'utf8'), updatedAt: fs.statSync(latest).mtimeMs };
+  }
+
+  // ---------------------------------------------------------------- 文件
+
+  _fileList(data) {
+    const dir = this.pathGuard.validateAndResolve(data.path || '', true);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+      const err = new Error(`目录不存在: ${dir}`);
+      err.code = 'E_NOFILE';
+      throw err;
+    }
+    const limit = Math.min(Math.max(Number(data.limit) || 500, 1), 2000);
+    let globRegex = null;
+    if (data.pattern) {
+      const src = '^' + String(data.pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
+      globRegex = new RegExp(src, 'i');
+    }
+    const entries = [];
+    let truncated = false;
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith('.part.')) continue;
+      if (globRegex && !globRegex.test(name)) continue;
+      if (entries.length >= limit) {
+        truncated = true;
+        break;
+      }
+      const full = path.join(dir, name);
+      let st;
+      try {
+        st = fs.statSync(full);
+      } catch {
+        continue;
+      }
+      entries.push({ name, size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs, isDir: st.isDirectory() });
+    }
+    return { resolvedPath: dir, entries, truncated };
+  }
+
+  async _filePull(data) {
+    this._assertNotPaused('文件');
+    const transferId = String(data.transferId || '');
+    const url = String(data.url || '');
+    if (!transferId || !url) {
+      const err = new Error('缺少 transferId 或 url');
+      err.code = 'E_INTERNAL';
+      throw err;
+    }
+    if (this.pendingTransfers.size >= this.profile.maxConcurrentTransfers) {
+      const err = new Error('超出单设备最大并发传输数');
+      err.code = 'E_LIMIT';
+      throw err;
+    }
+    const dest = this.pathGuard.validateAndResolve(data.destPath || '', false);
+    if (String(data.conflict || 'rename').toLowerCase() === 'reject' && fs.existsSync(dest)) {
+      const err = new Error('目标文件已存在且策略为 reject');
+      err.code = 'E_EXISTS';
+      throw err;
+    }
+    const transfer = { canceled: false };
+    this.pendingTransfers.set(transferId, transfer);
+    this.power.acquire();
+    const startedAt = Date.now();
+    const partPath = path.join(path.dirname(dest), `.part.${transferId}`);
+    (async () => {
+      let result;
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        let last = 0;
+        const opened = await downloadToFile({
+          url,
+          dest: partPath,
+          certSha256: this.profile.certSha256,
+          expectedSize: Number(data.size) || 0,
+          onProgress: (done, total) => {
+            const now = Date.now();
+            if (now - last >= 500) {
+              last = now;
+              this._sendEvent('file.progress', { transferId, bytesDone: done, bytesTotal: total || Number(data.size) || 0 });
+            }
+          },
+        });
+        if (transfer.canceled) {
+          fs.rmSync(partPath, { force: true });
+          result = { ok: false, code: 'E_CANCELED', msg: '传输已取消' };
+        } else {
+          const expectedSha = String(data.sha256 || '').toLowerCase();
+          if (expectedSha && opened.sha256 !== expectedSha) {
+            fs.rmSync(partPath, { force: true });
+            result = { ok: false, code: 'E_SHA', msg: `SHA-256 校验失败，期望 ${expectedSha}，实际 ${opened.sha256}` };
+          } else {
+            const finalPath = resolveConflictTarget(dest, data.conflict || 'rename');
+            fs.renameSync(partPath, finalPath);
+            this.selfWritten.set(path.basename(finalPath), Date.now());
+            result = { ok: true, finalPath, size: opened.size, sha256: opened.sha256 };
+            this.cache.append({
+              kind: 'file',
+              direction: 'inbound',
+              deviceId: this.profile.deviceId,
+              deviceLabel: this.profile.label,
+              filename: path.basename(finalPath),
+              size: opened.size,
+              sha256: opened.sha256,
+              finalPath,
+            });
+          }
+        }
+      } catch (err) {
+        try { fs.rmSync(partPath, { force: true }); } catch {}
+        result = { ok: false, code: transfer.canceled ? 'E_CANCELED' : err.code || 'E_INTERNAL', msg: err.message };
+      } finally {
+        this.pendingTransfers.delete(transferId);
+        this.power.release();
+      }
+      this._sendEvent('file.result', { transferId, elapsedMs: Date.now() - startedAt, ...result });
+      this.auditLog(`file.pull ${transferId} ok=${result.ok} ${result.finalPath || result.code || ''}`);
+    })();
+    return { accepted: true, transferId };
+  }
+
+  async _filePush(data) {
+    this._assertNotPaused('文件');
+    const transferId = String(data.transferId || '');
+    const url = String(data.url || '');
+    if (!transferId || !url) {
+      const err = new Error('缺少 transferId 或 url');
+      err.code = 'E_INTERNAL';
+      throw err;
+    }
+    if (this.pendingTransfers.size >= this.profile.maxConcurrentTransfers) {
+      const err = new Error('超出单设备最大并发传输数');
+      err.code = 'E_LIMIT';
+      throw err;
+    }
+    const srcPath = this.pathGuard.validateAndResolve(data.srcPath || '', false);
+    if (!fs.existsSync(srcPath)) {
+      const err = new Error(`文件不存在: ${srcPath}`);
+      err.code = 'E_NOFILE';
+      throw err;
+    }
+    const stat = fs.statSync(srcPath);
+    const sha256 = await new Promise((resolve, reject) => {
+      const h = crypto.createHash('sha256');
+      fs.createReadStream(srcPath)
+        .on('data', (c) => h.update(c))
+        .on('end', () => resolve(h.digest('hex')))
+        .on('error', reject);
+    });
+    const transfer = { canceled: false };
+    this.pendingTransfers.set(transferId, transfer);
+    this.power.acquire();
+    const startedAt = Date.now();
+    (async () => {
+      let result;
+      try {
+        let last = 0;
+        await uploadFile({
+          url,
+          srcPath,
+          certSha256: this.profile.certSha256,
+          onProgress: (done, total) => {
+            const now = Date.now();
+            if (now - last >= 500) {
+              last = now;
+              this._sendEvent('file.progress', { transferId, bytesDone: done, bytesTotal: total });
+            }
+          },
+        });
+        if (transfer.canceled) result = { ok: false, code: 'E_CANCELED', msg: '传输已取消' };
+        else {
+          result = { ok: true, size: stat.size, sha256 };
+          this.cache.append({
+            kind: 'file',
+            direction: 'outbound',
+            deviceId: this.profile.deviceId,
+            deviceLabel: this.profile.label,
+            filename: path.basename(srcPath),
+            size: stat.size,
+            sha256,
+            srcPath,
+          });
+        }
+      } catch (err) {
+        result = { ok: false, code: transfer.canceled ? 'E_CANCELED' : err.code || 'E_INTERNAL', msg: err.message };
+      } finally {
+        this.pendingTransfers.delete(transferId);
+        this.power.release();
+      }
+      this._sendEvent('file.result', { transferId, elapsedMs: Date.now() - startedAt, ...result });
+      this.auditLog(`file.push ${transferId} ok=${result.ok} ${result.code || ''}`);
+    })();
+    return { accepted: true, transferId, size: stat.size, mtime: stat.mtimeMs };
+  }
+
+  _fileMove(data) {
+    const rawFrom = String(data.from || '');
+    if (!rawFrom) {
+      const err = new Error('缺少 from');
+      err.code = 'E_INTERNAL';
+      throw err;
+    }
+    const from = this.pathGuard.validateAndResolve(rawFrom, false);
+    if (!fs.existsSync(from)) {
+      const err = new Error(`源文件不存在: ${from}`);
+      err.code = 'E_NOFILE';
+      throw err;
+    }
+    if (data.deleteOnly) {
+      const size = fs.statSync(from).size;
+      fs.rmSync(from, { force: true });
+      return { deleted: from, size };
+    }
+    let to = this.pathGuard.validateAndResolve(String(data.to || ''), false);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    to = resolveConflictTarget(to, data.conflict || 'rename');
+    fs.renameSync(from, to);
+    return { from, finalPath: to, size: fs.statSync(to).size };
+  }
+
+  _fileCancel(data) {
+    const t = this.pendingTransfers.get(String(data.transferId || ''));
+    if (t) t.canceled = true;
+    return { canceled: !!t, transferId: data.transferId || '' };
+  }
+
+  // ---------------------------------------------------------------- 执行
+
+  _execRun(msg) {
+    const data = msg.data || {};
+    return this._runExec({ id: msg.id, ...data });
+  }
+
+  async _runExec({ id, shell, script, timeoutMs = 30000, workDir = '' }) {
+    if (this.presence !== 'available') {
+      this._sendErr(id, 'E_UNAVAILABLE', '本机当前为「仅收发」模式，未开启允许执行命令');
+      return;
+    }
+    const normalized = SHELL_ALIASES[String(shell || '').toLowerCase()] || (process.platform === 'win32' ? 'powershell' : 'bash');
+    const execDir = path.join(this.profile.logsDir, 'exec');
+    fs.mkdirSync(execDir, { recursive: true });
+    this._pruneExecDir(execDir);
+    const ext = normalized === 'cmd' ? '.bat' : normalized === 'powershell' ? '.ps1' : '.sh';
+    const scriptPath = path.join(execDir, `exec-${nowIsoStamp()}-${crypto.randomBytes(3).toString('hex')}${ext}`);
+    fs.writeFileSync(scriptPath, String(script ?? ''), { encoding: 'utf8', mode: 0o700 });
+
+    let bin = normalized;
+    let args = [scriptPath];
+    if (normalized === 'powershell') {
+      bin = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+      args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath];
+    } else if (normalized === 'cmd') {
+      bin = process.platform === 'win32' ? 'cmd.exe' : 'sh';
+      args = process.platform === 'win32' ? ['/c', scriptPath] : [scriptPath];
+    }
+    const cwd = workDir ? this.pathGuard.validateAndResolve(workDir, true) : execDir;
+    const timeout = Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 600000);
+    const startedAt = Date.now();
+    this.power.acquire();
+
+    const result = await new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn(bin, args, {
+          cwd: fs.existsSync(cwd) ? cwd : execDir,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, PYTHONIOENCODING: 'utf-8', LANG: process.env.LANG || 'en_US.UTF-8' },
+        });
+      } catch (err) {
+        resolve({ exitCode: -1, stdout: '', stderr: err.message, timedOut: false, stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0 });
+        return;
+      }
+      this.runningExecs.set(id, child);
+      const out = [];
+      const errOut = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let outTrunc = false;
+      let errTrunc = false;
+      child.stdout.on('data', (chunk) => {
+        outBytes += chunk.length;
+        if (outBytes <= MAX_CAPTURE_BYTES) out.push(chunk);
+        else outTrunc = true;
+      });
+      child.stderr.on('data', (chunk) => {
+        errBytes += chunk.length;
+        if (errBytes <= MAX_CAPTURE_BYTES) errOut.push(chunk);
+        else errTrunc = true;
+      });
+      let timedOut = false;
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(forceTimer);
+        this.runningExecs.delete(id);
+        resolve(result);
+      };
+      const killTree = () => {
+        // 超时杀整个进程组，不留僵尸；Windows 上负 pid 无效时回退杀直接子进程
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree();
+        // 子进程的子进程仍握着管道时（bash -c 派生），close 事件可能迟迟不到：强制收单
+        forceTimer = setTimeout(() => {
+          finish({
+            exitCode: -1,
+            stdout: decodeBuffer(Buffer.concat(out)),
+            stderr: decodeBuffer(Buffer.concat(errOut)) || '',
+            timedOut: true,
+            stdoutTruncated: outTrunc,
+            stderrTruncated: errTrunc,
+            stdoutBytes: outBytes,
+            stderrBytes: errBytes,
+          });
+        }, 2000);
+        if (forceTimer.unref) forceTimer.unref();
+      }, timeout);
+      let forceTimer = null;
+      child.on('error', (err) => {
+        finish({ exitCode: -1, stdout: Buffer.concat(out).toString('utf8'), stderr: err.message, timedOut, stdoutTruncated: outTrunc, stderrTruncated: errTrunc, stdoutBytes: outBytes, stderrBytes: errBytes });
+      });
+      child.on('close', (code, signal) => {
+        finish({
+          exitCode: timedOut ? -1 : code === null ? -1 : code,
+          stdout: decodeBuffer(Buffer.concat(out)),
+          stderr: decodeBuffer(Buffer.concat(errOut)),
+          timedOut,
+          signal: signal || null,
+          stdoutTruncated: outTrunc,
+          stderrTruncated: errTrunc,
+          stdoutBytes: outBytes,
+          stderrBytes: errBytes,
+        });
+      });
+    });
+    this.power.release();
+
+    const payload = {
+      shell: normalized,
+      exitCode: result.exitCode,
+      durationMs: Date.now() - startedAt,
+      timedOut: !!result.timedOut,
+      stdout: result.stdout || '',
+      stderr: result.stderr || '',
+      scriptPath,
+      stdoutBytes: result.stdoutBytes || 0,
+      stderrBytes: result.stderrBytes || 0,
+      stdoutTruncated: !!result.stdoutTruncated,
+      stderrTruncated: !!result.stderrTruncated,
+    };
+    this.cache.append({
+      kind: 'exec',
+      direction: 'outbound',
+      deviceId: this.profile.deviceId,
+      deviceLabel: this.profile.label,
+      shell: normalized,
+      script: String(script ?? '').slice(0, 8000),
+      exitCode: payload.exitCode,
+      durationMs: payload.durationMs,
+      stdout: payload.stdout.slice(0, 8000),
+      stderr: payload.stderr.slice(0, 8000),
+    });
+    this._sendOk(id, payload);
+    this.auditLog(`exec.run shell=${normalized} exit=${payload.exitCode} ${payload.durationMs}ms`);
+  }
+
+  _pruneExecDir(execDir) {
+    try {
+      const files = fs.readdirSync(execDir).filter((f) => f.startsWith('exec-'));
+      if (files.length <= 200) return;
+      files
+        .map((f) => ({ f, t: fs.statSync(path.join(execDir, f)).mtimeMs }))
+        .sort((a, b) => a.t - b.t)
+        .slice(0, files.length - 200)
+        .forEach(({ f }) => {
+          try { fs.rmSync(path.join(execDir, f), { force: true }); } catch {}
+        });
+    } catch {
+      // ignore
+    }
+  }
+
+  /** exec.kill：按 rpc id 杀进程组 */
+  execKill(id) {
+    const child = this.runningExecs.get(String(id || ''));
+    if (!child) return false;
+    try { process.kill(-child.pid, 'SIGKILL'); } catch {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------- 存储
+
+  _dirStats(dir) {
+    let bytes = 0;
+    let files = 0;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        let st;
+        try { st = fs.statSync(full); } catch { continue; }
+        if (st.isDirectory()) {
+          const sub = this._dirStats(full);
+          bytes += sub.bytes;
+          files += sub.files;
+        } else {
+          bytes += st.size;
+          files += 1;
+        }
+      }
+    } catch {
+      // 目录不可读
+    }
+    return { bytes, files };
+  }
+
+  _storageStat() {
+    const inbox = this._dirStats(this.profile.inboxDir);
+    const guests = this._dirStats(path.join(this.profile.inboxDir, 'guests'));
+    const logs = this._dirStats(this.profile.logsDir);
+    let driveFreeBytes = 0;
+    let driveTotalBytes = 0;
+    try {
+      const st = fs.statfsSync(this.profile.inboxDir);
+      driveTotalBytes = Number(st.blocks) * Number(st.bsize);
+      driveFreeBytes = Number(st.bavail) * Number(st.bsize);
+    } catch {
+      // ignore
+    }
+    return {
+      inbox,
+      guests,
+      logs,
+      totalBytes: inbox.bytes + guests.bytes + logs.bytes,
+      driveFreeBytes,
+      driveTotalBytes,
+    };
+  }
+
+  _storageClean(data) {
+    const scope = String(data.scope || '');
+    let deletedFiles = 0;
+    let freedBytes = 0;
+    let skippedFiles = 0;
+    const removeFile = (full) => {
+      try {
+        const st = fs.statSync(full);
+        fs.rmSync(full, { force: true });
+        deletedFiles += 1;
+        freedBytes += st.size;
+      } catch {
+        skippedFiles += 1;
+      }
+    };
+    if (scope === 'file') {
+      const full = this.pathGuard.validateAndResolve(String(data.path || ''), false);
+      removeFile(full);
+      return { deletedFiles, freedBytes, skippedFiles };
+    }
+    if (scope === 'guests' || scope === 'inbox') {
+      const dir = scope === 'guests' ? path.join(this.profile.inboxDir, 'guests') : this.profile.inboxDir;
+      const walk = (d) => {
+        let names = [];
+        try { names = fs.readdirSync(d); } catch { return; }
+        for (const name of names) {
+          const full = path.join(d, name);
+          let st;
+          try { st = fs.statSync(full); } catch { continue; }
+          if (st.isDirectory()) {
+            walk(full);
+            continue;
+          }
+          if (name.startsWith('.part.')) { skippedFiles += 1; continue; }
+          if (scope === 'inbox' && name === '.inbox-latest.txt') continue;
+          removeFile(full);
+        }
+      };
+      walk(dir);
+      return { deletedFiles, freedBytes, skippedFiles };
+    }
+    const err = new Error('scope 只能是 file / guests / inbox');
+    err.code = 'E_INTERNAL';
+    throw err;
+  }
+
+  // ---------------------------------------------------------------- WoL
+
+  async _wolSend(data) {
+    const result = await sendWol({
+      mac: data.mac,
+      macAddresses: data.macAddresses || [],
+      broadcastIp: data.broadcastIp || '255.255.255.255',
+      port: data.port || 9,
+    });
+    this.log.info(`wol.send → ${result.mac} targets=${result.targets.join('|')} port=${result.port}`);
+    return result;
+  }
+
+  // ---------------------------------------------------------------- inbox 监听
+
+  _startInboxWatcher() {
+    try {
+      this.inboxWatcher = fs.watch(this.profile.inboxDir, { persistent: false }, (_event, filename) => {
+        if (!filename) return;
+        const name = String(filename);
+        if (name.startsWith('.part.') || name === '.inbox-latest.txt' || /^text-.*\.txt$/.test(name)) return;
+        this.inboxPending.add(name);
+        if (this.inboxTimer) clearTimeout(this.inboxTimer);
+        this.inboxTimer = setTimeout(() => this._flushInbox(), 800);
+        if (this.inboxTimer.unref) this.inboxTimer.unref();
+      });
+      this.inboxWatcher.on('error', () => {});
+    } catch (err) {
+      this.log.warn(`inbox 监听失败（不影响主流程）: ${err.message}`);
+    }
+  }
+
+  _flushInbox() {
+    const names = Array.from(this.inboxPending);
+    this.inboxPending.clear();
+    const files = [];
+    for (const name of names) {
+      // 自己刚拉取落盘的文件不再上报（否则同一次传输会出现「上传完成」+「收到文件」两条）
+      const wroteAt = this.selfWritten.get(name);
+      if (wroteAt) {
+        if (Date.now() - wroteAt < 20000) {
+          this.selfWritten.delete(name);
+          continue;
+        }
+        this.selfWritten.delete(name);
+      }
+      const full = path.join(this.profile.inboxDir, name);
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        files.push({ name, size: st.size, mtime: st.mtimeMs, modifiedAt: st.mtimeMs, path: full });
+      } catch {
+        // 文件可能已被移走
+      }
+    }
+    if (files.length && this.connected) {
+      this._sendEvent('inbox.inbound', { files });
+      for (const f of files) {
+        this.cache.append({
+          kind: 'file',
+          direction: 'inbound',
+          deviceId: this.profile.deviceId,
+          deviceLabel: this.profile.label,
+          filename: f.name,
+          size: f.size,
+          finalPath: f.path,
+        });
+      }
+    }
+  }
+}

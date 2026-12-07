@@ -104,6 +104,25 @@ node ll.mjs exec <dev> <脚本|@文件> [--shell cmd|powershell] [--timeout 3000
 2. 之后每个请求/SSE 连接都在 `secureConnect` 时再复核一次（防会话中换证）；
 3. bash 安装脚本用 `openssl s_client | openssl x509 -fingerprint -sha256` 做同样的固定校验，不一致直接退出。
 
+## 4.1 个人公网模式新增接口（设计 09 §6）
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /api/server/info` | 公开脱敏 | `serverMode` / `certFingerprintShort` / 配对 TTL / `masterConfigured` |
+| `POST /api/auth/master-login` | 公开 + 限流 | 主口令登录（同 IP 错 5 次锁 15 分钟），签发 365 天主人 Cookie |
+| `POST /api/pair/request` | 公开 + 限流 | 新设备敲门 → `{requestId, code6, pollSecret, expiresAt}`，SSE `pair.request` |
+| `GET /api/pair/pending` | Owner | 待审批列表（含 6 位确认码） |
+| `POST /api/pair/:requestId/decide` | Owner | `{action:"approve"\|"reject"}` |
+| `GET /api/pair/status/:requestId?pollSecret=...` | 凭 pollSecret | `pending` / `rejected` / `approved`（**一次性**换 Cookie + 安装凭证，二次 404） |
+| `POST /api/pair/qr-create` | Owner | 5 分钟一次性手机扫码凭证 `{token, url, expiresAt}` |
+| `GET /pair/:token` | 一次性 | 手机扫码即连：登记 `deviceKind:"mobile"`，签 Cookie 后 302 `/` |
+| `GET /pair/:token/install.sh` `.ps1` `bundle.json` | 一次性安装 Token | 合体安装（校验 `certSha256` + `agent-node` + Skill + CLI 配置） |
+| `POST /api/devices/register-mobile` | Owner | 把当前浏览器登记为手机（仅 `text/file`） |
+| `POST /api/devices/:deviceId/wake?waitMs=15000` | Owner / Token | 同 `lanGroup` 在线节点广播 WoL，可等待上线 |
+
+`GET /api/devices` 在个人模式新增字段：`status`（`online` / `sleep-wakeable` / `mobile-standby` / `offline`）、
+`deviceKind`、`platform`、`platformLabel`、`macAddresses`、`lanGroup`、`powerMode`、`lastSeenAt`。
+
 ## 5 错误码
 
 | code | 场景 |
@@ -118,6 +137,10 @@ node ll.mjs exec <dev> <脚本|@文件> [--shell cmd|powershell] [--timeout 3000
 | `E_NOFILE` | 远端文件/目录不存在 |
 | `E_BUSY` | 并发执行超过 2 |
 | `E_NO_SESSION` | Session 0 无法访问桌面剪贴板 |
+| `E_UNSUPPORTED_MOBILE` | 目标是手机设备：协议层永久禁止 `exec` |
+| `E_UNAVAILABLE` | 设备存在但当前不可执行 / 无法唤醒（无 MAC 或同网段无常开节点） |
+| `E_EXPIRED` | 6 位确认码 / 二维码 / 安装链接过期或已被使用 |
+| `E_AMBIGUOUS` | 设备名跨环境重名，需显式 `--profile` |
 
 ## 6 现场事实（实测，2026-12-03）
 
