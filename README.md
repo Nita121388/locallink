@@ -136,7 +136,8 @@ node tests/guest-entry-check.mjs         # 访客加入入口回归：本机 Age
 | `token:xxx` | CLI / Skill 用的 Bearer API Token | 按 scope 调 API（`/api/tokens` 动态管理） | — |
 
 - **免登录 + 自动管理员**：同机 agent 在 `127.0.0.1:8137+` 提供 `{deviceId, webLoginKey}` 自证，页面据此换会话（NAT 免疫），
-  固定授予 `read,transfer,exec,admin`——**本机连服即管理员**，顶栏显示 `🛡️ 管理员 · <设备名>`。
+  固定授予 `read,transfer,exec`（设计 08 权限纠偏：普通设备不再默认 admin）——**本机连服即本机主人**，
+  顶栏显示 `💻 本机 · <设备名>`；全局管理员需走 ⚙️ 菜单里的 SSH 免密认证（`👑 管理员`）。
 - **匿名访客**：`POST /api/auth/guest` 签发 scope 为 `read,transfer,send` 的会话；上传强制落
   `inbox\guests\<guestId>\`，本机在页面点「接受」才移入收件箱（`file.move` 信令）。
 - **接单状态（presence）**：`receive-only`（默认，仅收发文本/文件）/ `available`（可执行命令）
@@ -144,8 +145,8 @@ node tests/guest-entry-check.mjs         # 访客加入入口回归：本机 Age
   `ttlMinutes:0` 持久生效、随时可切回）；别人（包括管理员）只能替你**关**，绝不能替你**开**。
 - **自动识别本机**：完全以 `127.0.0.1` Agent 自证（`loopbackDeviceId`）判定，自动置顶 + 「本机」标签，
   已移除「设为本机」手动认领按钮。
-- **一键接入**：网页顶部横幅「⚡ 一键接入」→ `POST /api/devices/self-enroll` 自动建号并下载安装包；
-  已接入后横幅提供「暂停 / 恢复 / 移除」（`POST /devices/:id/lifecycle`，移除需一次 UAC）。
+- **一键接入**：侧栏「＋ 让这台电脑加入」→ `POST /api/devices/self-enroll` 自动建号并下载安装包；
+  已接入后入口收进 ⚙️ 菜单（替换 / 移除本机组件等）。
 - **聊天视图**：右侧=我发的，左侧=他人/设备；命令卡片左对齐整行并带"谁执行"的头像标签。
 
 ## 去账号化（电脑即用户，彻底无账号密码）
