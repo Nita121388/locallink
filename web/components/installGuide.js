@@ -149,7 +149,7 @@ export function createInstallGuide({ api, refreshTokens }) {
           toast('已删除', 'info');
           refreshTokens?.();
         } catch (err) {
-          toast(err.message, 'error');
+          toast(`删除 Token 失败：${err.message || '未知错误'}。可重试，或检查服务器是否在线`, 'error');
         }
       };
       row.appendChild(del);
@@ -175,7 +175,7 @@ export function createInstallGuide({ api, refreshTokens }) {
       toast('Token 已生成，复制下方命令到本机执行', 'info');
       refreshTokens?.();
     } catch (err) {
-      toast(err.message, 'error');
+      toast(`生成 Token 失败：${err.message || '未知错误'}。可重试，或检查服务器是否在线`, 'error');
     } finally {
       genBtn.disabled = false;
       genBtn.textContent = '生成 Token 并出安装命令';

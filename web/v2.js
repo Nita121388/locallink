@@ -47,6 +47,19 @@ const fallbackToast = (msg, type = 'info') => {
     // ignore
   }
 };
+/**
+ * 三段式错误文案（R02 文案规则）：<动作>失败：<原因>。<下一步>
+ * 与 app.js 的 friendlyError 同名同义，便于后续轮次收敛到公共模块。
+ */
+function friendlyError(action, err) {
+  const raw = err && err.message ? String(err.message) : String(err || '未知错误');
+  if (/离线|not online|offline/i.test(raw)) return `${action}失败：对方设备离线，上线后才能接收。可稍后重试`;
+  if (/权限|unauthorized|forbidden|403/i.test(raw)) return `${action}失败：当前身份没有权限做这件事。可在 ⚙️ 菜单里认证管理员`;
+  if (/超时|timeout/i.test(raw)) return `${action}失败：等待超时，设备可能繁忙。可重试`;
+  if (/network|fetch|Failed to fetch|ERR_CONNECTION/i.test(raw)) return `${action}失败：连不上服务器，检查网络后重试`;
+  return `${action}失败：${raw}。可稍后重试`;
+}
+
 let ctx = { api: fallbackApi, toast: fallbackToast, loadMessages: () => {}, renderAll: () => {}, refreshDevices: () => {}, refreshTokens: () => {} };
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs = {}, ...children) => {
@@ -224,7 +237,7 @@ export function maybeShowGate(me) {
       onclick: () => doClaim(),
     });
     claimBox.append(
-      el('p', { class: 'g-claim-desc', text: '输入服务端配置的主口令，将本机设为首个管理设备。' }),
+      el('p', { class: 'g-claim-desc', text: '首次使用时输入主口令，把这台设备设为第一个主人。' }),
       claimWrap,
       claimBtn
     );
@@ -234,7 +247,7 @@ export function maybeShowGate(me) {
       class: 'g-claim-toggle',
       type: 'button',
       'aria-expanded': 'false',
-      html: ICO_CHEVRON + '<span>首次部署？使用主口令认领</span>',
+      html: ICO_CHEVRON + '<span>首次使用？用主口令认领为主人</span>',
     });
     claimToggle.onclick = () => {
       const open = claimPanel.classList.toggle('open');
@@ -253,11 +266,12 @@ export function maybeShowGate(me) {
     const header = el('header', { class: 'g-header' });
     header.append(
       el('div', { class: 'g-brand' }, el('img', { src: 'icon.svg', alt: 'AnyDoor' }), el('span', { text: 'AnyDoor' })),
-      el('span', { class: 'g-net', html: ICO_LOCK + '<span>个人私有网</span>' })
+      el('span', { class: 'g-net', html: ICO_LOCK + '<span>我的设备网</span>' })
     );
     card.append(
       header,
       el('h1', { class: 'g-title', text: '加入设备网' }),
+      el('p', { class: 'g-claim-desc', text: '给这台设备起个名字，主人同意后即可加入，之后就能互相收发文件与文本。' }),
       stepKnock,
       stepWait,
       stepDone,
@@ -320,7 +334,7 @@ export function maybeShowGate(me) {
         const codeEl = el('div', { class: 'g-code6', text: formatCode(res.code6) });
         const countdown = el('div', { class: 'g-countdown' });
         codeDisplay.append(
-          el('div', { class: 'g-code-label', text: `请在已认领为主人的设备上审批：${deviceName}` }),
+          el('div', { class: 'g-code-label', text: `「${deviceName}」等待审批 · 在另一台已加入的设备上核对确认码` }),
           codeEl,
           countdown
         );
@@ -340,7 +354,7 @@ export function maybeShowGate(me) {
       } catch (err) {
         joinBtn.disabled = false;
         joinBtn.textContent = '申请加入';
-        setStatus(err.message, true);
+        setStatus(friendlyError('申请加入', err), true);
       }
     }
 
@@ -386,12 +400,12 @@ export function maybeShowGate(me) {
       try {
         await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
         claimBtn.textContent = '已激活，正在进入…';
-        setStatus('验证通过，这台设备已成为管理设备');
+        setStatus('验证通过，这台设备已成为主人设备');
         setTimeout(() => location.reload(), 500);
       } catch (err) {
         claimBtn.disabled = false;
         claimBtn.textContent = '验证并激活';
-        setStatus(err.message, true);
+        setStatus(friendlyError('验证主口令', err), true);
         masterInput.focus();
       }
     }
@@ -468,10 +482,10 @@ export function maybeShowGate(me) {
 
       const stepper = el('div', { class: 'g-stepper' });
       [
-        ['1', '校验服务器安全指纹'],
+        ['1', '验证服务器身份'],
         ['2', '装 Node.js（已装则跳过）'],
         ['3', '装后台服务（开机自启 · 默认可收发）'],
-        ['4', '装 AI 跨机工具（Skill + 多环境配置）'],
+        ['4', '装 AI 跨机工具'],
       ].forEach(([n, t]) => {
         stepper.append(el('div', { class: 'g-step' }, el('b', { text: n + '. ' }), el('span', { text: t })));
       });
@@ -550,7 +564,7 @@ export function showRecoveryScreen({ title = '暂时没能连上', desc = '', ac
   card.append(
     el('div', { class: 'gate-logo-row' },
       el('div', { class: 'gate-brand' }, el('img', { src: 'icon.svg', class: 'gate-logo-img', alt: 'AnyDoor' }), el('span', { class: 'gate-brand-name', text: 'AnyDoor' })),
-      el('span', { class: 'gate-badge', text: '🔒 个人私有网' })
+      el('span', { class: 'gate-badge', text: '🔒 我的设备网' })
     ),
     el('h1', { class: 'gate-title', text: title }),
     desc ? el('p', { class: 'gate-desc', text: desc }) : null
@@ -578,10 +592,9 @@ export function ensureGate(me, reason) {
   if (!known) {
     showRecoveryScreen({
       title: '暂时没能连上这台服务器',
-      desc: reason || '可能是服务端刚重启，或当前网络访问不了。点下面重试即可。',
+      desc: reason || '可能刚在重启，或当前网络到不了它。点「重新连接」重试即可。',
       actions: [
         { label: '重新连接', primary: true, onClick: () => location.reload() },
-        { label: '打开本地演示？', onClick: () => window.open('https://127.0.0.1:56469', '_blank') },
       ],
     });
     return true;
@@ -647,8 +660,8 @@ const LS_ENVS = 'locallink_envs';
 function defaultEnvs() {
   const origin = location.origin;
   return [
-    { id: 'personal', icon: '🏠', label: '我的云端', origin },
-    { id: 'work', icon: '🏢', label: '公司内网', origin: 'https://192.168.11.15:8100' },
+    { id: 'personal', icon: '🏠', label: '我的设备网', origin },
+    { id: 'work', icon: '🏢', label: '公司设备网', origin: 'https://192.168.11.15:8100' },
   ];
 }
 
@@ -696,7 +709,7 @@ function mountEnvSwitcher() {
     const live = resolveLiveEnvId();
     host.innerHTML = '';
 
-    const select = el('select', { class: 'env-select', title: '切换环境' });
+    const select = el('select', { class: 'env-select', title: '切换设备网' });
     for (const item of envs) {
       const opt = el('option', { value: item.id, text: `${item.icon} ${item.label}` });
       if (item.id === env) opt.selected = true;
@@ -715,14 +728,14 @@ function mountEnvSwitcher() {
     const addBtn = el('button', {
       class: 'env-edit',
       type: 'button',
-      title: '新增环境',
+      title: '添加设备网',
       text: '＋',
       onclick: () => addEnvDialog(),
     });
     const editBtn = el('button', {
       class: 'env-edit',
       type: 'button',
-      title: '改名 / 删除当前环境',
+      title: '改名 / 删除当前设备网',
       text: '✎',
       onclick: () => editEnvDialog(),
     });
@@ -733,9 +746,9 @@ function mountEnvSwitcher() {
 
   const addEnvDialog = () => {
     const envs = readEnvs();
-    const name = window.prompt('新环境名称（可加 emoji，例如「🏫 实验室」）');
+    const name = window.prompt('新设备网名称（可加 emoji，例如「🏫 实验室」）');
     if (!name) return;
-    const origin = window.prompt('该环境服务器地址（可留空，稍后在该地址打开时自动创建）', '') || '';
+    const origin = window.prompt('这个网的地址（可留空，之后在它的地址打开一次自动补上）', '') || '';
     const m = name.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
     const id = `env-${Date.now().toString(36)}`;
     envs.push({
@@ -746,16 +759,17 @@ function mountEnvSwitcher() {
     });
     writeEnvs(envs);
     render();
-    ctx.toast('已新增环境（在该服务器地址打开一次后会生成只读缓存）', 'info');
+    ctx.toast('已添加设备网。在它的地址打开一次后，这里就有只读缓存', 'info');
   };
 
   const editEnvDialog = () => {
     const envs = readEnvs();
     const cur = envs.find((e) => e.id === env) || envs[0];
-    const next = window.prompt('环境名称（留空则删除这个环境）', `${cur.icon} ${cur.label}`.trim());
+    const next = window.prompt('设备网名称（留空则删除这个设备网）', `${cur.icon} ${cur.label}`.trim());
     if (next === null) return;
     if (!next.trim()) {
-      if (envs.length <= 1) return ctx.toast('至少保留一个环境', 'error');
+      if (envs.length <= 1) return ctx.toast('至少保留一个设备网', 'error');
+      if (!window.confirm(`删除「${cur.icon} ${cur.label}」这个设备网入口？只删本页入口，不影响设备与数据。`)) return;
       const idx = envs.findIndex((e) => e.id === cur.id);
       envs.splice(idx, 1);
       writeEnvs(envs);
@@ -853,16 +867,16 @@ function setEnv(next, { silent = false } = {}) {
     } else {
       store.setDevices([]);
       const target = readEnvs().find((e) => e.id === next) || {};
-      const where = target.origin ? target.origin.replace(/^https?:\/\//, '') : '该环境服务器';
+      const where = target.origin ? target.origin.replace(/^https?:\/\//, '') : '这个设备网的服务器';
       setOfflineStrip(
         true,
-        `📴 <strong>还没有这个环境的缓存</strong> · 需要在能访问 ${where} 的网络里打开一次`
+        `📴 <strong>还没有这个网的缓存</strong> · 在能访问 ${where} 的网络里打开一次就有了`
       );
     }
     ctx.renderAll?.();
   }
   store.emit('devices');
-  if (!silent) ctx.toast(next === live ? '已切换到实时环境' : '已切换到本机缓存（只读）', 'info');
+  if (!silent) ctx.toast(next === live ? '已切换到实时连接' : '已切换到本机缓存（只读）', 'info');
 }
 
 const fmtSize = (n) => {
@@ -911,7 +925,7 @@ function renderApprovalUi() {
     code.append(el('span', { class: 'approval-code-label', text: '确认码' }), el('span', { class: 'approval-code-val mono-text', text: formatCode(req.code6) }));
     const actions = el('div', { class: 'approval-actions' });
     actions.append(
-      el('button', { class: 'btn btn-danger-soft small', text: '❌ 拒绝', onclick: () => decide(req, 'reject') }),
+      el('button', { class: 'btn btn-danger-soft small', text: '❌ 拒绝加入', onclick: () => decide(req, 'reject') }),
       el('button', { class: 'btn btn-success small', text: '✅ 同意加入', onclick: () => decide(req, 'approve') })
     );
     row.append(info, code, actions);
@@ -929,7 +943,7 @@ async function decide(req, action) {
     ctx.toast(action === 'approve' ? `已同意「${req.deviceName}」加入，它在门禁页就能看到一键安装命令` : `已拒绝「${req.deviceName}」`, 'info');
     refreshPending();
   } catch (err) {
-    ctx.toast(err.message, 'error');
+    ctx.toast(friendlyError(action === 'approve' ? '同意加入' : '拒绝加入', err), 'error');
     refreshPending();
   }
 }
@@ -940,7 +954,10 @@ function renderMobileApprovals() {
   if (!box) return;
   box.innerHTML = '';
   if (!pendingRequests.length) {
-    box.append(el('div', { class: 'muted small-text pad', text: '暂无待审批的新设备。有新设备敲门时会实时出现在这里。' }));
+    box.append(
+      el('div', { class: 'muted small-text pad', text: '没有待审批的新设备' }),
+      el('div', { class: 'muted small-text', style: 'padding:0 12px 12px;', text: '新设备在门禁页点「申请加入」后会实时出现在这里，顶栏 🔔 也会亮红点。' })
+    );
     return;
   }
   for (const req of pendingRequests) {
@@ -950,7 +967,7 @@ function renderMobileApprovals() {
       el('div', { class: 'approve-card-sub', text: `${platformLabel(req.platform)} · ${req.ip || '未知 IP'}${req.deviceKind === 'mobile' ? ' · 📱' : ''}` }),
       el('div', { class: 'approve-card-code mono-text', text: formatCode(req.code6) }),
       el('div', { class: 'approve-card-actions' },
-        el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝', onclick: () => decide(req, 'reject') }),
+        el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝加入', onclick: () => decide(req, 'reject') }),
         el('button', { class: 'btn btn-success', text: '✅ 同意加入', onclick: () => decide(req, 'approve') }))
     );
     box.append(card);
@@ -1015,8 +1032,8 @@ function renderAddDeviceModal(tab) {
     );
     const step2 = el('div', { class: 'pair-card' });
     step2.append(
-      el('div', { class: 'pair-card-title' }, el('span', { text: '方式二：审批通过后一键合体安装' })),
-      el('div', { class: 'muted small-text', text: '新电脑敲门前无需任何准备；你点「同意」后，它的门禁页会自动出现一条命令，一次装完后台服务 + AI 跨机工具，并校验服务器证书指纹。' })
+      el('div', { class: 'pair-card-title' }, el('span', { text: '方式二：同意后自动生成安装命令' })),
+      el('div', { class: 'muted small-text', text: '新电脑敲门前无需任何准备；你点「同意」后，它的门禁页会自动出现一条命令，一次装完后台服务和 AI 跨机工具。' })
     );
     box.append(step1, step2);
   } else {
@@ -1063,7 +1080,9 @@ async function createQr(qrBox, meta) {
     tick();
     qrTimer = setInterval(tick, 1000);
   } catch (err) {
-    qrBox.innerHTML = `<div class="qr-expired">${escapeHtml(err.message)}</div>`;
+    qrBox.innerHTML = `<div class="qr-expired">${escapeHtml(friendlyError('生成二维码', err))}</div>`;
+    meta.innerHTML = '';
+    meta.append(el('button', { class: 'btn btn-secondary small', type: 'button', text: '🔄 重新生成', onclick: () => createQr(qrBox, meta) }));
   }
 }
 
@@ -1135,7 +1154,7 @@ export async function wakeDevice(deviceId) {
     }
     ctx.refreshDevices?.();
   } catch (err) {
-    ctx.toast(err.message, 'error');
+    ctx.toast(friendlyError('唤醒设备', err), 'error');
   }
 }
 
@@ -1205,7 +1224,7 @@ function mountMobileNav() {
   if (closeExec) {
     closeExec.addEventListener('click', async () => {
       const own = store.state.devices.find((d) => store.isLocalDevice(d));
-      if (!own) return ctx.toast('本机没有已接入的设备组件', 'error');
+      if (!own) return ctx.toast('这台电脑还没接入设备网，没有可关闭的远程执行权限', 'error');
       try {
         await ctx.api(`/api/devices/${encodeURIComponent(own.deviceId)}/presence`, {
           method: 'POST',
@@ -1214,7 +1233,7 @@ function mountMobileNav() {
         ctx.toast('已紧急关闭本机的远程执行权限（可收发）', 'info');
         ctx.refreshDevices?.();
       } catch (err) {
-        ctx.toast(err.message, 'error');
+        ctx.toast(friendlyError('关闭远程执行', err), 'error');
       }
     });
   }
@@ -1226,7 +1245,7 @@ function mountMobileNav() {
         ctx.toast('已把本浏览器登记为手机设备（可收发）', 'info');
         location.reload();
       } catch (err) {
-        ctx.toast(err.message, 'error');
+        ctx.toast(friendlyError('登记手机设备', err), 'error');
       }
     });
   }
@@ -1330,7 +1349,7 @@ function mountOwnerActions() {
       ctx.toast('认领成功，本浏览器现在是主人身份', 'info');
       setTimeout(() => location.reload(), 600);
     } catch (err) {
-      ctx.toast(err.message, 'error');
+      ctx.toast(friendlyError('认领', err), 'error');
     }
   };
 
@@ -1340,7 +1359,7 @@ function mountOwnerActions() {
       ctx.toast('已退出主人身份', 'info');
       setTimeout(() => location.reload(), 600);
     } catch (err) {
-      ctx.toast(err.message, 'error');
+      ctx.toast(friendlyError('退出主人身份', err), 'error');
     }
   };
 

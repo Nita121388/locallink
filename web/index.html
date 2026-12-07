@@ -97,7 +97,7 @@
           <!-- v2-personal:begin -->
           <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="接入新设备" type="button">➕</button>
           <!-- v2-personal:end -->
-          <button id="btn-add-self" class="btn btn-ghost small hidden" title="让这台电脑也能被发内容（一次性安装本机组件）">＋</button>
+          <button id="btn-add-self" class="btn btn-ghost small hidden" title="让这台电脑也能收（装一次本机组件）">＋</button>
           <button id="btn-toggle-self-visible" class="btn btn-ghost small hidden" title="在本机列表隐藏/显示本机">🙈</button>
           <button id="btn-refresh-devices" class="btn btn-ghost small" title="刷新设备列表">🔄</button>
         </div>
@@ -120,7 +120,7 @@
 
       <div id="no-device-hint" class="empty-state">
         <h3>还没有设备</h3>
-        <p class="muted small-text">让另一台电脑或手机加入这个网，就能互相收发文件、文本，并让它在那边执行命令。</p>
+        <p class="muted small-text">设备加入这个网后，可以在这里互相收发文件、文本和命令。</p>
         <button class="btn btn-primary" type="button" onclick="(document.getElementById('v2-sidebar-add') || document.getElementById('btn-guest-join') || document.getElementById('btn-add-self'))?.click()">➕ 添加设备</button>
       </div>
 
@@ -141,7 +141,7 @@
           </div>
           <div class="main-header-right">
             <!-- v2-personal:begin -->
-            <button id="v2-wake-btn" class="btn btn-secondary small hidden" type="button" title="向同局域网常开节点下发 WoL 唤醒包">⚡ 一键唤醒</button>
+            <button id="v2-wake-btn" class="btn btn-secondary small hidden" type="button" title="向同网常开设备发唤醒包">⚡ 一键唤醒</button>
             <!-- v2-personal:end -->
             <div id="view-switch"></div>
             <div id="presence-switch" class="hidden"></div>
@@ -164,12 +164,12 @@
           <div class="composer-wrap">
             <div id="cmd-warn" class="cmd-warn">
               <span>🛡️ 这台设备只收内容，不能执行远程命令。</span>
-              <button id="btn-quick-enable-exec" class="btn btn-secondary small hidden" type="button">开启「允许远程命令」</button>
+              <button id="btn-quick-enable-exec" class="btn btn-secondary small hidden" type="button">开启「允许远程」</button>
             </div>
             <div class="composer-toolbar">
               <div id="mode-switch"></div>
               <div class="quick-chips">
-                <button id="btn-composer-file" class="chip-btn" title="添加文件">📎 添加文件</button>
+                <button id="btn-composer-file" class="chip-btn">📎 添加文件</button>
               </div>
             </div>
             <div id="composer-file-zone" class="composer-file-zone hidden">
@@ -307,7 +307,7 @@
     <div class="modal-head">
       <div>
         <div id="v2-add-device-title" class="modal-title">➕ 接入新设备</div>
-        <div class="muted small-text">支持电脑与手机，全流程无需 SSH 与繁琐配置</div>
+        <div class="muted small-text">支持电脑与手机，跟着步骤走就行</div>
       </div>
       <button id="v2-add-device-close" class="btn btn-ghost small" type="button">✕</button>
     </div>
@@ -325,10 +325,10 @@
   </section>
   <section id="v2-m-me" class="v2-m-sheet v2-sheet-me">
     <h3>👤 我的</h3>
-    <label class="v2-m-field">环境
+    <label class="v2-m-field">设备网
       <select id="v2-mobile-env" class="input">
-        <option value="personal">🏠 我的云端</option>
-        <option value="work">🏢 公司内网（本机缓存）</option>
+        <option value="personal">🏠 我的设备网</option>
+        <option value="work">🏢 公司设备网（本机缓存）</option>
       </select>
     </label>
     <button id="v2-emergency-exec-off" class="btn btn-danger-soft v2-m-btn" type="button">🛑 紧急关闭本机远程执行</button>
@@ -366,14 +366,14 @@
         <div class="check-title">勾选要清理的项目：</div>
         <label class="check-row"><input id="ds-clean-messages" type="checkbox" /><div><strong>清空聊天记录</strong><div class="check-sub">不影响对方电脑上的文件</div></div></label>
         <label class="check-row"><input id="ds-clean-staging" type="checkbox" /><div><strong>释放服务端暂存</strong><div class="check-sub">跳过传输中任务，只释放可回收部分</div></div></label>
-        <label class="check-row"><input id="ds-clean-guests" type="checkbox" /><div><strong>清理访客待收文件</strong><div class="check-sub">清理访客发来但还没接收的文件</div></div></label>
+        <label class="check-row"><input id="ds-clean-guests" type="checkbox" /><div><strong>清理访客待收文件</strong><div class="check-sub">清理后访客需要重发</div></div></label>
         <label class="check-row"><input id="ds-clean-inbox" type="checkbox" /><div><strong class="danger-text">清空收到的全部文件</strong><div class="check-sub">危险：不可恢复</div></div></label>
       </div>
-      <p class="muted small-text" style="margin:0;">默认不会删除这台电脑上已保存的文件，除非你显式勾选对应项。</p>
+      <p class="muted small-text" style="margin:0;">不勾选就不会动这台电脑上已保存的文件。</p>
     </div>
     <div class="modal-foot">
       <button id="btn-device-storage-refresh" class="btn btn-secondary small" type="button">↻ 刷新</button>
-      <button id="btn-device-storage-clean" class="btn btn-primary small" type="button">执行清理</button>
+      <button id="btn-device-storage-clean" class="btn btn-primary small" type="button">清理勾选项</button>
     </div>
   </div>
 </div>
@@ -405,12 +405,12 @@
     </div>
     <div class="modal-body">
       <div id="fd-info" class="stat-card"></div>
-      <label class="check-row"><input id="fd-del-staging" type="checkbox" checked /><div><strong>删除聊天记录 + 释放服务端暂存</strong><div class="check-sub">默认执行，安全无副作用</div></div></label>
-      <label class="check-row"><input id="fd-del-local" type="checkbox" /><div><strong class="danger-text" id="fd-del-local-label">同时删除对方电脑上的文件</strong><div class="check-sub">默认不勾选，防止误删重要资料</div></div></label>
+      <label class="check-row"><input id="fd-del-staging" type="checkbox" checked /><div><strong>删除聊天记录 + 释放服务端暂存</strong><div class="check-sub">只删记录，不动文件</div></div></label>
+      <label class="check-row"><input id="fd-del-local" type="checkbox" /><div><strong class="danger-text" id="fd-del-local-label">同时删除对方电脑上的文件</strong><div class="check-sub">勾选后对方电脑上的文件也会被删除</div></div></label>
     </div>
     <div class="modal-foot">
       <button id="btn-file-del-cancel" class="btn btn-secondary small" type="button">取消</button>
-      <button id="btn-file-del-ok" class="btn btn-danger-solid small" type="button">确认删除</button>
+      <button id="btn-file-del-ok" class="btn btn-danger-solid small" type="button">删除文件记录</button>
     </div>
   </div>
 </div>
@@ -429,11 +429,11 @@
       <button id="btn-enable-close" class="btn btn-ghost small" type="button">✕</button>
     </div>
     <div class="modal-body">
-      <p id="enable-receive-desc" class="muted small-text" style="margin:0;">这台电脑现在只能向外发，不收东西。装上本机组件（一次性，无需账号）即可接收文本、文件与远程命令。</p>
+      <p id="enable-receive-desc" class="muted small-text" style="margin:0;">这台电脑现在只能发、不能收。装上本机组件（装一次就行）就能接收文本、文件与远程命令。</p>
       <label class="check-row" style="cursor:default">
         <div>
           <strong>只需做一次</strong>
-          <div class="check-sub">下载后双击运行，弹一次 UAC 确认；不装也不影响你继续向外发。</div>
+          <div class="check-sub">下载后双击运行，确认一次权限弹窗；不装也能继续向外发。</div>
         </div>
       </label>
       <div id="enable-receive-status" class="ssh-status hidden"></div>

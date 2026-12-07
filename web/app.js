@@ -54,6 +54,35 @@ export async function api(url, opts = {}) {
   return json;
 }
 
+// ---------------------------------------------------------------- 文案常量 + 友好错误（三段式）
+
+/** 反复出现的固定文案：同一句话只写一次，改一处全站生效 */
+const COPY = {
+  pickDevice: '请先在左侧选择一台设备',
+  readonlySend: '当前是缓存快照，发送不了：切回实时设备网后再发',
+  emptyTransfers: '还没有传输记录：发文件后会在这里显示进度和结果',
+};
+
+/** 底层错误 → {原因, 下一步}，供三段式错误文案使用 */
+function classifyError(err) {
+  const m = String(err?.message || err || '').trim();
+  if (err?.name === 'TypeError' || /failed to fetch|network ?error|load failed/i.test(m)) {
+    return { reason: '连不上服务器', next: '检查网络后重试' };
+  }
+  if (/\b401\b|会话已失效|unauthorized/i.test(m)) return { reason: '登录状态已过期', next: '刷新页面即可恢复' };
+  if (/\b403\b|权限|forbidden/i.test(m)) return { reason: '当前身份没有权限', next: '需要管理员身份时可在 ⚙️ 里认证' };
+  if (/离线|offline|不在线|未上线/.test(m)) return { reason: '对方设备离线', next: '等它上线后再试' };
+  if (/超时|timeout|timed out|ETIMEDOUT/i.test(m)) return { reason: '等待超时了', next: '设备可能繁忙，可重试一次' };
+  if (/\b404\b|不存在|not found/i.test(m)) return { reason: '对象不存在', next: '可能已被移除或下线，刷新后重试' };
+  return { reason: m || '未知原因', next: '稍后重试' };
+}
+
+/** 三段式错误：<动作>失败：<原因>。<下一步> */
+function friendlyError(action, err) {
+  const { reason, next } = classifyError(err);
+  return `${action}失败：${reason}。${next}`;
+}
+
 // ---------------------------------------------------------------- 本机 agent 探测 + 设备免登录
 
 const IDENTITY_PORTS = [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
@@ -215,7 +244,7 @@ async function renewSshChallenge() {
     tick();
   } catch (err) {
     status.className = 'ssh-status error';
-    status.textContent = `生成失败：${err.message}`;
+    status.textContent = friendlyError('生成认证命令', err);
   }
 }
 
@@ -239,7 +268,7 @@ $('btn-admin-logout').onclick = async () => {
     toast('已退出管理员身份，正在回退…', 'info');
     setTimeout(() => location.reload(), 600);
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('退出管理员', err), 'error');
   }
 };
 
@@ -315,7 +344,7 @@ async function boot() {
     }
     await onLoggedIn(me);
   } catch (err) {
-    toast(`初始化失败：${err.message}`, 'error');
+    toast(friendlyError('初始化', err), 'error');
   }
 }
 
@@ -489,14 +518,14 @@ async function randomizeAvatar() {
       return;
     }
     const target = me.loginMode === 'device' ? me.deviceId : store.state.selectedDeviceId;
-    if (!target) return toast('请先在左侧选择设备', 'error');
+    if (!target) return toast(COPY.pickDevice, 'error');
     await api(`/api/devices/${encodeURIComponent(target)}/avatar`, {
       method: 'POST',
       body: JSON.stringify({ action: 'random' }),
     });
     // 成功后由 SSE device.avatar 广播驱动界面刷新，这里不重复拉取
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('换头像', err), 'error');
   }
 }
 
@@ -519,7 +548,7 @@ $('btn-edit-guest-name').onclick = async () => {
     renderTimeline();
     toast('已更新访客名片', 'info');
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('更新名片', err), 'error');
   }
 };
 
@@ -595,7 +624,7 @@ async function loadMessages(deviceId) {
     store.markRead(deviceId);
     messageLoadErrors.delete(deviceId);
   } catch (err) {
-    messageLoadErrors.set(deviceId, err.message || '网络错误');
+    messageLoadErrors.set(deviceId, classifyError(err).reason);
     console.warn('加载消息失败', err);
   }
 }
@@ -797,7 +826,7 @@ function showNameCard(sender, ev) {
         toast('已阻止该访客', 'info');
         closeNameCard();
       } catch (err) {
-        toast(err.message, 'error');
+        toast(friendlyError('阻止该访客', err), 'error');
       }
     };
     actions.appendChild(block);
@@ -1150,7 +1179,7 @@ async function setPresence(mode) {
     renderComposerMode();
     toast(presenceDoneText(data.presence || mode), 'info');
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('切换接单状态', err), 'error');
     renderWorkspaceHead();
   }
 }
@@ -1188,7 +1217,7 @@ function renderPendingFiles() {
   const files = store.state.pendingFiles || [];
   box.innerHTML = '';
   if (!files.length) {
-    box.appendChild(el('div', { class: 'muted small-text pad', text: '还没有待发送的文件：点「📎 添加文件」，或把文件拖进来 / Ctrl+V 粘贴' }));
+    box.appendChild(el('div', { class: 'muted small-text pad', text: '这里先列出待发送的文件，确认后再一起发出；还没有选择：点「📎 添加文件」、拖入或 Ctrl+V 粘贴' }));
   } else {
     files.forEach((f, idx) => {
       const row = el('div', { class: 'pending-file-item' });
@@ -1225,10 +1254,10 @@ function addPendingFiles(list) {
 
 async function sendPendingFiles() {
   const dev = store.selectedDevice();
-  if (!dev) return toast('请先在左侧选择设备', 'error');
+  if (!dev) return toast(COPY.pickDevice, 'error');
   const files = [...(store.state.pendingFiles || [])];
   if (!files.length) return;
-  if (store.state.readonly) return toast('当前是缓存快照，发送不了：切回实时后重试', 'error');
+  if (store.state.readonly) return toast(COPY.readonlySend, 'error');
   // 逐个上传，失败的留在待发列表里可重试；不再「先清空再上传」导致选择丢失
   const failed = [];
   for (const file of files) {
@@ -1237,7 +1266,7 @@ async function sendPendingFiles() {
       await uploadFile(file, dest);
     } catch (err) {
       failed.push(file);
-      toast(`${file.name}: ${err.message}`, 'error');
+      toast(friendlyError(`发送「${file.name}」`, err), 'error');
     }
   }
   store.state.pendingFiles = failed;
@@ -1434,7 +1463,7 @@ function renderTimeline() {
     box.appendChild(
       el('div', { class: 'timeline-empty muted small-text' }, [
         el('div', { text: '还没有往来记录' }),
-        el('div', { text: '发一条文本，或把文件拖进来。' }),
+        el('div', { text: '和这台设备互发的文本、文件、命令都会记录在这里；先发一条试试。' }),
       ])
     );
     return;
@@ -1469,7 +1498,7 @@ async function deleteMessageRecord(msg, { deleteStaging = true, deleteLocal = fa
     scheduleDeviceStorageRefresh();
     refreshServerStorage();
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('删除记录', err), 'error');
   }
 }
 
@@ -1571,10 +1600,10 @@ function scrollTimelineToBottom() {
 
 async function sendComposer() {
   const dev = store.selectedDevice();
-  if (!dev) return toast('请先选择设备', 'error');
+  if (!dev) return toast(COPY.pickDevice, 'error');
   // 守卫前置：只读快照 / 对方「仅发送」时，Enter 与按钮同样禁止（不再等后端报错）
   if (store.state.readonly) {
-    return toast('当前是缓存快照，发送不了：切回实时后重试', 'error');
+    return toast(COPY.readonlySend, 'error');
   }
   const devPresence = dev.presence || 'receive-only';
   if (dev.online && devPresence === 'paused') {
@@ -1607,7 +1636,7 @@ async function sendComposer() {
       $('composer-text').value = '';
       autoGrow();
     } catch (err) {
-      toast(err.message, 'error');
+      toast(friendlyError('发送', err), 'error');
       return;
     }
   }
@@ -1618,11 +1647,11 @@ async function sendComposer() {
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
   const dev = store.selectedDevice();
   if (!dev) {
-    toast('请先选择设备', 'error');
+    toast(COPY.pickDevice, 'error');
     return false;
   }
   if (!(dev.capabilities || []).includes('exec')) {
-    toast('这台设备未开启执行器（安装时未勾选）', 'error');
+    toast('执行失败：这台设备安装时没有勾选执行器。重新安装并勾选「允许远程执行」后才能用', 'error');
     return false;
   }
   if (!script.trim()) return false;
@@ -1633,7 +1662,7 @@ async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
     });
     return true;
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('执行命令', err), 'error');
     return false;
   }
 }
@@ -1647,7 +1676,7 @@ function autoGrow() {
 /** 上传文件（两段进度：→ 服务端暂存，→ 被控端拉取；进度由 SSE transfer.update 驱动） */
 function uploadFile(file, destPath) {
   const dev = store.selectedDevice();
-  if (!dev) return Promise.reject(new Error('请先选择设备'));
+  if (!dev) return Promise.reject(new Error(COPY.pickDevice));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/devices/${encodeURIComponent(dev.deviceId)}/upload`);
@@ -1670,13 +1699,13 @@ function uploadFile(file, destPath) {
 
 async function sendFiles(files, destDir = '') {
   const dev = store.selectedDevice();
-  if (!dev) return toast('请先选择设备', 'error');
+  if (!dev) return toast(COPY.pickDevice, 'error');
   for (const file of files) {
     const dest = destDir ? joinRemote(destDir, file.name) : file.name;
     try {
       await uploadFile(file, dest);
     } catch (err) {
-      toast(`${file.name}: ${err.message}`, 'error');
+      toast(friendlyError(`发送「${file.name}」`, err), 'error');
     }
   }
 }
@@ -1699,7 +1728,7 @@ async function saveInboundFile(d) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (err) {
-    toast(`保存失败: ${err.message}`, 'error');
+    toast(friendlyError('保存文件', err), 'error');
   }
 }
 
@@ -1738,7 +1767,7 @@ function renderDbTable() {
   const tbody = $('file-list-body');
   if (!tbody) return;
   if (!dev) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted center small-text">请先在左侧选择设备</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="7" class="muted center small-text">${COPY.pickDevice}</td></tr>`;
     return;
   }
   const execCount = (store.state.messages.get(dev.deviceId) || []).filter((m) => m.kind === 'exec').length;
@@ -1770,7 +1799,7 @@ function renderDbTable() {
       .slice(0, 100);
     if ($('v2-table-foot')) $('v2-table-foot').textContent = '共 ' + rows.length + ' 项';
     if (!rows.length) {
-      tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: '暂无传输记录' })));
+      tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: COPY.emptyTransfers })));
       return;
     }
     const stMap = {
@@ -1807,7 +1836,7 @@ function renderDbTable() {
   const msgs = (store.state.messages.get(dev.deviceId) || []).filter((m) => m.kind === 'exec').slice(-100).reverse();
   if ($('v2-table-foot')) $('v2-table-foot').textContent = '共 ' + msgs.length + ' 项';
   if (!msgs.length) {
-    tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: '还没有执行过命令' })));
+    tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: '还没有执行过命令：切到 PS/CMD 发第一条，结果会出现在这里' })));
     return;
   }
   for (const m of msgs) {
@@ -1842,7 +1871,7 @@ function renderExecHistory(dev) {
   box.innerHTML = '';
   $('exec-count').textContent = messages.length ? `${messages.length} 条` : '';
   if (!messages.length) {
-    box.appendChild(el('div', { class: 'muted small-text', text: '暂无命令记录' }));
+    box.appendChild(el('div', { class: 'muted small-text', text: '还没有命令记录：执行过的命令会留在这里，方便重跑' }));
     return;
   }
   for (const msg of [...messages].reverse()) {
@@ -1860,7 +1889,7 @@ function renderTransferList(dev) {
   box.innerHTML = '';
   $('transfer-count').textContent = rows.length ? `${rows.length} 条` : '';
   if (!rows.length) {
-    box.appendChild(el('div', { class: 'muted small-text', text: '暂无传输记录' }));
+    box.appendChild(el('div', { class: 'muted small-text', text: COPY.emptyTransfers }));
     return;
   }
   for (const t of rows) {
@@ -1893,7 +1922,7 @@ async function browse(path, pattern) {
     store.state.files = data.data?.entries || [];
     renderBrowse();
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('加载文件列表', err), 'error');
   }
 }
 
@@ -1979,7 +2008,7 @@ function bindNotionTable() {
         });
         ok += 1;
       } catch (err) {
-        toast(`${name} 下载失败：${err.message}`, 'error');
+        toast(friendlyError(`下载「${name}」`, err), 'error');
       }
     }
     if (ok) toast(`已开始下载 ${ok} 个文件，完成后在「传输记录」保存`, 'info');
@@ -2068,7 +2097,7 @@ function renderBrowse() {
           });
           toast('已开始下载，完成后在「传输记录」保存', 'info');
         } catch (err) {
-          toast(err.message, 'error');
+          toast(friendlyError('下载', err), 'error');
         }
       };
       actions.appendChild(dl);
@@ -2163,7 +2192,7 @@ async function guestFileAction(r, action) {
     scheduleDeviceStorageRefresh();
     refreshServerStorage();
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('处理访客文件', err), 'error');
   }
 }
 
@@ -2361,7 +2390,7 @@ $('btn-clear-device').onclick = async () => {
     refreshDeviceStorage({ force: true });
     refreshServerStorage({ force: true });
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('清空聊天记录', err), 'error');
   }
 };
 
@@ -2415,7 +2444,7 @@ $('btn-device-storage-clean').onclick = async () => {
     refreshDeviceStorage({ force: true });
     refreshServerStorage({ force: true });
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('清理数据', err), 'error');
   }
 };
 
@@ -2439,7 +2468,7 @@ const serverCleanup = async (body, label) => {
     }
     refreshDeviceStorage({ force: true });
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('刷新服务端占用', err), 'error');
   }
 };
 $('btn-purge-staging').onclick = () => serverCleanup({ purgeIdleStaging: true, compactMessages: false }, '已释放空闲暂存');
@@ -2535,7 +2564,7 @@ function closeEnableReceive() {
 $('btn-enable-close').onclick = closeEnableReceive;
 $('btn-enable-later').onclick = () => {
   closeEnableReceive();
-  toast('好的，继续「仅发送」；想收文件时再点「🛡️ 可收发」', 'info');
+  toast('已保留「仅发送」；想收文件时再点「🛡️ 可收发」', 'info');
 };
 $('enable-receive-overlay').addEventListener('click', (ev) => {
   if (ev.target.id === 'enable-receive-overlay') closeEnableReceive();
@@ -2566,7 +2595,7 @@ $('btn-enable-download').onclick = async () => {
   } catch (err) {
     status.className = 'ssh-status error';
     status.classList.remove('hidden');
-    status.textContent = err.message;
+    status.textContent = friendlyError('下载安装包', err);
   } finally {
     btn.disabled = false;
     btn.textContent = prev;
@@ -2589,7 +2618,7 @@ $('btn-remove-self').onclick = async () => {
     store.state.loopbackDeviceId = '';
     setTimeout(() => location.reload(), 4000);
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('移除本机组件', err), 'error');
   }
 };
 
@@ -2612,7 +2641,7 @@ store.on('guide', renderGuideState);
 
 // ---------------------------------------------------------------- 交互绑定
 
-$('btn-refresh-devices').onclick = () => refreshDevices().then(renderDevices).catch((e) => toast(e.message, 'error'));
+$('btn-refresh-devices').onclick = () => refreshDevices().then(renderDevices).catch((e) => toast(friendlyError('刷新设备列表', e), 'error'));
 
 // 他人设备开着「允许远程命令」时：管理员只能替它关闭（安全阀），绝不能替对方开启
 $('btn-presence-off').onclick = async () => {
@@ -2628,7 +2657,7 @@ $('btn-presence-off').onclick = async () => {
     renderDevices();
     toast(`已替 ${dev.label || dev.deviceId} 切回「可收发」`, 'info');
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('切换接单状态', err), 'error');
   }
 };
 
@@ -2647,7 +2676,7 @@ $('btn-rename-device').onclick = async () => {
     renderSettingsMenu();
     toast(`已改名为「${data.label}」`, 'info');
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('改名', err), 'error');
   }
 };
 
@@ -2660,7 +2689,7 @@ $('btn-remove-device').onclick = async () => {
     store.removeDevice(dev.deviceId);
     renderAll();
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('移除设备', err), 'error');
   }
 };
 
@@ -2692,7 +2721,7 @@ $('btn-rename-custom').onclick = async () => {
     renderSettingsMenu();
     toast(`已改名为「${data.label}」`, 'info');
   } catch (err) {
-    toast(err.message, 'error');
+    toast(friendlyError('改名', err), 'error');
   }
 };
 
