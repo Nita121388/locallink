@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AnyDoor 打磨前后对比</title>
+<style>
+  :root { --bg:#f7f7f5; --fg:#1a1a19; --muted:#706f6b; --brand:#3b5bdb; --border:#e3e2de; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; background:var(--bg); color:var(--fg); margin:0; padding:32px 16px; }
+  h1 { font-size:22px; } h2 { font-size:16px; margin:36px 0 8px; }
+  .desc { color:var(--muted); font-size:13px; margin:4px 0 12px; line-height:1.7; }
+  .compare { position:relative; width:100%; max-width:1200px; overflow:hidden; border:1px solid var(--border); border-radius:12px; background:#fff; user-select:none; }
+  .compare img { display:block; width:100%; }
+  .compare .after { position:absolute; inset:0; clip-path: inset(0 0 0 var(--split,50%)); }
+  .handle { position:absolute; top:0; bottom:0; left:var(--split,50%); width:3px; background:var(--brand); cursor:ew-resize; }
+  .handle::after { content:"⇆ 拖动对比"; position:absolute; top:12px; left:50%; transform:translateX(-50%); background:var(--brand); color:#fff; font-size:12px; padding:4px 10px; border-radius:99px; white-space:nowrap; }
+  .tag { position:absolute; top:10px; font-size:12px; padding:2px 8px; border-radius:6px; background:rgba(0,0,0,.55); color:#fff; }
+  .tag.before { left:10px; } .tag.after { right:10px; }
+  .note { background:#fff; border:1px solid var(--border); border-radius:10px; padding:12px 16px; font-size:13px; line-height:1.8; color:var(--muted); max-width:1200px; }
+  footer { margin-top:40px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>AnyDoor 产品打磨 · 前后对比（R00 基线 → R09 最终）</h1>
+<p class="desc">拖动蓝色分割线左右对比。左=打磨前（2026-12-07 基线），右=打磨后（9 轮打磨完成）。基线 6 场景如下；R09 最终 12 场景与逐轮增量见 <code>docs/polish/screenshots/</code>。</p>
+<div id="app"></div>
+<footer>生成于 2026-12-08 · 分支 polish/product-audit · 详见 docs/polish/reports/FINAL-REPORT.md</footer>
+<script>
+const SCENES = [
+  { key: 'main-chat', title: '① 桌面主界面',
+    desc: '前：设备行堆「收文本·收文件·可执行·主机名·IP·agent 版本」；侧栏「在线设备(3/3)」；底栏 IP。后：「我的设备网 · 3 台在线」；能力人话化；工程信息收纳；参与者行去冗余；输入区文本/文件 Tab。' },
+  { key: 'settings-menu', title: '② ⚙️ 设置菜单',
+    desc: '前：SSH 运维术语四段长文 + 底部 IP。后：每项标题+一行副标题；存储占用/清空收进菜单；危险操作红色语义。' },
+  { key: 'list-view', title: '③ 文件列表视图',
+    desc: '前：「批量拉取」等术语混杂、空态长句。后：动词统一「下载/发送」、空态三件套。' },
+  { key: 'device-chat', title: '④ 设备会话',
+    desc: '前：参与者行自言自语、脚注 device:uuid。后：单成员隐藏；脚注显示名字；消息有状态（本图基线无消息，最终版见 chat-sent-text）。' },
+  { key: 'ssh-admin-dialog', title: '⑤ SSH 认证弹窗',
+    desc: '前：两段解释 + 绝对路径账号命令。后：一句说明 + 相对路径。' },
+  { key: 'mobile-main', title: '⑥ 移动端 390px',
+    desc: '前（重要 P0）：渲染桌面三栏，设备列表占满全屏、无任何导航。后：单列 + 底部四 Tab + safe-area + 触屏话术。' },
+];
+const app = document.getElementById('app');
+for (const s of SCENES) {
+  const sec = document.createElement('section');
+  sec.innerHTML = `
+    <h2>${s.title}</h2>
+    <div class="desc">${s.desc}</div>
+    <div class="compare" style="aspect-ratio:unset">
+      <img src="../screenshots/R00/baseline/${s.key}.png" alt="before">
+      <div class="after"><img src="../screenshots/R09/after/${s.key}.png" alt="after"></div>
+      <span class="tag before">打磨前</span><span class="tag after">打磨后</span>
+      <div class="handle"></div>
+    </div>`;
+  app.appendChild(sec);
+  const cmp = sec.querySelector('.compare');
+  const set = (clientX) => {
+    const r = cmp.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100));
+    cmp.style.setProperty('--split', pct + '%');
+  };
+  let dragging = false;
+  cmp.addEventListener('pointerdown', (e) => { dragging = true; set(e.clientX); });
+  window.addEventListener('pointermove', (e) => dragging && set(e.clientX));
+  window.addEventListener('pointerup', () => dragging = false);
+}
+</script>
+</body>
+</html>

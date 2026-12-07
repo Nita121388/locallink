@@ -5,9 +5,15 @@
 
 ## 当前状态
 
-- **分支**：`polish/product-audit`（master 不动）
-- **阶段**：R8 已收尾 ✅，R9 新鲜眼睛复审中（2 评审 + 待修）🔧
-- **最后更新**：2026-12-08 02:20 · by Team Leader（主会话）
+- **分支**：`polish/product-audit`（master 未动，待用户决定是否合并）
+- **阶段**：✅ 全部完成（R1–R10 十轮打磨 + 总对比报告，2026-12-08 04:00）
+- **最后更新**：2026-12-08 04:00 · by Team Leader（主会话）
+
+## 收尾总览
+
+- 最终报告：`reports/FINAL-REPORT.md`；交互对比页：`reports/compare.html`（浏览器直接打开）
+- 成果：110 个问题发现，100 个修复（91%）；62 张前后截图；22 个 commit
+- 待用户决策：exec 确认严格度、分支合并时机
 
 ## 轮次总览
 
@@ -21,12 +27,13 @@
 | R6 | exec 分级确认：每次确认+高危红徽章+会话记忆+审计列 | ✅ 已收尾（1776c19；E2 幻觉，TL 直写） | `rounds/R06.md` |
 | R7 | CSS 两代合并 + 标尺统一 + copy-map 集中化 | ✅ 已收尾（e755d37；净删 398 行；12 场景无回归） | `rounds/R07.md` |
 | R8 | 键盘可达性：设备行/弹窗 Esc+焦点/门禁 Enter/aria | ✅ 已收尾（f785a81） | `rounds/R08.md` |
-| R9 | 新鲜眼睛复审 + 剩余问题清扫 | 🔧 复审中 | `rounds/R09.md` |
-| R10 | 收尾 + 总对比报告 | ⬜ | `reports/FINAL-REPORT.md` |
+| R9 | 新鲜眼睛复审 + 剩余问题清扫 | ✅ 已收尾（2a8c63e；复审 12 条全处理） | `rounds/R09.md` |
+| R10 | 收尾 + 总对比报告 | ✅ 已收尾（FINAL-REPORT + compare.html） | `rounds/R10.md` + `reports/` |
 
 ## 事件日志（倒序，最新在上）
 
-- 2026-12-08 02:20 R8 收尾 commit（f785a81）：设备行键盘化、openOverlay/closeOverlay 统一（Esc+焦点还原）、门禁 Enter、22 aria-label、8 role=dialog、focus-visible。R9 派 2 个全新上下文评审组复审当前状态。
+- 2026-12-08 04:00 **R10 收尾，任务全部完成**：FINAL-REPORT.md + compare.html + R10 勾销核验；十轮闭环。待用户：exec 确认严格度拍板、分支合并决策。
+- 2026-12-08 03:10 R9 收尾 commit（f785a81）：设备行键盘化、openOverlay/closeOverlay 统一（Esc+焦点还原）、门禁 Enter、22 aria-label、8 role=dialog、focus-visible。R9 派 2 个全新上下文评审组复审当前状态。
 - 2026-12-08 01:55 R7 收尾 commit（e755d37）：CSS 净删 398 行、标尺统一、类名/文案集中化、copyText bug 修复；C1 超时但落盘完整。R8 派 2 工人（键盘可达性/aria）。
 - 2026-12-08 01:10 R6 收尾 commit（1776c19）：runExec 单点拦截确认、高危红徽章、1.5s/800ms 防连点、会话记忆、审计列。R7 派 2 工人（style.css 大扫除 / 类名+文案集中化）。
 - 2026-12-08 00:10 R5 收尾 commit（5cccb7b）：四档断点 + 触控/安全区 + 分端文案；TL 修正 768 归档错误；M3 幻觉工人铁证（零文件修改）已记 HANDOFF。R6 派 3 工人（确认弹窗 DOM/逻辑/截图）。
