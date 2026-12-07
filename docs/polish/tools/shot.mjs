@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+/**
+ * 打磨专用截图工具（零第三方依赖，Node 22+，CDP + 内置 WebSocket）
+ *
+ * 用途：为「前后对比」生成同一视角的可比截图。
+ * 环境：进程内起 HTTPS 服务端 + 3 个 agent-node 模拟设备（其中一个为本机，供浏览器自动 device-login），
+ *      再用无头 Chrome 按固定场景（same viewport / same actions）截图。
+ *
+ * 用法：
+ *   node docs/polish/tools/shot.mjs --round R01 --phase before
+ *   node docs/polish/tools/shot.mjs --round R01 --phase after  --scenes main-chat,settings-menu
+ *   node docs/polish/tools/shot.mjs --round R01 --phase before --list   # 列出可用场景
+ *
+ * 产物：docs/polish/screenshots/<round>/<phase>/<scene>.png
+ * 安全：所有临时数据落 tmp/polish-shot/（gitignore），不触碰真实配置/证书/用户数据。
+ */
+import { spawn, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../../..');
+const TMP = path.join(ROOT, 'tmp', 'polish-shot');
+const SHOTS_ROOT = path.join(ROOT, 'docs', 'polish', 'screenshots');
+const { createServerApp } = await import(path.join(ROOT, 'server/src/server.js'));
+const { sha256Hex } = await import(path.join(ROOT, 'server/src/auth.js'));
+
+// ---------------- CLI ----------------
+const argv = process.argv.slice(2);
+const argValue = (name, def = null) => {
+  const i = argv.indexOf(name);
+  if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--')) return argv[i + 1];
+  const eq = argv.find((a) => a.startsWith(`${name}=`));
+  return eq ? eq.slice(name.length + 1) : def;
+};
+const ROUND = argValue('--round', 'R00');
+const PHASE = argValue('--phase', 'before');
+const ONLY = argValue('--scenes', '').split(',').map((s) => s.trim()).filter(Boolean);
+const OUT_DIR = path.join(SHOTS_ROOT, ROUND, PHASE);
+
+// ---------------- 场景定义（同一场景前后必须完全一致） ----------------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const DESKTOP = { width: 1440, height: 900, mobile: false };
+const MOBILE = { width: 390, height: 844, mobile: true };
+
+/** 场景：setup 在页面里按用户视角操作，然后截图 */
+const SCENES = [
+  {
+    name: 'main-chat',
+    viewport: DESKTOP,
+    waitFor: `document.querySelectorAll('#device-list .device-item').length >= 2`,
+    setup: `true`,
+  },
+  {
+    name: 'settings-menu',
+    viewport: DESKTOP,
+    setup: `(async () => { document.getElementById('btn-settings').click(); await new Promise(r=>setTimeout(r,300)); return true; })()`,
+    reset: `document.body.click(); true`,
+  },
+  {
+    name: 'list-view',
+    viewport: DESKTOP,
+    setup: `(async () => {
+      const btns = [...document.querySelectorAll('#view-switch button')];
+      const b = btns.find(x => /列表/.test(x.textContent));
+      if (b) b.click();
+      await new Promise(r=>setTimeout(r,300));
+      return !!b;
+    })()`,
+    reset: `(async () => {
+      const btns = [...document.querySelectorAll('#view-switch button')];
+      const b = btns.find(x => /聊天/.test(x.textContent));
+      if (b) b.click();
+      await new Promise(r=>setTimeout(r,200));
+      return true;
+    })()`,
+  },
+  {
+    name: 'device-chat',
+    viewport: DESKTOP,
+    setup: `(async () => {
+      const items = [...document.querySelectorAll('#device-list .device-item')];
+      const target = items.find(el => !el.classList.contains('active')) || items[items.length-1];
+      if (target) target.click();
+      await new Promise(r=>setTimeout(r,500));
+      return true;
+    })()`,
+  },
+  {
+    name: 'ssh-admin-dialog',
+    viewport: DESKTOP,
+    setup: `(async () => {
+      document.getElementById('btn-settings').click();
+      await new Promise(r=>setTimeout(r,200));
+      const b = document.getElementById('btn-ssh-admin');
+      if (b && !b.classList.contains('hidden')) b.click();
+      await new Promise(r=>setTimeout(r,600));
+      return true;
+    })()`,
+    reset: `(async () => {
+      const ov = document.getElementById('ssh-auth-overlay');
+      if (ov) ov.classList.add('hidden');
+      document.body.click();
+      return true;
+    })()`,
+  },
+  {
+    name: 'mobile-main',
+    viewport: MOBILE,
+    setup: `true`,
+    reset: null,
+  },
+];
+
+if (argv.includes('--list')) {
+  console.log(SCENES.map((s) => `${s.name}\t${s.viewport.width}x${s.viewport.height}`).join('\n'));
+  process.exit(0);
+}
+
+// ---------------- 1. 临时环境（证书 + 服务端配置 + 3 台设备） ----------------
+fs.mkdirSync(TMP, { recursive: true });
+const CERT_DIR = path.join(TMP, 'certs');
+const certPath = path.join(CERT_DIR, 'server.crt');
+const keyPath = path.join(CERT_DIR, 'server.key');
+if (!fs.existsSync(certPath)) {
+  fs.mkdirSync(CERT_DIR, { recursive: true });
+  const cnfPath = path.join(CERT_DIR, 'openssl.cnf');
+  fs.writeFileSync(cnfPath, ['[req]', 'distinguished_name = req_dn', 'x509_extensions = v3_req', 'prompt = no', '', '[req_dn]', 'CN = 127.0.0.1', '', '[v3_req]', 'subjectAltName = IP:127.0.0.1', ''].join('\n'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '2', '-config', cnfPath], { stdio: 'pipe' });
+}
+const certFp = execFileSync('openssl', ['x509', '-in', certPath, '-noout', '-fingerprint', '-sha256'], { encoding: 'utf8' }).replace(/^.*=/, '').replace(/:/g, '').trim().toLowerCase();
+
+const DEVICES = [
+  { deviceId: crypto.randomUUID(), label: 'BROWSER-PC', local: true, identityPort: 8137 },
+  { deviceId: crypto.randomUUID(), label: 'MAC-STUDIO', local: false },
+  { deviceId: crypto.randomUUID(), label: 'NUC-ROOM', local: false },
+];
+const tokens = DEVICES.map(() => crypto.randomBytes(32).toString('hex'));
+
+const serverCfg = {
+  host: '127.0.0.1',
+  port: 0,
+  publicBaseUrl: 'https://127.0.0.1:0',
+  tls: { certPath, keyPath },
+  storage: {
+    stagingDir: path.join(TMP, 'data/staging'),
+    logsDir: path.join(TMP, 'logs'),
+    historyFile: path.join(TMP, 'data/transfers.jsonl'),
+    messagesFile: path.join(TMP, 'data/messages.jsonl'),
+    maxFileSizeBytes: 64 * 1024 * 1024,
+    stagingRetentionHours: 24,
+  },
+  heartbeatSec: 5,
+  rpcTimeoutMs: 20000,
+  transferTokenTtlSec: 300,
+  apiTokens: [],
+  devices: DEVICES.map((d, i) => ({ deviceId: d.deviceId, label: d.label, tokenSha256: sha256Hex(tokens[i]) })),
+};
+const serverCfgPath = path.join(TMP, 'server-config.json');
+fs.writeFileSync(serverCfgPath, JSON.stringify(serverCfg, null, 2));
+
+const srv = createServerApp(serverCfgPath);
+await new Promise((r) => srv.httpsServer.listen(0, '127.0.0.1', r));
+const port = srv.httpsServer.address().port;
+const BASE = `https://127.0.0.1:${port}`;
+srv.config.publicBaseUrl = BASE;
+// 写回端口（approve-admin 等脚本从 config.json 读）
+const rawCfg = JSON.parse(fs.readFileSync(serverCfgPath, 'utf8'));
+rawCfg.port = port;
+fs.writeFileSync(serverCfgPath, JSON.stringify(rawCfg, null, 2));
+
+// ---------------- 2. agent-node 模拟设备 ----------------
+const agentProcs = [];
+for (let i = 0; i < DEVICES.length; i++) {
+  const d = DEVICES[i];
+  const inbox = path.join(TMP, `agent-${i}-inbox`);
+  fs.mkdirSync(inbox, { recursive: true });
+  const agentCfg = {
+    serverWssUrl: `wss://127.0.0.1:${port}/agent`,
+    deviceId: d.deviceId,
+    deviceToken: tokens[i],
+    pinnedCertSha256: [certFp],
+    inboxDir: inbox,
+    allowedRoots: [inbox],
+    logsDir: path.join(TMP, `agent-${i}-logs`),
+    maxConcurrentTransfers: 3,
+    ...(d.identityPort ? { identityPort: d.identityPort } : {}),
+  };
+  const cfgPath = path.join(TMP, `agent-${i}.json`);
+  fs.writeFileSync(cfgPath, JSON.stringify(agentCfg, null, 2));
+  const proc = spawn(process.execPath, [path.join(ROOT, 'agent-node/src/index.js'), '--config', cfgPath], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  proc.stdout.on('data', () => {});
+  proc.stderr.on('data', (b) => process.env.SHOT_DEBUG && process.stderr.write(`[agent${i}] ${b}`));
+  agentProcs.push(proc);
+}
+
+// 等服务端就绪
+const httpsReq = (method, urlPath, headers = {}) =>
+  new Promise((resolve, reject) => {
+    const req = https.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false, rejectUnauthorized: false, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+let ready = false;
+for (let i = 0; i < 80 && !ready; i++) {
+  await sleep(250);
+  ready = await httpsReq('GET', '/api/health').then((r) => r.status === 200).catch(() => false);
+}
+if (!ready) throw new Error('服务端未就绪');
+await sleep(2500); // 等 agent 上线
+
+// ---------------- 3. 无头 Chrome（CDP） ----------------
+const CHROME =
+  process.env.CHROME_PATH ||
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const cdpPort = 9300 + Math.floor(Math.random() * 400);
+const profileDir = path.join(TMP, 'chrome-profile');
+fs.rmSync(profileDir, { recursive: true, force: true });
+const chrome = spawn(CHROME, [
+  '--headless=new',
+  `--remote-debugging-port=${cdpPort}`,
+  `--user-data-dir=${profileDir}`,
+  '--ignore-certificate-errors',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-gpu',
+  'about:blank',
+], { stdio: 'ignore' });
+
+let wsUrl = null;
+for (let i = 0; i < 100 && !wsUrl; i++) {
+  await sleep(200);
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (page) wsUrl = page.webSocketDebuggerUrl;
+  } catch {}
+}
+if (!wsUrl) {
+  cleanup();
+  throw new Error('Chrome 启动失败');
+}
+
+const ws = new WebSocket(wsUrl);
+await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+let nextId = 1;
+const pending = new Map();
+const pageErrors = [];
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+  if (msg.method === 'Runtime.exceptionThrown') pageErrors.push(msg.params.exceptionDetails?.text || 'exception');
+  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') pageErrors.push('console.error');
+};
+const send = (method, params = {}) => new Promise((resolve) => {
+  const id = nextId++;
+  pending.set(id, resolve);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+const evaluate = async (expression) => {
+  const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+  const details = res.result?.exceptionDetails;
+  if (details) throw new Error(details.exception?.description || details.text || 'evaluate failed');
+  return res.result?.result?.value;
+};
+const waitFor = async (expr, timeoutMs = 20000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await evaluate(expr).catch(() => false)) return true;
+    await sleep(200);
+  }
+  return false;
+};
+
+// ---------------- 4. 截图 ----------------
+fs.mkdirSync(OUT_DIR, { recursive: true });
+await send('Runtime.enable');
+await send('Page.enable');
+
+const orderedScenes = SCENES.filter((s) => !ONLY.length || ONLY.includes(s.name));
+let okCount = 0;
+const failures = [];
+for (const scene of orderedScenes) {
+  try {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: scene.viewport.width,
+      height: scene.viewport.height,
+      deviceScaleFactor: 1,
+      mobile: scene.viewport.mobile,
+    });
+    await send('Page.navigate', { url: BASE + '/' });
+    await sleep(1800);
+    await waitFor(`document.readyState === 'complete' && !document.getElementById('sse-status')?.classList.contains('offline')`, 20000);
+    if (scene.waitFor) await waitFor(scene.waitFor, 20000);
+    if (scene.setup && scene.setup !== 'true') await evaluate(scene.setup);
+    await sleep(600);
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    if (!shot.result?.data) throw new Error('captureScreenshot 无数据');
+    const file = path.join(OUT_DIR, `${scene.name}.png`);
+    fs.writeFileSync(file, Buffer.from(shot.result.data, 'base64'));
+    okCount++;
+    console.log(`  [OK] ${scene.name} -> ${path.relative(ROOT, file)}`);
+    if (scene.reset) await evaluate(scene.reset).catch(() => {});
+  } catch (err) {
+    failures.push(`${scene.name}: ${err.message}`);
+    console.log(`  [FAIL] ${scene.name}: ${err.message}`);
+  }
+}
+
+if (pageErrors.length) console.log('  [页面错误] ' + [...new Set(pageErrors)].slice(0, 5).join(' | '));
+console.log(`\n完成 ${okCount}/${orderedScenes.length} 张 -> ${path.relative(ROOT, OUT_DIR)}`);
+
+cleanup();
+process.exit(failures.length ? 1 : 0);
+
+function cleanup() {
+  try { ws?.close(); } catch {}
+  try { chrome?.kill('SIGKILL'); } catch {}
+  for (const p of agentProcs) { try { p.kill('SIGKILL'); } catch {} }
+  try { srv.httpsServer.close(); } catch {}
+}
