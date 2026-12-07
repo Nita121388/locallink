@@ -1,0 +1,17 @@
+{
+  "name": "任意门 AnyDoor",
+  "short_name": "AnyDoor",
+  "description": "任意门：个人设备自连——手机收发文本与文件、随时审批新设备（手机不可被远程执行命令）",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbfbfa",
+  "theme_color": "#fbfbfa",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

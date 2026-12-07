@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- 任意门外框 -->
+  <rect x="11" y="7" width="42" height="50" rx="6" fill="#F472B6" stroke="#1C1917" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- 门内深邃传送空间 -->
+  <rect x="17" y="13" width="30" height="44" rx="2.5" fill="#1E1B4B" stroke="#1C1917" stroke-width="2.6"/>
+  <!-- 星空微光点 -->
+  <circle cx="24" cy="20" r="1.4" fill="#93C5FD"/>
+  <circle cx="41" cy="18" r="1.2" fill="#FDE047"/>
+  <!-- 探头出来的小白鬼 -->
+  <path d="M21 56V37C21 29.8 26.2 24.5 32.5 24.5C38.8 24.5 43.5 29.8 43.5 37V56H21Z" fill="#FFFFFF" stroke="#1C1917" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- 小鬼腮红与向右偷看的豆豆眼 -->
+  <ellipse cx="26.5" cy="39.5" rx="2.5" ry="1.4" fill="#FDA4AF"/>
+  <ellipse cx="37.5" cy="39.5" rx="2.5" ry="1.4" fill="#FDA4AF"/>
+  <circle cx="30" cy="35" r="2.2" fill="#1C1917"/>
+  <circle cx="36.5" cy="35" r="2.2" fill="#1C1917"/>
+  <!-- 向内微开的门板（透视梯形） -->
+  <path d="M17 13L30 16.5V53.5L17 57V13Z" fill="#EC4899" stroke="#1C1917" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- 经典金色圆门把手 -->
+  <circle cx="26.2" cy="36" r="2.6" fill="#FACC15" stroke="#1C1917" stroke-width="2"/>
+  <!-- 扒在门板边的小鬼手 -->
+  <circle cx="30.5" cy="43.5" r="3.4" fill="#FFFFFF" stroke="#1C1917" stroke-width="2.4"/>
+  <!-- 地面底线 -->
+  <path d="M7 57H57" stroke="#1C1917" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

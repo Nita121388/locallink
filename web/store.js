@@ -47,6 +47,9 @@ export const state = {
   agentIdentity: null,
   deviceLogin: false,
   viewMode: localStorage.getItem(LS_VIEW_MODE) || 'chat',
+  // 只读模式（切到本机缓存环境时）：输入区置灰，不可发送
+  readonly: false,
+  envId: 'personal',
   guideOpen: localStorage.getItem(LS_GUIDE_OPEN) !== '0',
   messages: new Map(), // deviceId -> message[]
   transfers: new Map(), // transferId -> transfer

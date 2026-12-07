@@ -57,18 +57,22 @@ export function bindDropAndPaste(target, onFiles, { pasteTarget = document } = {
     onFiles(files);
   };
 
+  // 多个区域（聊天区、文件区）都绑定时会重复注册 document 级 paste，导致一次粘贴发送多次
+  const pasteBound = pasteTarget && !pasteTarget.__llPasteBound;
+  if (pasteBound) pasteTarget.__llPasteBound = true;
+
   target.addEventListener('dragenter', onDragEnter);
   target.addEventListener('dragover', onDragOver);
   target.addEventListener('dragleave', onDragLeave);
   target.addEventListener('drop', onDrop);
-  pasteTarget.addEventListener('paste', onPaste);
+  if (pasteBound) pasteTarget.addEventListener('paste', onPaste);
 
   return () => {
     target.removeEventListener('dragenter', onDragEnter);
     target.removeEventListener('dragover', onDragOver);
     target.removeEventListener('dragleave', onDragLeave);
     target.removeEventListener('drop', onDrop);
-    pasteTarget.removeEventListener('paste', onPaste);
+    if (pasteBound) pasteTarget.removeEventListener('paste', onPaste);
   };
 }
 

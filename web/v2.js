@@ -1,0 +1,1367 @@
+/**
+ * LocalLink v2 前端扩展（设计 09 §7 / §9.4）
+ *
+ * 三份原型融合落地的交互层（仅个人公网模式挂载，局域网模式保持原有界面不变）：
+ *  - P1 门禁 / 6 位码敲门页 + 主口令兜底
+ *  - P2 顶部实时审批条 + 待审批红点
+ *  - P3 「➕ 接入新设备」双 Tab 弹窗（本地 SVG 二维码，真二维码编码器见 qrcode.js）
+ *  - P4/P5 环境切换胶囊 + 公司离线只读条（work 数据仅存本机 localStorage，绝不上传公网）
+ *  - P6 移动端（<=768px）：底部 4 Tab、审批 ActionSheet、紧急关闭执行安全阀、PWA
+ */
+
+import * as store from './store.js';
+import { qrSvgFor } from './qrcode.js';
+
+/**
+ * 依赖注入：门禁页在登录之前就要用（未认证时 app.js 的 onLoggedIn 还没跑），
+ * 所以这里先给一套同语义的兜底实现，登录成功后由 initV2 换成 app.js 的版本。
+ */
+const fallbackApi = async (url, opts = {}) => {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    ...opts,
+  });
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  if (!res.ok || json?.ok === false) {
+    const err = new Error(json?.msg || `HTTP ${res.status}`);
+    err.code = json?.code;
+    throw err;
+  }
+  return json || {};
+};
+const fallbackToast = (msg, type = 'info') => {
+  try {
+    const node = document.getElementById('toast');
+    if (!node) return;
+    node.textContent = msg;
+    node.className = `toast show ${type === 'error' ? 'toast-error' : ''}`;
+    clearTimeout(fallbackToast._t);
+    fallbackToast._t = setTimeout(() => node.classList.remove('show'), 2600);
+  } catch {
+    // ignore
+  }
+};
+let ctx = { api: fallbackApi, toast: fallbackToast, loadMessages: () => {}, renderAll: () => {}, refreshDevices: () => {}, refreshTokens: () => {} };
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k === 'html') node.innerHTML = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c) node.appendChild(c);
+  return node;
+};
+const escapeHtml = (s) =>
+  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const LS_ENV = 'locallink_env';
+const LS_WORK_CACHE = 'locallink_work_cache';
+const LS_GATE_NAME = 'locallink_gate_name';
+
+export const isPersonal = () => store.state.serverInfo?.personal === true;
+export const isOwner = () => {
+  const me = store.state.me;
+  if (!me) return false;
+  if (me.isMaster || me.isOwner) return true;
+  return isPersonal() && me.loginMode === 'device';
+};
+
+// ================================================================ 服务器信息
+
+export async function loadServerInfo() {
+  try {
+    const res = await fetch('/api/server/info', { credentials: 'same-origin' });
+    const info = await res.json();
+    store.state.serverInfo = info;
+    return info;
+  } catch {
+    store.state.serverInfo = {};
+    return null;
+  }
+}
+
+// ================================================================ 门禁页（P1）
+
+function detectOs() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return { key: 'mobile', icon: '📱', text: '手机' };
+  if (/Macintosh|Mac OS X/i.test(ua)) return { key: 'macos', icon: '🍎', text: 'macOS' };
+  if (/Windows/i.test(ua)) return { key: 'windows', icon: '🪟', text: 'Windows' };
+  if (/Linux|X11|CrOS/i.test(ua)) return { key: 'linux', icon: '🐧', text: 'Linux' };
+  return { key: 'desktop', icon: '💻', text: '电脑' };
+}
+
+let gateState = null;
+
+export function maybeShowGate(me) {
+  if (!isPersonal()) return false;
+  if (me && me.authenticated) return false;
+  renderGate();
+  return true;
+}
+
+  // ================================================================ 门禁页（P1，对齐原型 v3）
+  const ICO_LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  const ICO_DICE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1" fill="currentColor"/></svg>';
+  const ICO_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+  const ICO_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+  function renderGate() {
+    const os = detectOs();
+    const root = $('v2-gate');
+    root.innerHTML = '';
+    root.classList.remove('hidden');
+    document.body.classList.add('v2-gate-mode');
+
+    // —— 随机名字 / 头像
+    const EMOJIS = ['🦊','🐼','🐨','🦉','🐙','🦔','🐧','🦄','🐳','🌵','🍋','🍑','🌰','🪐','🎈','🧩','🛰️','🪁','🎐','🫧'];
+    const ADJ = ['安静的','好奇的','打盹的','发光的','忙碌的','温柔的','机灵的','慢吞吞的','爱思考的','会飞的','贪吃的','靠谱的'];
+    const NOUN = ['柠檬','水獭','海豹','刺猬','猫头鹰','章鱼','企鹅','杯子','灯泡','树懒','陀螺','面包','灯塔','邮筒','沙漏','风筝'];
+    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+    let chosenEmoji = pick(EMOJIS);
+    const nameInput = el('input', {
+      class: 'g-input',
+      type: 'text',
+      maxlength: '24',
+      placeholder: '输入设备名称',
+      value: localStorage.getItem(LS_GATE_NAME) || '',
+    });
+    if (!nameInput.value) nameInput.value = pick(ADJ) + pick(NOUN);
+
+    const avatarBtn = el('button', {
+      class: 'g-avatar',
+      type: 'button',
+      title: '点击切换头像',
+      text: chosenEmoji,
+      onclick: () => {
+        chosenEmoji = pick(EMOJIS.filter((e) => e !== chosenEmoji));
+        avatarBtn.textContent = chosenEmoji;
+      },
+    });
+    const randomBtn = el('button', {
+      class: 'g-suffix',
+      type: 'button',
+      title: '随机生成名称',
+      html: ICO_DICE,
+    });
+    randomBtn.onclick = () => {
+      nameInput.value = pick(ADJ) + pick(NOUN);
+      chosenEmoji = pick(EMOJIS.filter((e) => e !== chosenEmoji));
+      avatarBtn.textContent = chosenEmoji;
+      randomBtn.classList.add('spinning');
+      setTimeout(() => randomBtn.classList.remove('spinning'), 320);
+    };
+
+    // —— 三个步骤容器
+    const stepKnock = el('div');
+    const stepWait = el('div', { class: 'hidden' });
+    const stepDone = el('div', { class: 'hidden' });
+
+    // ① 填写设备名 + 申请加入
+    const fieldHeader = el('div', { class: 'g-field-header' });
+    fieldHeader.append(
+      el('label', { class: 'g-field-label', text: '设备名称' }),
+      el('span', { class: 'g-os-tag', title: '自动识别当前系统' }, el('span', { text: os.icon }), el('span', { text: os.text }))
+    );
+    const deviceRow = el('div', { class: 'g-device-row' });
+    const inputWrap = el('div', { class: 'g-input-wrap' });
+    inputWrap.append(nameInput, randomBtn);
+    deviceRow.append(avatarBtn, inputWrap);
+    const joinBtn = el('button', {
+      class: 'g-btn g-btn-primary',
+      type: 'button',
+      text: '申请加入',
+      onclick: () => doKnock(),
+    });
+    stepKnock.append(fieldHeader, deviceRow, joinBtn);
+
+    // ② 等待审批
+    const codeDisplay = el('div', { class: 'g-code-box' });
+    const backBtn = el('button', {
+      class: 'g-btn g-btn-ghost',
+      type: 'button',
+      text: '返回修改',
+      onclick: () => resetGate(),
+    });
+    stepWait.append(codeDisplay, backBtn);
+
+    // ③ 主口令认领（折叠）
+    const claimPanel = el('div', { class: 'g-claim-panel' });
+    const claimInner = el('div', { class: 'g-claim-inner' });
+    const claimBox = el('div', { class: 'g-claim-box' });
+    const masterInput = el('input', {
+      class: 'g-input',
+      type: 'password',
+      placeholder: '个人主口令',
+      autocomplete: 'off',
+    });
+    const pwdToggle = el('button', {
+      class: 'g-suffix',
+      type: 'button',
+      title: '显示/隐藏口令',
+      html: ICO_EYE,
+    });
+    pwdToggle.onclick = () => {
+      masterInput.type = masterInput.type === 'password' ? 'text' : 'password';
+    };
+    const claimWrap = el('div', { class: 'g-input-wrap' });
+    claimWrap.append(masterInput, pwdToggle);
+    const claimBtn = el('button', {
+      class: 'g-btn g-btn-dark',
+      type: 'button',
+      text: '验证并激活',
+      onclick: () => doClaim(),
+    });
+    claimBox.append(
+      el('p', { class: 'g-claim-desc', text: '输入服务端配置的主口令，将本机设为首个管理设备。' }),
+      claimWrap,
+      claimBtn
+    );
+    claimInner.append(claimBox);
+    claimPanel.append(claimInner);
+    const claimToggle = el('button', {
+      class: 'g-claim-toggle',
+      type: 'button',
+      'aria-expanded': 'false',
+      html: ICO_CHEVRON + '<span>首次部署？使用主口令认领</span>',
+    });
+    claimToggle.onclick = () => {
+      const open = claimPanel.classList.toggle('open');
+      claimToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) setTimeout(() => masterInput.focus(), 180);
+    };
+
+    const statusMsg = el('p', { class: 'g-status' });
+    const setStatus = (text, isError) => {
+      statusMsg.textContent = text || '';
+      statusMsg.className = 'g-status' + (text ? ' show' : '') + (isError ? ' error' : '');
+    };
+
+    // —— 卡片骨架
+    const card = el('main', { class: 'g-card' });
+    const header = el('header', { class: 'g-header' });
+    header.append(
+      el('div', { class: 'g-brand' }, el('img', { src: 'icon.svg', alt: 'AnyDoor' }), el('span', { text: 'AnyDoor' })),
+      el('span', { class: 'g-net', html: ICO_LOCK + '<span>个人私有网</span>' })
+    );
+    card.append(
+      header,
+      el('h1', { class: 'g-title', text: '加入设备网' }),
+      stepKnock,
+      stepWait,
+      stepDone,
+      el('div', { class: 'g-divider' }),
+      claimToggle,
+      claimPanel,
+      statusMsg
+    );
+    root.append(card);
+
+    let pollTimer = null;
+    let countdownTimer = null;
+
+    function resetGate() {
+      gateState = null;
+      stepKnock.classList.remove('hidden');
+      stepWait.classList.add('hidden');
+      stepDone.classList.add('hidden');
+      codeDisplay.innerHTML = '';
+      joinBtn.disabled = false;
+      joinBtn.textContent = '申请加入';
+      claimToggle.classList.remove('hidden');
+      claimPanel.classList.remove('hidden');
+      clearInterval(pollTimer);
+      clearInterval(countdownTimer);
+      setStatus('');
+    }
+
+    async function doKnock() {
+      const deviceName = nameInput.value.trim();
+      if (!deviceName) {
+        setStatus('先给这台设备起个名字', true);
+        nameInput.focus();
+        return;
+      }
+      localStorage.setItem(LS_GATE_NAME, deviceName);
+      joinBtn.disabled = true;
+      joinBtn.textContent = '正在敲门…';
+      setStatus('');
+      try {
+        const res = await ctx.api('/api/pair/request', {
+          method: 'POST',
+          body: JSON.stringify({
+            deviceName,
+            platform: os.key,
+            deviceKind: os.key === 'mobile' ? 'mobile' : 'desktop',
+            avatarEmoji: chosenEmoji,
+          }),
+        });
+        gateState = res;
+        joinBtn.disabled = false;
+        joinBtn.textContent = '申请加入';
+        stepKnock.classList.add('hidden');
+        stepWait.classList.remove('hidden');
+        claimToggle.classList.add('hidden');
+        claimPanel.classList.remove('hidden');
+        claimPanel.classList.remove('open');
+
+        codeDisplay.innerHTML = '';
+        const codeEl = el('div', { class: 'g-code6', text: formatCode(res.code6) });
+        const countdown = el('div', { class: 'g-countdown' });
+        codeDisplay.append(
+          el('div', { class: 'g-code-label', text: `请在已登录设备的「审批」里同意：${deviceName}` }),
+          codeEl,
+          countdown
+        );
+        const tick = () => {
+          const left = Math.max(0, Math.round((res.expiresAt - Date.now()) / 1000));
+          countdown.innerHTML = `<span class="dot dot-green dot-pulse"></span> 有效剩余 <strong>${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</strong>`;
+          if (left <= 0) {
+            clearInterval(countdownTimer);
+            clearInterval(pollTimer);
+            setStatus('确认码已过期，请重新敲门', true);
+            resetGate();
+          }
+        };
+        tick();
+        countdownTimer = setInterval(tick, 1000);
+        pollTimer = setInterval(poll, 1500);
+      } catch (err) {
+        joinBtn.disabled = false;
+        joinBtn.textContent = '申请加入';
+        setStatus(err.message, true);
+      }
+    }
+
+    async function poll() {
+      if (!gateState) return;
+      let data;
+      try {
+        const res = await fetch(`/api/pair/status/${gateState.requestId}?pollSecret=${encodeURIComponent(gateState.pollSecret)}`, {
+          credentials: 'same-origin',
+        });
+        data = await res.json();
+      } catch {
+        return;
+      }
+      if (data.status === 'pending') return;
+      clearInterval(pollTimer);
+      clearInterval(countdownTimer);
+      if (data.status === 'rejected') {
+        stepWait.classList.add('hidden');
+        stepKnock.classList.remove('hidden');
+        claimToggle.classList.remove('hidden');
+        setStatus('这次请求被拒绝了，可以重新敲门', true);
+        return;
+      }
+      if (data.status === 'approved') {
+        stepWait.classList.add('hidden');
+        stepDone.classList.remove('hidden');
+        claimToggle.classList.add('hidden');
+        renderApproved(deviceInstallHint(data));
+      }
+    }
+
+    async function doClaim() {
+      const pass = masterInput.value;
+      if (!pass) {
+        setStatus('请输入个人主口令', true);
+        masterInput.focus();
+        return;
+      }
+      claimBtn.disabled = true;
+      claimBtn.textContent = '验证中…';
+      setStatus('');
+      try {
+        await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
+        claimBtn.textContent = '已激活，正在进入…';
+        setStatus('验证通过，这台设备已成为管理设备');
+        setTimeout(() => location.reload(), 500);
+      } catch (err) {
+        claimBtn.disabled = false;
+        claimBtn.textContent = '验证并激活';
+        setStatus(err.message, true);
+        masterInput.focus();
+      }
+    }
+
+    function deviceInstallHint(data) {
+      const origin = location.origin;
+      const isWin = os.key === 'windows';
+      const isMobile = os.key === 'mobile';
+      const tok = (data.install.ps1Url.match(/\/pair\/([^/]+)\//) || [])[1] || '';
+      const BS = String.fromCharCode(92);
+      return {
+        isWin,
+        isMobile,
+        token: tok,
+        cmdFileUrl: tok ? `${origin}/pair/${tok}/install.cmd` : '',
+        cmd: isWin
+          ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr ${origin}${data.install.ps1Url} -OutFile $env:TEMP${BS}ad.ps1 -UseB; & $env:TEMP${BS}ad.ps1"`
+          : `curl -fsSL ${origin}${data.install.shUrl} | sh`,
+        deviceId: data.deviceId || '',
+      };
+    }
+
+    function renderApproved(hint) {
+      stepDone.innerHTML = '';
+      const success = el('div', { class: 'g-success' });
+      success.append(
+        el('span', { text: '✅' }),
+        el('div', {},
+          el('div', { class: 'g-success-title', text: '这台设备已加入我的设备网' }),
+          el('div', { class: 'g-success-sub', text: '最后一步：让它常驻后台，才能收发消息与文件。' }))
+      );
+
+      if (hint.isMobile) {
+        const cardBox = el('div', { class: 'g-claim-box' });
+        cardBox.append(
+          el('p', { class: 'g-claim-desc', text: '手机端无需安装任何东西：现在就能收发文本与文件、审批新设备。想更顺手可在浏览器菜单里选「添加到主屏幕」。' })
+        );
+        stepDone.append(success, cardBox, el('button', { class: 'g-btn g-btn-primary', type: 'button', text: '进入设备网', onclick: () => location.reload() }));
+        return;
+      }
+
+      const statusLine = el('div', { class: 'g-detect waiting' });
+      const setDetect = (text, state) => {
+        statusLine.className = 'g-detect ' + (state || '');
+        statusLine.innerHTML = '';
+        statusLine.append(el('span', { class: 'g-detect-dot' }), el('span', { text }));
+      };
+      setDetect('等待安装…装好后这里会自动变成「已上线」', 'waiting');
+
+      const cmdBox = el('div', { class: 'g-cmd-box' });
+      cmdBox.append(el('code', { text: hint.cmd }));
+      const actions = el('div', { class: 'g-actions-row' });
+      const copyBtn = el('button', {
+        class: 'g-btn g-btn-primary',
+        type: 'button',
+        text: '一键复制安装命令',
+        onclick: async () => {
+          try {
+            await navigator.clipboard.writeText(hint.cmd);
+            copyBtn.textContent = '已复制，去终端粘贴';
+            setStatus('命令已复制，30 分钟内有效');
+            setTimeout(() => (copyBtn.textContent = '一键复制安装命令'), 4000);
+          } catch {
+            setStatus('复制失败，请手动选择命令文本', true);
+          }
+        },
+      });
+      actions.append(copyBtn);
+      if (hint.isWin) {
+        actions.append(
+          el('a', { class: 'g-btn g-btn-ghost', href: hint.cmdFileUrl, download: 'AnyDoor-Setup.cmd', text: '下载双击安装' })
+        );
+      }
+
+      const stepper = el('div', { class: 'g-stepper' });
+      [
+        ['1', '校验服务器安全指纹'],
+        ['2', '装 Node.js（已装则跳过）'],
+        ['3', '装后台服务（开机自启 · 默认仅收发）'],
+        ['4', '装 AI 跨机工具（Skill + 多环境配置）'],
+      ].forEach(([n, t]) => {
+        stepper.append(el('div', { class: 'g-step' }, el('b', { text: n + '. ' }), el('span', { text: t })));
+      });
+
+      const help = el('details', { class: 'g-claim-toggle' });
+      help.append(el('summary', { text: '安装失败？看常见原因' }));
+      const ul = el('ul', { class: 'g-claim-desc', style: 'padding-left:18px;margin-top:8px;' });
+      [
+        '被杀毒软件拦截：允许运行，或暂时关闭实时防护后重试。',
+        '公司网络限制：把服务器域名加入白名单，或换手机热点。',
+        '提示链接过期：安装链接 30 分钟有效，回上一页重新敲门。',
+        '仍然失败：先手动装 Node 22（nodejs.org）再重跑安装包。',
+      ].forEach((t) => ul.append(el('li', { text: t })));
+      help.append(ul);
+
+      const enter = el('button', {
+        class: 'g-btn g-btn-ghost',
+        type: 'button',
+        text: '进入设备网',
+        onclick: () => location.reload(),
+        style: 'margin-top:10px',
+      });
+
+      stepDone.append(success, statusLine, cmdBox, actions, stepper, help, enter);
+
+      startLocalDetect(hint.deviceId, () => {
+        setDetect('已检测到本机服务上线，正在进入…', 'online');
+        setTimeout(() => location.reload(), 1400);
+      });
+    }
+  }
+
+
+/** 轮询 127.0.0.1 identity：命中本机 deviceId 说明后台服务已装好并上线（最多 5 分钟） */
+function startLocalDetect(deviceId, onOnline) {
+  let tries = 0;
+  const timer = setInterval(async () => {
+    tries += 1;
+    if (tries > 150) return clearInterval(timer);
+    for (let port = 8137; port <= 8146; port++) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 400);
+        const res = await fetch('http://127.0.0.1:' + port + '/identity', { cache: 'no-store', signal: ctrl.signal });
+        clearTimeout(t);
+        if (!res.ok) continue;
+        const id = await res.json();
+        if (id && id.deviceId && (!deviceId || id.deviceId === deviceId)) {
+          clearInterval(timer);
+          onOnline(id);
+          return;
+        }
+      } catch {
+        // 该端口没有 Agent
+      }
+    }
+  }, 2000);
+  return timer;
+}
+
+function formatCode(code6) {
+  const s = String(code6 || '');
+  return s.length === 6 ? `${s.slice(0, 3)} ${s.slice(3)}` : s;
+}
+
+
+/** 兜底屏：既要说明发生了什么，也要给出可点的下一步（绝不留空白页） */
+export function showRecoveryScreen({ title = '暂时没能连上', desc = '', actions = [] } = {}) {
+  const root = $('v2-gate');
+  if (!root) return;
+  root.innerHTML = '';
+  root.classList.remove('hidden');
+  document.body.classList.add('v2-gate-mode');
+
+  const card = el('div', { class: 'gate-card' });
+  card.append(
+    el('div', { class: 'gate-logo-row' },
+      el('div', { class: 'gate-brand' }, el('img', { src: 'icon.svg', class: 'gate-logo-img', alt: 'AnyDoor' }), el('span', { class: 'gate-brand-name', text: 'AnyDoor' })),
+      el('span', { class: 'gate-badge', text: '🔒 个人私有网' })
+    ),
+    el('h1', { class: 'gate-title', text: title }),
+    desc ? el('p', { class: 'gate-desc', text: desc }) : null
+  );
+  const row = el('div', { class: 'gate-actions-row' });
+  for (const a of actions) {
+    row.append(
+      el('button', {
+        class: `btn ${a.primary ? 'btn-primary' : 'btn-secondary'} btn-lg`,
+        type: 'button',
+        text: a.label,
+        onclick: a.onClick,
+      })
+    );
+  }
+  card.append(row);
+  root.append(el('div', { class: 'gate-wrap' }, card));
+}
+
+/** 门禁页（未认证时的正常入口）；若服务端信息都拿不到，退化为兜底屏 */
+export function ensureGate(me, reason) {
+  if (maybeShowGate(me)) return true;
+  const info = store.state.serverInfo || {};
+  const known = Object.prototype.hasOwnProperty.call(info, 'personal');
+  if (!known) {
+    showRecoveryScreen({
+      title: '暂时没能连上这台服务器',
+      desc: reason || '可能是服务端刚重启，或当前网络访问不了。点下面重试即可。',
+      actions: [
+        { label: '重新连接', primary: true, onClick: () => location.reload() },
+        { label: '打开本地演示？', onClick: () => window.open('https://127.0.0.1:56469', '_blank') },
+      ],
+    });
+    return true;
+  }
+  return false;
+}
+
+// ================================================================ 环境切换（P4/P5）
+
+let env = null; // 'personal' | 'work'
+
+export function currentEnv() {
+  return env;
+}
+
+function readWorkCache() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_WORK_CACHE) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** work 环境快照：仅在局域网模式（公司服）页面里写入本机 localStorage，绝不经过任何网络 */
+let workCacheTimer = null;
+export function saveWorkCache() {
+  if (isPersonal()) return; // 红线：个人云端页面不写公司缓存，也绝不上传
+  if (workCacheTimer) return;
+  workCacheTimer = setTimeout(() => {
+    workCacheTimer = null;
+    writeWorkCacheNow();
+  }, 800);
+}
+
+function writeWorkCacheNow() {
+  const devices = store.state.devices.map((d) => ({
+    deviceId: d.deviceId,
+    label: d.label || d.name,
+    avatar: d.avatar,
+    platform: d.platform,
+    hostname: d.hostname,
+    presence: d.presence,
+    online: !!d.online,
+    status: d.status,
+  }));
+  const messages = {};
+  for (const [deviceId, list] of store.state.messages.entries()) {
+    messages[deviceId] = list.slice(-120);
+  }
+  try {
+    localStorage.setItem(
+      LS_WORK_CACHE,
+      JSON.stringify({ updatedAt: Date.now(), devices, messages })
+    );
+  } catch {
+    // 容量不足时静默放弃（离线缓存尽力而为）
+  }
+}
+
+// 环境清单（存在 localStorage：可增删、改名、换图标；不再写死两个）
+const LS_ENVS = 'locallink_envs';
+
+function defaultEnvs() {
+  const origin = location.origin;
+  return [
+    { id: 'personal', icon: '🏠', label: '我的云端', origin },
+    { id: 'work', icon: '🏢', label: '公司内网', origin: 'https://192.168.11.15:8100' },
+  ];
+}
+
+function readEnvs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_ENVS) || 'null');
+    if (Array.isArray(raw) && raw.length) return raw;
+  } catch {
+    // 配置损坏时回落默认值
+  }
+  const init = defaultEnvs();
+  writeEnvs(init);
+  return init;
+}
+
+function writeEnvs(list) {
+  try {
+    localStorage.setItem(LS_ENVS, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+/** 当前页面连着的服务器属于哪个环境：按 origin 匹配，匹配不到就新建一个 */
+function resolveLiveEnvId() {
+  const envs = readEnvs();
+  const origin = location.origin;
+  const hit = envs.find((e) => e.origin && e.origin.replace(/\/+$/, '') === origin);
+  if (hit) return hit.id;
+  const id = `host-${origin.replace(/[^a-z0-9]+/gi, '-')}`;
+  envs.push({ id, icon: '🖥️', label: origin.replace(/^https?:\/\//, ''), origin });
+  writeEnvs(envs);
+  return id;
+}
+
+/** 环境切换：一个下拉框 + 管理（新增 / 改名 / 删除） */
+function mountEnvSwitcher() {
+  const host = $('v2-env-switch');
+  if (!host || host.dataset.bound === '1') return;
+  host.dataset.bound = '1';
+  host.innerHTML = '';
+
+  const render = () => {
+    const envs = readEnvs();
+    const live = resolveLiveEnvId();
+    host.innerHTML = '';
+
+    const select = el('select', { class: 'env-select', title: '切换环境' });
+    for (const item of envs) {
+      const opt = el('option', { value: item.id, text: `${item.icon} ${item.label}` });
+      if (item.id === env) opt.selected = true;
+      select.append(opt);
+    }
+    select.onchange = () => setEnv(select.value);
+    // 状态点：实时环境=绿；有缓存=琥珀；无缓存=灰
+    const current = envs.find((e) => e.id === env) || envs[0];
+    const isLive = current && current.id === live;
+    const cache = isLive ? null : readEnvCache(current ? current.id : '');
+    const dot = el('span', {
+      class: `dot ${isLive ? 'dot-green' : cache ? 'dot-amber' : 'dot-gray'}`,
+      title: isLive ? '实时连接' : cache ? '本机只读缓存' : '无缓存',
+    });
+
+    const addBtn = el('button', {
+      class: 'env-edit',
+      type: 'button',
+      title: '新增环境',
+      text: '＋',
+      onclick: () => addEnvDialog(),
+    });
+    const editBtn = el('button', {
+      class: 'env-edit',
+      type: 'button',
+      title: '改名 / 删除当前环境',
+      text: '✎',
+      onclick: () => editEnvDialog(),
+    });
+
+    host.append(dot, select, addBtn, editBtn);
+    host.classList.remove('hidden');
+  };
+
+  const addEnvDialog = () => {
+    const envs = readEnvs();
+    const name = window.prompt('新环境名称（可加 emoji，例如「🏫 实验室」）');
+    if (!name) return;
+    const origin = window.prompt('该环境服务器地址（可留空，稍后在该地址打开时自动创建）', '') || '';
+    const m = name.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
+    const id = `env-${Date.now().toString(36)}`;
+    envs.push({
+      id,
+      icon: m ? m[1] : '🖥️',
+      label: (m ? m[2] : name).trim() || name,
+      origin: origin.trim() || '',
+    });
+    writeEnvs(envs);
+    render();
+    ctx.toast('已新增环境（在该服务器地址打开一次后会生成只读缓存）', 'info');
+  };
+
+  const editEnvDialog = () => {
+    const envs = readEnvs();
+    const cur = envs.find((e) => e.id === env) || envs[0];
+    const next = window.prompt('环境名称（留空则删除这个环境）', `${cur.icon} ${cur.label}`.trim());
+    if (next === null) return;
+    if (!next.trim()) {
+      if (envs.length <= 1) return ctx.toast('至少保留一个环境', 'error');
+      const idx = envs.findIndex((e) => e.id === cur.id);
+      envs.splice(idx, 1);
+      writeEnvs(envs);
+      setEnv(envs[0].id);
+      render();
+      return;
+    }
+    const m = next.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
+    cur.icon = m ? m[1] : cur.icon;
+    cur.label = (m ? m[2] : next).trim() || cur.label;
+    writeEnvs(envs);
+    render();
+    ctx.toast('已保存', 'info');
+  };
+
+  store.on('devices', render);
+  const back = $('v2-offline-back');
+  if (back) back.onclick = () => setEnv(resolveLiveEnvId());
+  const envs = readEnvs();
+  const saved = localStorage.getItem(LS_ENV);
+  const ids = envs.map((e) => e.id);
+  setEnv(ids.includes(saved) ? saved : resolveLiveEnvId(), { silent: true });
+  render();
+}
+
+/** 每个环境一份本机缓存（旧 key 兼容 work） */
+function cacheKeyFor(id) {
+  return id === 'work' ? LS_WORK_CACHE : `locallink_cache_${id}`;
+}
+
+function readEnvCache(id) {
+  if (!id) return null;
+  try {
+    return JSON.parse(localStorage.getItem(cacheKeyFor(id)) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** 离开实时环境前把当前数据留在内存，切回来原样恢复（不重新请求、不闪） */
+let liveSnapshot = null;
+
+function takeLiveSnapshot() {
+  liveSnapshot = {
+    devices: store.state.devices.slice(),
+    messages: new Map(store.state.messages),
+    selectedDeviceId: store.state.selectedDeviceId,
+  };
+}
+
+function restoreLiveSnapshot() {
+  if (!liveSnapshot) return false;
+  store.setDevices(liveSnapshot.devices);
+  for (const [deviceId, list] of liveSnapshot.messages.entries()) store.setMessages(deviceId, list);
+  if (liveSnapshot.selectedDeviceId) store.selectDevice(liveSnapshot.selectedDeviceId);
+  liveSnapshot = null;
+  return true;
+}
+
+function setOfflineStrip(visible, text) {
+  const strip = $('v2-offline-strip');
+  if (!strip) return;
+  const label = strip.querySelector('.offline-strip-inner span');
+  if (label && text) label.innerHTML = text;
+  strip.classList.toggle('visible', !!visible);
+}
+
+function setEnv(next, { silent = false } = {}) {
+  if (env === next) return;
+  const live = resolveLiveEnvId();
+  if (env === live && !liveSnapshot) takeLiveSnapshot();
+  env = next;
+  localStorage.setItem(LS_ENV, next);
+
+  if (next === live) {
+    store.state.readonly = false;
+    if (!restoreLiveSnapshot()) ctx.refreshDevices?.();
+    setOfflineStrip(false);
+    ctx.renderAll?.();
+  } else {
+    const cache = readEnvCache(next);
+    store.state.readonly = true;
+    if (cache && Array.isArray(cache.devices) && cache.devices.length) {
+      store.setDevices(
+        cache.devices.map((d) => ({ ...d, online: false, status: 'cached', cached: true }))
+      );
+      for (const [deviceId, list] of Object.entries(cache.messages || {})) {
+        store.setMessages(deviceId, list);
+      }
+      const when = new Date(cache.updatedAt || Date.now()).toLocaleString('zh-CN', { hour12: false });
+      setOfflineStrip(
+        true,
+        `📴 <strong>离线只读</strong> · 本机缓存（${when}）· 数据未上传公网`
+      );
+    } else {
+      store.setDevices([]);
+      const target = readEnvs().find((e) => e.id === next) || {};
+      const where = target.origin ? target.origin.replace(/^https?:\/\//, '') : '该环境服务器';
+      setOfflineStrip(
+        true,
+        `📴 <strong>还没有这个环境的缓存</strong> · 需要在能访问 ${where} 的网络里打开一次`
+      );
+    }
+    ctx.renderAll?.();
+  }
+  store.emit('devices');
+  if (!silent) ctx.toast(next === live ? '已切换到实时环境' : '已切换到本机缓存（只读）', 'info');
+}
+
+const fmtSize = (n) => {
+  if (!n) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+};
+
+// ================================================================ 实时审批（P2）
+
+let pendingRequests = [];
+let pendingPollTimer = null;
+
+async function refreshPending({ quiet = true } = {}) {
+  if (!isPersonal() || !isOwner()) return;
+  try {
+    const data = await ctx.api('/api/pair/pending');
+    pendingRequests = data.requests || [];
+    renderApprovalUi();
+  } catch {
+    // 未授权/网络失败：静默
+  }
+}
+
+function renderApprovalUi() {
+  const strip = $('v2-approval-strip');
+  const badge = $('v2-approval-badge');
+  const bell = $('v2-approval-bell');
+  bell?.classList.toggle('hidden', !isPersonal());
+  badge?.classList.toggle('hidden', !pendingRequests.length);
+  if (badge) badge.textContent = String(pendingRequests.length);
+  const mobileBadge = $('v2-approve-badge');
+  if (mobileBadge) mobileBadge.classList.toggle('visible', !!pendingRequests.length);
+
+  strip.innerHTML = '';
+  strip.classList.toggle('visible', !!pendingRequests.length && currentEnv() !== 'work');
+  for (const req of pendingRequests) {
+    const row = el('div', { class: 'approval-row' });
+    const info = el('div', { class: 'approval-info' });
+    info.append(
+      el('span', { class: 'approval-icon', text: '🔔' }),
+      el('div', {}, el('div', { class: 'approval-title', text: `新设备敲门：${platformIcon(req.platform)} ${req.deviceName}` }), el('div', { class: 'approval-sub', text: `${platformLabel(req.platform)} · 来源 ${req.ip || '未知'}${req.deviceKind === 'mobile' ? ' · 📱 手机' : ''}` }))
+    );
+    const code = el('div', { class: 'approval-code' });
+    code.append(el('span', { class: 'approval-code-label', text: '确认码' }), el('span', { class: 'approval-code-val mono-text', text: formatCode(req.code6) }));
+    const actions = el('div', { class: 'approval-actions' });
+    actions.append(
+      el('button', { class: 'btn btn-danger-soft small', text: '❌ 拒绝', onclick: () => decide(req, 'reject') }),
+      el('button', { class: 'btn btn-success small', text: '✅ 同意加入', onclick: () => decide(req, 'approve') })
+    );
+    row.append(info, code, actions);
+    strip.append(row);
+  }
+  renderMobileApprovals();
+}
+
+async function decide(req, action) {
+  try {
+    await ctx.api(`/api/pair/${encodeURIComponent(req.requestId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    ctx.toast(action === 'approve' ? `已同意「${req.deviceName}」加入，它在门禁页就能看到一键安装命令` : `已拒绝「${req.deviceName}」`, 'info');
+    refreshPending();
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+    refreshPending();
+  }
+}
+
+/** 手机端审批 Tab 内容 */
+function renderMobileApprovals() {
+  const box = $('v2-approve-list');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!pendingRequests.length) {
+    box.append(el('div', { class: 'muted small-text pad', text: '暂无待审批的新设备。有新设备敲门时会实时出现在这里。' }));
+    return;
+  }
+  for (const req of pendingRequests) {
+    const card = el('div', { class: 'approve-card' });
+    card.append(
+      el('div', { class: 'approve-card-title', text: `${platformIcon(req.platform)} ${req.deviceName}` }),
+      el('div', { class: 'approve-card-sub', text: `${platformLabel(req.platform)} · ${req.ip || '未知 IP'}${req.deviceKind === 'mobile' ? ' · 📱' : ''}` }),
+      el('div', { class: 'approve-card-code mono-text', text: formatCode(req.code6) }),
+      el('div', { class: 'approve-card-actions' },
+        el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝', onclick: () => decide(req, 'reject') }),
+        el('button', { class: 'btn btn-success', text: '✅ 同意加入', onclick: () => decide(req, 'approve') }))
+    );
+    box.append(card);
+  }
+}
+
+// ================================================================ 接入新设备弹窗（P3）
+
+let qrTimer = null;
+
+function mountAddDevice() {
+  // 「接入新设备」只保留左侧栏的 ＋（原型做法），顶栏不再重复
+  const sidebarBtn = $('v2-sidebar-add');
+  if (!sidebarBtn) return;
+  sidebarBtn.classList.toggle('hidden', !isPersonal() || !isOwner());
+  sidebarBtn.onclick = openAddDeviceModal;
+}
+
+function openAddDeviceModal() {
+  const overlay = $('v2-add-device-overlay');
+  overlay.classList.remove('hidden');
+  renderAddDeviceModal('desktop');
+}
+
+function closeAddDeviceModal() {
+  $('v2-add-device-overlay').classList.add('hidden');
+  clearInterval(qrTimer);
+  qrTimer = null;
+}
+
+function renderAddDeviceModal(tab) {
+  const box = $('v2-add-device-body');
+  const title = $('v2-add-device-title');
+  box.innerHTML = '';
+  title.textContent = tab === 'desktop' ? '💻 接入电脑（Windows / macOS / Linux）' : '📱 接入手机（扫码即连）';
+
+  const tabs = el('div', { class: 'modal-tabs' });
+  tabs.append(
+    el('button', { class: `modal-tab${tab === 'desktop' ? ' active' : ''}`, text: '💻 接入电脑', onclick: () => renderAddDeviceModal('desktop') }),
+    el('button', { class: `modal-tab${tab === 'mobile' ? ' active' : ''}`, text: '📱 接入手机', onclick: renderAddDeviceModal.bind(null, 'mobile') })
+  );
+  box.append(tabs);
+
+  if (tab === 'desktop') {
+    const step1 = el('div', { class: 'pair-card' });
+    const urlRow = el('div', { class: 'pair-url-row' });
+    const url = location.origin;
+    const urlText = el('code', { text: url });
+    const copyUrl = el('button', {
+      class: 'btn btn-secondary small',
+      text: '复制网址',
+      onclick: async () => {
+        await navigator.clipboard.writeText(url).catch(() => {});
+        ctx.toast('已复制敲门网址，发给新电脑浏览器打开即可', 'info');
+      },
+    });
+    urlRow.append(urlText, copyUrl);
+    step1.append(
+      el('div', { class: 'pair-card-title' }, el('span', { text: '方式一：新电脑打开网址敲门（最省事）' }), el('span', { class: 'tag tag-online', text: '推荐' })),
+      el('div', { class: 'muted small-text', text: '在新电脑浏览器输入下面地址 → 点「申请加入」→ 回到这里核对 6 位确认码点「同意」。' }),
+      urlRow
+    );
+    const step2 = el('div', { class: 'pair-card' });
+    step2.append(
+      el('div', { class: 'pair-card-title' }, el('span', { text: '方式二：审批通过后一键合体安装' })),
+      el('div', { class: 'muted small-text', text: '新电脑敲门前无需任何准备；你点「同意」后，它的门禁页会自动出现一条命令，一次装完后台服务 + AI 跨机工具，并校验服务器证书指纹。' })
+    );
+    box.append(step1, step2);
+  } else {
+    const panel = el('div', { class: 'qr-panel' });
+    const qrBox = el('div', { class: 'qr-box' });
+    const meta = el('div', { class: 'qr-meta' });
+    panel.append(qrBox, meta);
+    box.append(panel);
+    createQr(qrBox, meta);
+  }
+}
+
+async function createQr(qrBox, meta) {
+  clearInterval(qrTimer);
+  qrBox.innerHTML = '<div class="qr-loading">生成中…</div>';
+  meta.innerHTML = '';
+  try {
+    const data = await ctx.api('/api/pair/qr-create', { method: 'POST', body: JSON.stringify({ label: '手机' }) });
+    qrBox.innerHTML = qrSvgFor(data.url, { quietIcon: true });
+    const countdown = el('div', { class: 'gate-countdown' });
+    const refreshBtn = el('button', {
+      class: 'btn btn-secondary small',
+      text: '🔄 刷新二维码',
+      onclick: () => createQr(qrBox, meta),
+    });
+    meta.append(
+      countdown,
+      el('div', { class: 'qr-lead', text: '用手机相机扫码，直接连入我的云端' }),
+      el('div', { class: 'qr-badges' },
+        el('span', { class: 'tag tag-online', text: '扫码即连' }),
+        el('span', { class: 'tag tag-safe', text: '免装 App' }),
+        el('span', { class: 'tag tag-exec', text: '自动禁用远程命令' })),
+      el('div', { class: 'muted small-text', text: '手机端仅用于收发文本、图片/文件及随时审批新电脑，不可被任何设备远程执行命令。' }),
+      refreshBtn
+    );
+    const tick = () => {
+      const left = Math.max(0, Math.round((data.expiresAt - Date.now()) / 1000));
+      countdown.innerHTML = `<span class="dot dot-green dot-pulse"></span> 二维码有效剩余 <strong class="mono-text">${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</strong>`;
+      if (left <= 0) {
+        clearInterval(qrTimer);
+        qrBox.innerHTML = '<div class="qr-expired">二维码已过期</div>';
+      }
+    };
+    tick();
+    qrTimer = setInterval(tick, 1000);
+  } catch (err) {
+    qrBox.innerHTML = `<div class="qr-expired">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// ================================================================ 设备平台微标 / 唤醒
+
+export function platformIcon(platform) {
+  const p = String(platform || '').toLowerCase();
+  if (p === 'macos' || p === 'mac') return '🍎';
+  if (p === 'linux') return '🐧';
+  if (p === 'windows') return '🪟';
+  if (p === 'mobile' || p === 'ios' || p === 'android') return '📱';
+  return '💻';
+}
+
+export function platformLabel(platform) {
+  const p = String(platform || '').toLowerCase();
+  if (p === 'macos') return 'macOS';
+  if (p === 'linux') return 'Linux';
+  if (p === 'windows') return 'Windows';
+  if (p === 'mobile' || p === 'ios' || p === 'android') return '手机';
+  return '';
+}
+
+/** 设备行补充：平台微标 + 状态标签（💤 休眠可唤醒 / 📱 手机·仅收发） */
+export function decorateDeviceRow(dev, topNode) {
+  if (dev.deviceKind === 'mobile') {
+    const nameText = String(dev.label || dev.name || '');
+    const mobileIcon = /手机|phone|iphone|ipad|android/i.test(nameText) ? '📱' : '📱 手机';
+    topNode.insertBefore(el('span', { class: 'micro-tag micro-mobile', text: mobileIcon, title: '手机设备' }), topNode.firstChild);
+    topNode.append(el('span', { class: 'tag tag-safe', text: '仅收发' }));
+    return;
+  }
+  const p = platformIcon(dev.platform);
+  if (p && p !== '💻') {
+    topNode.insertBefore(el('span', { class: 'micro-tag', text: p, title: platformLabel(dev.platform) }), topNode.firstChild);
+  }
+  if (!dev.online && dev.status === 'sleep-wakeable') {
+    topNode.append(el('span', { class: 'tag tag-exec', text: '💤 休眠可唤醒' }));
+  }
+}
+
+/** 工作区头部：休眠设备的「⚡ 一键唤醒」 */
+export async function wakeDevice(deviceId) {
+  try {
+    ctx.toast('⚡ 正在唤醒设备，预计 3–8 秒…', 'info');
+    const res = await ctx.api(`/api/devices/${encodeURIComponent(deviceId)}/wake?waitMs=15000`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (res.alreadyOnline) {
+      ctx.toast('设备已经在线啦', 'info');
+    } else if (res.online) {
+      ctx.toast('唤醒成功，设备已上线', 'info');
+    } else {
+      ctx.toast('已发送唤醒包，但设备还没上线；请确认它所在的局域网有常开设备', 'error');
+    }
+    ctx.refreshDevices?.();
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  }
+}
+
+export function showWakeButton(dev) {
+  return isPersonal() && !dev?.online && dev?.status === 'sleep-wakeable';
+}
+
+// ================================================================ SSE 事件接入
+
+export function handleSseEvent(name, payload) {
+  if (!isPersonal()) return;
+  if (name === 'pair.request' || name === 'pair.decided') {
+    refreshPending();
+    if (name === 'pair.request') {
+      ctx.toast(`🔔 新设备 ${payload.deviceName} 敲门，确认码 ${formatCode(payload.code6)}`, 'info');
+    }
+  }
+  if (name === 'device.wake') {
+    if (payload.status === 'online') ctx.toast('⚡ 设备已唤醒并上线', 'info');
+    else if (payload.status === 'waking') ctx.toast('⚡ 唤醒包已发送…', 'info');
+  }
+  if (name === 'device.added') {
+    ctx.refreshDevices?.();
+  }
+}
+
+// ================================================================ 移动端（P6）
+
+function mountMobileNav() {
+  if (document.body.dataset.v2MobileBound === '1') return;
+  document.body.dataset.v2MobileBound = '1';
+  const mq = window.matchMedia('(max-width: 768px)');
+  const apply = () => {
+    const mobile = mq.matches && isPersonal();
+    document.body.classList.toggle('v2-mobile', mobile);
+    if (mobile && !document.body.dataset.mtab) document.body.dataset.mtab = 'chat';
+  };
+  mq.addEventListener?.('change', apply);
+  apply();
+  const bar = $('v2-tabbar');
+  if (!bar) return;
+  bar.querySelectorAll('[data-mtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.body.dataset.mtab = btn.dataset.mtab;
+      bar.querySelectorAll('[data-mtab]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (btn.dataset.mtab === 'approve') refreshPending();
+      if (btn.dataset.mtab === 'devices') ctx.refreshDevices?.();
+    });
+  });
+  const closeExec = $('v2-emergency-exec-off');
+  if (closeExec) {
+    closeExec.addEventListener('click', async () => {
+      const own = store.state.devices.find((d) => store.isLocalDevice(d));
+      if (!own) return ctx.toast('本机没有已接入的设备组件', 'error');
+      try {
+        await ctx.api(`/api/devices/${encodeURIComponent(own.deviceId)}/presence`, {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'receive-only', ttlMinutes: 0 }),
+        });
+        ctx.toast('已紧急关闭本机的远程执行权限（仅收发）', 'info');
+        ctx.refreshDevices?.();
+      } catch (err) {
+        ctx.toast(err.message, 'error');
+      }
+    });
+  }
+  const regMobile = $('v2-register-mobile');
+  if (regMobile) {
+    regMobile.addEventListener('click', async () => {
+      try {
+        await ctx.api('/api/devices/register-mobile', { method: 'POST', body: JSON.stringify({ label: `我的手机` }) });
+        ctx.toast('已把本浏览器登记为手机设备（仅收发）', 'info');
+        location.reload();
+      } catch (err) {
+        ctx.toast(err.message, 'error');
+      }
+    });
+  }
+  const envSel = $('v2-mobile-env');
+  if (envSel) {
+    envSel.addEventListener('change', () => setEnv(envSel.value));
+    store.on('devices', () => {
+      envSel.value = currentEnv() || 'personal';
+    });
+  }
+}
+
+// ================================================================ 初始化
+
+
+/** 输入框高度：上方整条拖拽条控制（上下拖动），高度记在本机 */
+function mountComposerResize() {
+  const handle = $('composer-resize');
+  const ta = $('composer-text');
+  if (!handle || !ta || handle.dataset.bound === '1') return;
+  handle.dataset.bound = '1';
+  const LS_KEY = 'locallink_composer_h';
+  const minH = () => (window.matchMedia('(max-width: 768px)').matches ? 44 : 38);
+  const maxH = () => Math.round(window.innerHeight * (window.matchMedia('(max-width: 768px)').matches ? 0.34 : 0.42));
+
+  const saved = Number(localStorage.getItem(LS_KEY) || 0);
+  if (saved > 0) ta.style.height = `${Math.min(Math.max(saved, minH()), maxH())}px`;
+
+  let startY = 0;
+  let startH = 0;
+  let dragging = false;
+
+  const onMove = (ev) => {
+    if (!dragging) return;
+    const y = ev.touches ? ev.touches[0].clientY : ev.clientY;
+    // 往上拖 → 变高
+    const next = Math.min(Math.max(startH + (startY - y), minH()), maxH());
+    ta.style.height = `${next}px`;
+    ev.preventDefault();
+  };
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    try {
+      localStorage.setItem(LS_KEY, String(Math.round(ta.getBoundingClientRect().height)));
+    } catch {
+      // ignore
+    }
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('touchmove', onMove);
+    window.removeEventListener('touchend', onUp);
+  };
+  const onDown = (ev) => {
+    dragging = true;
+    handle.classList.add('dragging');
+    startY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+    startH = ta.getBoundingClientRect().height;
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('touchmove', onMove, { passive: false });
+    window.addEventListener('touchend', onUp);
+    ev.preventDefault();
+  };
+  handle.addEventListener('pointerdown', onDown);
+  handle.addEventListener('touchstart', onDown, { passive: false });
+  // 双击恢复默认高度
+  handle.addEventListener('dblclick', () => {
+    ta.style.height = '';
+    try {
+      localStorage.removeItem(LS_KEY);
+    } catch {
+      // ignore
+    }
+  });
+}
+
+
+/** 个人模式：主人认领 / 退出 / 回到未连接（方便完整走一遍流程与自测） */
+function mountOwnerActions() {
+  const claim = $('v2-btn-claim-owner');
+  const logout = $('v2-btn-owner-logout');
+  const disconnect = $('v2-btn-disconnect');
+  if (!claim || claim.dataset.bound === '1') return;
+  claim.dataset.bound = '1';
+
+  const isMaster = () => !!store.state.me?.isMaster;
+  const refresh = () => {
+    const personal = isPersonal();
+    claim.classList.toggle('hidden', !personal || isMaster());
+    logout.classList.toggle('hidden', !personal || !isMaster());
+    if (disconnect) disconnect.classList.toggle('hidden', !personal);
+  };
+
+  claim.onclick = async () => {
+    const pass = window.prompt('输入个人主口令（认领后即成为主人，可审批新设备）');
+    if (!pass) return;
+    try {
+      await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
+      ctx.toast('认领成功，本浏览器现在是主人身份', 'info');
+      setTimeout(() => location.reload(), 600);
+    } catch (err) {
+      ctx.toast(err.message, 'error');
+    }
+  };
+
+  logout.onclick = async () => {
+    try {
+      await ctx.api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+      ctx.toast('已退出主人身份', 'info');
+      setTimeout(() => location.reload(), 600);
+    } catch (err) {
+      ctx.toast(err.message, 'error');
+    }
+  };
+
+  if (disconnect) {
+    disconnect.onclick = async () => {
+      if (!window.confirm('断开后本浏览器会回到"未登录"状态（可重新走认领/审批流程）。设备本身不受影响，继续运行。')) return;
+      try {
+        await ctx.api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+      } catch {
+        // 即使服务端调用失败也清本地
+      }
+      try {
+        localStorage.removeItem('locallink_env');
+      } catch {}
+      ctx.toast('已断开本机连接，正在返回门禁页…', 'info');
+      setTimeout(() => location.reload(), 500);
+    };
+  }
+
+  store.on('devices', refresh);
+  refresh();
+}
+
+export function initV2(appCtx) {
+  mountComposerResize(); // 两种模式都要能调整输入框高度
+  ctx = appCtx;
+  if (!isPersonal()) {
+    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源），界面保持原样
+    store.on('devices', saveWorkCache);
+    store.on('messages', saveWorkCache);
+    return;
+  }
+  mountEnvSwitcher();
+  mountAddDevice();
+  mountOwnerActions();
+  mountMobileNav();
+  refreshPending();
+  pendingPollTimer = setInterval(refreshPending, 20000);
+  if (pendingPollTimer.unref) pendingPollTimer.unref();
+  const closeBtn = $('v2-add-device-close');
+  if (closeBtn) closeBtn.onclick = closeAddDeviceModal;
+  $('v2-add-device-overlay')?.addEventListener('click', (e) => {
+    if (e.target === $('v2-add-device-overlay')) closeAddDeviceModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAddDeviceModal();
+  });
+}
+
+export function stopV2() {
+  clearInterval(pendingPollTimer);
+  clearInterval(qrTimer);
+}

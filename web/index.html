@@ -2,8 +2,11 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LocalLink · 局域网自连传输工作台</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#fbfbfa" />
+  <title>AnyDoor</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -11,13 +14,16 @@
   <!-- 顶栏（去账号化：无登录/账号/退出按钮；身份由本机 Agent 自证或访客会话决定） -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-logo">⚡</div>
-      <span>LocalLink</span>
-      <span class="brand-tag">局域网自连通道</span>
+      <img src="icon.svg" class="brand-logo-img" alt="AnyDoor" />
+      <span>AnyDoor</span>
     </div>
+    <!-- 环境切换胶囊（仅个人公网模式显示） -->
     <div class="topbar-right">
       <span id="sse-status" class="status-pill offline">未连接</span>
       <span id="auth-badge" class="identity-pill hidden" title=""></span>
+      <!-- v2-personal:begin -->
+      <button id="v2-approval-bell" class="btn-icon-text hidden" title="待审批的新设备"><span class="btn-ico">🔔</span><span class="btn-label">审批</span><span id="v2-approval-badge" class="red-badge hidden">0</span></button>
+      <!-- v2-personal:end -->
       <button id="btn-toggle-guide" class="btn-icon-text admin-only hidden" title="AI Skill 安装引导">🤖 AI / CLI 工具</button>
       <div class="settings-wrap">
         <button id="btn-settings" class="btn-icon-text" title="设置与信息">⚙️</button>
@@ -47,6 +53,18 @@
               <span class="settings-tooltip" role="tooltip">仅拥有中心服务器 SSH 免密登录权限的运维人员使用。验证一次后本浏览器 1 年免密保持管理员身份，可管理全部设备与服务端全局存储。普通用户日常发消息、传文件或管理本机无需操作。</span>
             </button>
             <button id="btn-admin-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
+            <!-- v2-personal:begin -->
+            <!-- 个人模式：主人身份（主口令）认领 / 退出，随时可走一遍 -->
+            <button id="v2-btn-claim-owner" class="settings-item hidden" type="button">
+              <span class="settings-item-title">👑 用主口令认领为主人</span>
+              <span class="settings-item-sub">认领后可审批新设备、管理全部设备</span>
+            </button>
+            <button id="v2-btn-owner-logout" class="settings-item hidden" type="button">🚪 退出主人身份</button>
+            <button id="v2-btn-disconnect" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🔌 断开本机连接</span>
+              <span class="settings-item-sub">回到未登录状态，可重走认领 / 审批流程</span>
+            </button>
+            <!-- v2-personal:end -->
           </div>
           <div id="settings-foot" class="settings-foot muted small-text"></div>
         </div>
@@ -54,12 +72,32 @@
     </div>
   </header>
 
+  <!-- v2-personal:begin -->
+  <!-- 顶部实时审批条（新设备敲门，设计 09 §7.2-2） -->
+  <div id="v2-approval-strip" class="approval-strip"></div>
+
+  <!-- 公司内网离线只读提示条（P5） -->
+  <div id="v2-offline-strip" class="offline-strip">
+    <div class="offline-strip-inner">
+      <span>📴 <strong>离线只读模式</strong> · 正在浏览本机缓存的公司历史与文件，公司数据绝不上传公网</span>
+    </div>
+    <button id="v2-offline-back" class="btn btn-secondary small" type="button">切回 🏠 我的云端</button>
+  </div>
+  <!-- v2-personal:end -->
+
   <main class="layout" id="layout">
     <!-- 左：设备栏 -->
     <aside class="sidebar" id="left-sidebar">
+      <!-- v2-personal:begin -->
+      <!-- 环境切换（个人公网模式；数量不固定，由本机配置决定） -->
+      <div id="v2-env-switch" class="env-box hidden"></div>
+      <!-- v2-personal:end -->
       <div class="sidebar-head">
         <span class="sidebar-title">在线设备 (<span id="device-count">0</span>)</span>
         <div class="sidebar-head-actions">
+          <!-- v2-personal:begin -->
+          <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="接入新设备" type="button">➕</button>
+          <!-- v2-personal:end -->
           <button id="btn-add-self" class="btn btn-ghost small hidden" title="让这台电脑也能被发内容（一次性安装本机组件）">＋</button>
           <button id="btn-toggle-self-visible" class="btn btn-ghost small hidden" title="在本机列表隐藏/显示本机">🙈</button>
           <button id="btn-refresh-devices" class="btn btn-ghost small" title="刷新设备列表">🔄</button>
@@ -101,6 +139,9 @@
             </div>
           </div>
           <div class="main-header-right">
+            <!-- v2-personal:begin -->
+            <button id="v2-wake-btn" class="btn btn-secondary small hidden" type="button" title="向同局域网常开节点下发 WoL 唤醒包">⚡ 一键唤醒</button>
+            <!-- v2-personal:end -->
             <div id="view-switch"></div>
             <div id="presence-switch" class="hidden"></div>
             <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「仅收发文本/文件」（安全阀，不能替对方开启执行）">关闭执行</button>
@@ -128,7 +169,6 @@
               <div id="mode-switch"></div>
               <div class="quick-chips">
                 <button id="btn-composer-file" class="chip-btn" title="选择文件发送">📎 添加文件</button>
-                <button id="btn-composer-settings" class="chip-btn" title="发送选项">⚙️ 高级选项</button>
               </div>
             </div>
             <div id="composer-file-zone" class="composer-file-zone hidden">
@@ -140,51 +180,86 @@
                 <button id="btn-send-files" class="btn btn-primary small" type="button" disabled>发送</button>
               </div>
             </div>
+            <!-- 上边框整条可拖拽调整输入框高度（右下角小三角太难点） -->
+            <div id="composer-resize" class="composer-resize" title="按住上下拖动，调整输入框高度">
+              <span class="composer-resize-grip"></span>
+            </div>
             <div class="composer-box">
               <textarea id="composer-text" rows="1" placeholder="给这台机器发一条文本…"></textarea>
               <button id="btn-composer-send" class="btn btn-primary">发送</button>
             </div>
             <div id="composer-hint" class="composer-hint muted small-text">Enter 发送 · Shift+Enter 换行 · 拖拽 / Ctrl+V 粘贴文件</div>
+            <!-- 执行超时（仅命令模式显示；普通收发无需任何设置） -->
             <div id="composer-settings" class="adv-panel hidden">
-              <label>目标目录 <input id="send-dest" class="input" type="text" placeholder="留空=Inbox" /></label>
-              <label>同名策略
-                <select id="send-conflict" class="input">
-                  <option value="rename">自动重命名</option>
-                  <option value="overwrite">覆盖</option>
-                  <option value="reject">拒绝</option>
-                </select>
-              </label>
-              <label>工作目录 <input id="send-workdir" class="input" type="text" placeholder="留空=安装目录" /></label>
-              <label id="timeout-row" class="hidden">执行超时(ms) <input id="composer-timeout" class="input short-input" type="number" value="30000" min="1000" step="1000" /></label>
+              <label id="timeout-row">执行超时(毫秒，默认 30000) <input id="composer-timeout" class="input short-input" type="number" value="30000" min="1000" step="1000" /></label>
             </div>
             <input id="composer-file" type="file" multiple hidden />
           </div>
         </div>
 
-        <!-- 列表视图 -->
+        <!-- 列表视图（Notion 风格数据库视图：全部文件 / 传输记录 / 命令历史） -->
         <div id="list-view" class="view files-view hidden">
-          <div class="list-grid">
-            <div class="panel-card">
-              <div class="panel-head">
-                <div class="panel-title">📂 远程目录浏览</div>
-                <div class="path-bar">
-                  <input id="browse-pattern" class="input short-input" placeholder="过滤 *.log" />
-                  <button id="btn-browse" class="btn btn-secondary small">刷新</button>
+          <div class="notion-page">
+            <div class="notion-header">
+              <div class="notion-title-row">
+                <h1 class="notion-h1" id="v2-notion-title">📁 远程文件</h1>
+                <div class="notion-actions">
+                  <button id="v2-btn-upload" class="btn btn-primary small" type="button">＋ 传入文件</button>
                 </div>
               </div>
+              <div class="notion-desc" id="v2-notion-desc">点文件夹进入下一级；搜索与类型筛选可即时过滤。</div>
+            </div>
+
+            <div class="notion-controls">
+              <div class="db-tabs" id="v2-db-tabs">
+                <button class="db-tab active" data-dbtab="files" type="button">▦ 全部文件 <span class="db-count" id="v2-cnt-files">0</span></button>
+                <button class="db-tab" data-dbtab="transfers" type="button">⇄ 传输记录 <span class="db-count" id="v2-cnt-transfers">0</span></button>
+                <button class="db-tab" data-dbtab="commands" type="button">⚡ 命令历史 <span class="db-count" id="v2-cnt-commands">0</span></button>
+              </div>
+              <div class="db-toolbar">
+                <label class="notion-search">
+                  <span class="notion-search-icon">🔍</span>
+                  <input id="v2-db-search" type="text" placeholder="搜索名称或 *.log" />
+                </label>
+                <select id="v2-type-filter" class="filter-select" aria-label="按类型筛选">
+                  <option value="all">全部类型</option>
+                  <option value="folder">文件夹</option>
+                  <option value="doc">文档</option>
+                  <option value="config">配置 / 代码</option>
+                  <option value="image">图片</option>
+                  <option value="archive">压缩包</option>
+                  <option value="other">其它</option>
+                </select>
+                <button id="btn-browse" class="btn btn-ghost small" type="button">↻ 刷新</button>
+              </div>
+            </div>
+
+            <div class="crumb-bar">
               <div class="crumbs" id="browse-crumbs"></div>
-              <div class="table-wrap drop-target" id="browse-drop">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>名称</th>
-                      <th style="width:90px">大小</th>
-                      <th style="width:150px">修改时间</th>
-                      <th style="width:110px">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody id="file-list-body"></tbody>
-                </table>
+              <span id="v2-crumb-hint" class="muted small-text"></span>
+            </div>
+
+            <div class="notion-table-wrap drop-target" id="browse-drop">
+              <table class="notion-table" id="v2-file-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input type="checkbox" id="v2-cb-all" title="全选" /></th>
+                    <th class="sortable" data-sort="name">名称</th>
+                    <th style="width:104px">类型</th>
+                    <th class="sortable" data-sort="size" style="width:96px">大小</th>
+                    <th class="sortable" data-sort="mtime" style="width:150px">修改时间</th>
+                    <th style="width:118px">状态</th>
+                    <th style="width:110px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="file-list-body"></tbody>
+              </table>
+              <div class="notion-tfoot" id="v2-table-foot">共 0 项</div>
+              <div id="v2-bulk-bar" class="bulk-bar">
+                <span id="v2-bulk-count">已选 0 项</span>
+                <button class="bulk-btn" id="v2-bulk-download" type="button">⬇ 批量拉取到本机</button>
+                <button class="bulk-btn" id="v2-bulk-copy" type="button">📋 复制路径</button>
+                <button class="bulk-btn" id="v2-bulk-clear" type="button">取消</button>
               </div>
             </div>
 
@@ -196,20 +271,10 @@
               <div id="guest-isolation-body" class="guest-isolation-body"></div>
             </div>
 
-            <div class="panel-card">
-              <div class="panel-head">
-                <div class="panel-title">⚡ 命令历史</div>
-                <span class="muted small-text" id="exec-count"></span>
-              </div>
-              <div id="exec-history" class="exec-history"></div>
-            </div>
-
-            <div class="panel-card">
-              <div class="panel-head">
-                <div class="panel-title">🔄 传输记录</div>
-                <span class="muted small-text" id="transfer-count"></span>
-              </div>
-              <div id="transfer-list" class="transfer-list"></div>
+            <!-- 旧渲染函数的数据落点（不显示） -->
+            <div class="hidden" aria-hidden="true">
+              <span id="exec-count"></span><div id="exec-history" class="exec-history"></div>
+              <span id="transfer-count"></span><div id="transfer-list" class="transfer-list"></div>
             </div>
           </div>
         </div>
@@ -228,6 +293,55 @@
     </aside>
   </main>
 </div>
+
+  <!-- v2-personal:begin -->
+<!-- 门禁 / 新设备敲门页（P1，个人公网模式未认证时展示） -->
+<div id="v2-gate" class="v2-gate hidden"></div>
+<!-- v2-personal:end -->
+
+<!-- v2-personal:begin -->
+<!-- ➕ 接入新设备双 Tab 弹窗（P3） -->
+<div id="v2-add-device-overlay" class="modal-backdrop hidden">
+  <div class="modal v2-add-device-modal">
+    <div class="modal-head">
+      <div>
+        <div id="v2-add-device-title" class="modal-title">➕ 接入新设备</div>
+        <div class="muted small-text">支持电脑与手机，全流程无需 SSH 与繁琐配置</div>
+      </div>
+      <button id="v2-add-device-close" class="btn btn-ghost small" type="button">✕</button>
+    </div>
+    <div id="v2-add-device-body" class="modal-body"></div>
+  </div>
+</div>
+<!-- v2-personal:end -->
+
+<!-- v2-personal:begin -->
+<!-- 移动端底部 4 Tab + 抽屉（P6，仅 <=768px 显示） -->
+<div id="v2-m-sheets" class="v2-m-sheets">
+  <section id="v2-m-approve" class="v2-m-sheet v2-sheet-approve">
+    <h3>🔔 待审批的新设备</h3>
+    <div id="v2-approve-list"></div>
+  </section>
+  <section id="v2-m-me" class="v2-m-sheet v2-sheet-me">
+    <h3>👤 我的</h3>
+    <label class="v2-m-field">环境
+      <select id="v2-mobile-env" class="input">
+        <option value="personal">🏠 我的云端</option>
+        <option value="work">🏢 公司内网（本机缓存）</option>
+      </select>
+    </label>
+    <button id="v2-emergency-exec-off" class="btn btn-danger-soft v2-m-btn" type="button">🛑 紧急关闭本机远程执行</button>
+    <button id="v2-register-mobile" class="btn btn-secondary v2-m-btn" type="button">📱 把本浏览器登记为手机设备（仅收发）</button>
+    <p class="muted small-text">在浏览器菜单选「添加到主屏幕」即可像 App 一样使用；手机不可被远程执行命令。</p>
+  </section>
+</div>
+<nav id="v2-tabbar" class="v2-tabbar">
+  <button class="v2-tab active" data-mtab="devices" type="button"><span class="v2-tab-icon">💻</span><span>设备</span></button>
+  <button class="v2-tab" data-mtab="chat" type="button"><span class="v2-tab-icon">💬</span><span>聊天</span></button>
+  <button class="v2-tab" data-mtab="approve" type="button"><span class="v2-tab-icon">🔔<span id="v2-approve-badge" class="tab-badge"></span></span><span>审批</span></button>
+  <button class="v2-tab" data-mtab="me" type="button"><span class="v2-tab-icon">👤</span><span>我的</span></button>
+</nav>
+<!-- v2-personal:end -->
 
 <!-- 弹窗 1：本设备交互数据与清理 -->
 <div id="device-storage-overlay" class="modal-backdrop hidden">
@@ -300,6 +414,10 @@
   </div>
 </div>
 
+<div id="v2-lightbox" class="v2-lightbox hidden">
+  <img id="v2-lightbox-img" alt="预览" />
+  <button id="v2-lightbox-close" class="v2-lightbox-close" type="button" title="关闭">✕</button>
+</div>
 <div id="toast" class="toast hidden"></div>
 
 <!-- 弹窗：让这台电脑能收发（用户主动点「🛡️ 可收发」才出现，平时零打扰） -->

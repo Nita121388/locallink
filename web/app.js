@@ -9,6 +9,7 @@ import { bindDropAndPaste } from './components/dropZone.js';
 import { renderExecCard } from './components/execCard.js';
 import { renderFileCard, renderTransferRow } from './components/fileCard.js';
 import { createInstallGuide } from './components/installGuide.js';
+import * as v2 from './v2.js';
 import {
   $,
   copyButton,
@@ -262,8 +263,17 @@ async function fetchMe() {
  *   2. 否则 -> 匿名访客会话（可发文本/隔离文件，不弹登录框）
  */
 async function establishSession() {
+  // 个人公网模式（设计 09 §3.1）：未认证访问全部拦在门禁页，绝不创建匿名访客
+  await v2.loadServerInfo();
   await detectAgent();
   let me = await fetchMe();
+  if (v2.isPersonal()) {
+    if (!me.authenticated && me.deviceLoginEnabled !== false && localAgentIdentities.length) {
+      const hit = await deviceLoginAnyAgent();
+      if (hit) me = await fetchMe();
+    }
+    return me;
+  }
   if ((!me.authenticated || me.loginMode === 'guest') && me.deviceLoginEnabled !== false) {
     const hit = await deviceLoginAnyAgent();
     if (hit) me = await fetchMe();
@@ -298,6 +308,8 @@ async function boot() {
   try {
     const me = await establishSession();
     if (!me || !me.authenticated) {
+      // 个人模式：门禁 / 6 位码敲门页（P1），绝不弹访客会话
+      if (v2.maybeShowGate(me)) return;
       toast('无法建立会话：请确认服务端在线，或在本机安装 Agent', 'error');
       return;
     }
@@ -428,7 +440,9 @@ function renderSettingsMenu() {
   $('btn-rename-custom').classList.toggle('hidden', !canRename);
   if (canRename) $('btn-rename-custom').title = `当前设备：${dev.label || dev.name || dev.deviceId}`;
   // 分割线下的运维管理项
-  $('btn-ssh-admin').classList.toggle('hidden', isAdmin);
+  // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
+  const sshEntryEnabled = !v2.isPersonal();
+  $('btn-ssh-admin').classList.toggle('hidden', isAdmin || !sshEntryEnabled);
   $('btn-admin-logout').classList.toggle('hidden', !isAdmin);
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
@@ -512,10 +526,20 @@ $('btn-edit-guest-name').onclick = async () => {
 async function onLoggedIn(me) {
   store.state.me = me;
   store.state.isAdmin = (me.scopes || []).includes('admin');
-  // 设备免登录：把本机设备固定为首选（唯一「本机」依据）
-  if (me.loginMode === 'device' && me.deviceId) {
-    store.state.loopbackDeviceId = me.deviceId;
-    store.state.deviceLogin = true;
+  // 本机判定唯一依据：同机 Agent 通过 127.0.0.1 identity 自证（probeLocalAgents 拿到的 deviceId）。
+  // 不能因为「浏览器持有该设备的会话 Cookie」就当作本机——否则会出现「本机 · 离线」的矛盾显示
+  // （典型场景：新设备刚通过 6 位码审批、还没装 Agent）。
+  const probedIds = new Set((localAgentIdentities || []).map((x) => x.deviceId).filter(Boolean));
+  if (probedIds.size) {
+    if (!store.state.loopbackDeviceId || !probedIds.has(store.state.loopbackDeviceId)) {
+      const preferred = me.deviceId && probedIds.has(me.deviceId) ? me.deviceId : [...probedIds][0];
+      store.state.loopbackDeviceId = preferred;
+    }
+    store.state.deviceLogin = me.loginMode === 'device';
+  } else {
+    // 本机没装/没跑 Agent：不能冒充本机
+    store.state.loopbackDeviceId = '';
+    store.state.deviceLogin = false;
   }
   store.state.clientIp = me.clientIp || '';
   // 顶栏身份徽标：管理员（本机）/ 访客
@@ -529,6 +553,8 @@ async function onLoggedIn(me) {
   ]);
   connectSse();
   renderAll();
+  // v2 扩展（个人公网模式挂载双环境/审批/接入新设备/移动端；局域网模式仅写公司本机快照）
+  v2.initV2({ api, toast, loadMessages, renderAll, refreshDevices, refreshTokens });
   // 访客态时开启巡检：期间装好 Agent / Agent 上线，自动升级为设备管理员
   if (me.loginMode === 'guest') startGuestUpgradeWatch();
 }
@@ -587,6 +613,18 @@ function connectSse() {
     for (const d of store.state.devices) await loadMessages(d.deviceId);
     renderTimeline();
   });
+  // 个人公网模式：配对/唤醒事件转发给 v2（门禁审批条/接入弹窗/移动端审批 Tab）
+  for (const evt of ['pair.request', 'pair.decided', 'device.wake', 'device.added']) {
+    es.addEventListener(evt, (ev) => {
+      try {
+        v2.handleSseEvent(evt, JSON.parse(ev.data));
+      } catch {
+        // 忽略畸形事件
+      }
+    });
+  }
+  es.addEventListener('device.added', () => refreshDevices());
+  es.addEventListener('device.wake', () => refreshDevices());
   es.addEventListener('device.online', (ev) => {
     const dev = JSON.parse(ev.data);
     store.upsertDevice(dev);
@@ -813,6 +851,8 @@ function renderDevices() {
     const top = el('div', { class: 'device-top' });
     top.append(el('span', { class: 'device-name', text: dev.label || dev.name || dev.deviceId }));
     if (isLocal) top.append(el('span', { class: 'tag tag-self', text: '本机' }));
+    // 平台微标 + 💤 休眠可唤醒 / 📱 手机·仅收发（设计 09 §4.1）
+    v2.decorateDeviceRow(dev, top);
     if (dev.online && (dev.presence || 'receive-only') === 'available') {
       top.append(el('span', { class: 'tag tag-exec', text: '⚡ 允许远程' }));
     } else if (dev.online && dev.presence === 'paused') {
@@ -827,7 +867,7 @@ function renderDevices() {
     if (latest) {
       sub.textContent = summarize(latest);
     } else if (dev.online) {
-      sub.textContent = `${(dev.capabilities || []).join(' · ') || 'online'}${dev.hostname && !sameName ? ` · 主机 ${dev.hostname}` : ''}`;
+      sub.textContent = `${capLabel(dev.capabilities)}${dev.hostname && !sameName ? ` · 主机 ${dev.hostname}` : ''}`;
     } else {
       sub.textContent = `${dev.hostname ? `主机 ${dev.hostname}` : '未知主机'} · 离线`;
     }
@@ -840,6 +880,17 @@ function renderDevices() {
     };
     list.appendChild(node);
   }
+}
+
+
+/** 能力代号 → 人话（不把 file/text/exec 这类黑话露给用户） */
+function capLabel(caps) {
+  const list = Array.isArray(caps) ? caps : [];
+  const out = [];
+  if (list.includes('text')) out.push('收文本');
+  if (list.includes('file')) out.push('收文件');
+  if (list.includes('exec')) out.push('可执行');
+  return out.join(' · ') || '仅在线';
 }
 
 function summarize(msg) {
@@ -920,8 +971,22 @@ function renderWorkspaceHead() {
     headAvatar.style.background = a.bg || '#e2e8f0';
   }
   const badge = $('cur-device-badge');
-  badge.textContent = dev.online ? '在线' : '离线';
-  badge.className = `tag ${dev.online ? 'tag-online' : 'tag-offline'}`;
+  if (dev.deviceKind === 'mobile') {
+    badge.textContent = dev.online ? '📱 在线' : '📱 待机 · 消息已暂存';
+    badge.className = `tag ${dev.online ? 'tag-online' : 'tag-offline'}`;
+  } else if (dev.status === 'sleep-wakeable') {
+    badge.textContent = '💤 休眠中（可唤醒）';
+    badge.className = 'tag tag-exec';
+  } else {
+    badge.textContent = dev.online ? '在线' : '离线';
+    badge.className = `tag ${dev.online ? 'tag-online' : 'tag-offline'}`;
+  }
+  // ⚡ 一键唤醒（同局域网在线节点广播 WoL 魔术包）
+  const wakeBtn = $('v2-wake-btn');
+  if (wakeBtn) {
+    wakeBtn.classList.toggle('hidden', !v2.showWakeButton(dev));
+    wakeBtn.onclick = () => v2.wakeDevice(dev.deviceId);
+  }
 
   // 自动识别本机（loopback 自证，唯一依据；无手动认领按钮）
   const isLocal = store.isLocalDevice(dev);
@@ -952,7 +1017,7 @@ function renderWorkspaceHead() {
 
   const meta = [
     dev.hostname ? `主机 ${dev.hostname}` : '',
-    (dev.capabilities || []).length ? `能力 ${dev.capabilities.join('/')}` : '',
+    (dev.capabilities || []).length ? capLabel(dev.capabilities) : '',
     dev.remoteIp ? `IP ${dev.remoteIp}` : '',
     dev.agentVer ? `agent ${dev.agentVer}` : '',
   ].filter(Boolean);
@@ -969,8 +1034,8 @@ function renderWorkspaceHead() {
     presenceBadge.textContent = '📤 仅发送';
     presenceBadge.className = 'tag tag-paused';
   } else if (presence === 'offline') {
-    presenceBadge.textContent = '离线';
-    presenceBadge.className = 'tag tag-offline';
+    // 离线时不再重复显示「离线」——上方状态徽标已经表达过
+    presenceBadge.classList.add('hidden');
   } else {
     presenceBadge.textContent = '🛡️ 可收发';
     presenceBadge.className = 'tag tag-safe';
@@ -1123,55 +1188,108 @@ function renderComposerMode() {
   if (!modeSwitchEl) return;
   const isGuest = store.state.me?.actorKind === 'guest';
   const dev = store.selectedDevice();
+  const isMobileDev = !!dev && dev.deviceKind === 'mobile';
   const devOnline = !!dev && !!dev.online;
   const devPresence = (dev && dev.presence) || 'receive-only';
-  // PS / CMD 是否对「对方那台机器」可见：取决于它自己的「允许远程」权限
-  const canExec = !isGuest && devOnline && devPresence === 'available';
+  // PS / CMD 只有「对方自己开了允许远程」时才出现；手机设备协议层永久禁止执行
+  const canExec = !isGuest && !isMobileDev && devOnline && devPresence === 'available';
   if (!canExec && (store.state.execMode === 'powershell' || store.state.execMode === 'cmd')) {
     store.state.execMode = 'text';
   }
   const mode = store.state.execMode;
   for (const btn of modeSwitchEl.children) {
     const v = btn.dataset.value;
-    const needExec = v === 'powershell' || v === 'cmd';
-    btn.classList.toggle('hidden', needExec && !canExec);
+    btn.classList.toggle('hidden', !canExec);
     btn.classList.toggle('active', v === mode);
   }
+  // 没有任何可执行模式时，整条分段控件隐藏（普通用户只看到输入框）
+  const wrap = $('mode-switch');
+  if (wrap) wrap.classList.toggle('hidden', !canExec || !modeSwitchEl.children.length);
 
-  const isText = mode === 'text';
-  const isFile = mode === 'file';
   const isExec = mode === 'powershell' || mode === 'cmd';
   const blockedByPaused = devOnline && devPresence === 'paused';
+  const hasAttachments = (store.state.pendingFiles || []).length > 0;
 
-  // 文本/命令用 .composer-box；文件用独立待发区
-  $('composer-file-zone')?.classList.toggle('hidden', !isFile);
+  // 附件区：有附件就显示，不需要用户先切"文件模式"
+  $('composer-file-zone')?.classList.toggle('hidden', !hasAttachments);
+  if (hasAttachments && !isExec) renderPendingFiles();
   const box = document.querySelector('.composer-box');
-  if (box) box.classList.toggle('hidden', isFile);
-  if (isFile) renderPendingFiles();
+  if (box) box.classList.remove('hidden');
 
-  $('btn-composer-send').disabled = !isFile && blockedByPaused;
+  $('btn-composer-send').disabled = blockedByPaused || store.state.readonly;
   $('timeout-row')?.classList.toggle('hidden', !isExec);
 
-  // 警示条：仅发送模式下对方什么都不收
   const warn = $('cmd-warn');
-  if (warn) warn.classList.toggle('show', blockedByPaused && !isFile);
+  if (warn) warn.classList.toggle('show', blockedByPaused);
   $('btn-quick-enable-exec')?.classList.add('hidden');
 
-  // 只在一处决定提示语，避免被后面的默认文案覆盖
-  $('composer-hint').textContent = blockedByPaused && !isFile
-    ? `对方当前为「仅发送」：它不收任何内容；要给它发东西，需在它自己网页上切到「可收发」`
-    : isExec
-      ? '命令发给被控端的 shell（Session 0 / SYSTEM）· Enter 执行'
-      : 'Enter 发送 · Shift+Enter 换行 · 拖拽 / Ctrl+V 粘贴文件';
+  $('composer-hint').textContent = store.state.readonly
+    ? '📴 当前是「本机缓存」环境，只能看历史；切回实时环境后才能发送'
+    : isMobileDev
+    ? '📱 手机端仅支持收发文本与文件，不支持远程执行命令'
+    : blockedByPaused
+      ? '对方当前为「仅发送」：它不收任何内容；要给它发东西，需在它自己网页上切到「可收发」'
+      : isExec
+        ? '命令发给被控端的 shell · Enter 执行 · Shift+Enter 换行'
+        : hasAttachments
+          ? 'Enter 直接发送（文字 + 附件一起发）· 拖拽或 Ctrl+V 可继续添加'
+          : 'Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送';
   $('composer-text').placeholder = isExec
     ? mode === 'cmd'
       ? '输入 cmd 命令，例如 hostname & whoami'
-      : '输入 PowerShell 脚本，例如 Get-Service LocalLinkAgent'
-    : isText
-      ? '给这台机器发一条文本…'
-      : '给这台机器发一条文本…';
+      : '输入 PowerShell 脚本，例如 Get-Service AnyDoorAgent'
+    : '输入文字，或直接拖入 / 粘贴文件与图片…';
   $('btn-composer-send').textContent = isExec ? '执行' : '发送';
   renderSidebarActions();
+}
+
+
+// ---------------------------------------------------------------- 图片预览（不用先下载）
+
+const previewCache = new Map(); // msgId -> objectURL
+const previewPending = new Map();
+
+/** 取某条图片消息的预览地址：手机暂存直取，设备文件走 transfer 暂存 */
+async function getPreviewUrl(msg) {
+  if (!msg || msg.kind !== 'file') return null;
+  const d = msg.data || {};
+  if (previewCache.has(msg.msgId)) return previewCache.get(msg.msgId);
+  if (previewPending.has(msg.msgId)) return previewPending.get(msg.msgId);
+
+  const task = (async () => {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      // ① 手机端 / 服务端暂存：直接可取
+      if (d.mobileStaged) {
+        const res = await fetch(`/api/devices/${encodeURIComponent(msg.deviceId)}/messages/${encodeURIComponent(msg.msgId)}/file`, {
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          previewCache.set(msg.msgId, url);
+          return url;
+        }
+      }
+      // ② 普通文件：服务端暂存（上传完成 / 下载就绪）
+      if (d.transferId) {
+        const res = await fetch(`/api/transfers/${encodeURIComponent(d.transferId)}/file?inline=1`, {
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          previewCache.set(msg.msgId, url);
+          return url;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    return null;
+  })().finally(() => previewPending.delete(msg.msgId));
+
+  previewPending.set(msg.msgId, task);
+  return task;
 }
 
 // ---------------------------------------------------------------- 聊天时间线
@@ -1272,7 +1390,10 @@ function renderMessage(msg) {
   }
   if (msg.kind === 'file') {
     const sender = senderOf(msg);
-    const outbound = sender.id === mySenderId();
+    const outbound =
+      sender.id === mySenderId() ||
+      (msg.direction === 'outbound' && sender.kind !== 'device') ||
+      (msg.direction === 'outbound' && sender.trust === 'system');
     const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
     const holder = el('div', { class: 'bubble-wrap' });
     holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
@@ -1280,6 +1401,7 @@ function renderMessage(msg) {
       renderFileCard(msg, {
         onSave: (d) => saveInboundFile(d),
         onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
+        getPreviewUrl,
       })
     );
     wrap.appendChild(holder);
@@ -1287,7 +1409,12 @@ function renderMessage(msg) {
   }
   // text：右侧＝我发的，左侧＝别人/设备发来的（不能用 direction，那是相对设备而言的）
   const sender = senderOf(msg);
-  const outbound = sender.id === mySenderId() || (msg.direction === 'outbound' && sender.trust === 'system');
+  // 「我发的」判定：发件人就是当前身份，或者这条记录的方向是 outward（我方 → 该设备）。
+  // 注意设备自己上报的 inbound 文件不算我方，必须留在左边。
+  const outbound =
+    sender.id === mySenderId() ||
+    (msg.direction === 'outbound' && sender.kind !== 'device') ||
+    (msg.direction === 'outbound' && sender.trust === 'system');
   const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
   const holder = el('div', { class: 'bubble-wrap' });
   holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
@@ -1328,10 +1455,22 @@ function scrollTimelineToBottom() {
 async function sendComposer() {
   const dev = store.selectedDevice();
   if (!dev) return toast('请先选择设备', 'error');
-  if (store.state.execMode === 'file') return sendPendingFiles();
+  const isExec = store.state.execMode === 'powershell' || store.state.execMode === 'cmd';
   const text = $('composer-text').value;
-  if (!text.trim()) return;
-  if (store.state.execMode === 'text') {
+  const files = store.state.pendingFiles || [];
+
+  if (isExec) {
+    if (!text.trim()) return;
+    await runExec(text, store.state.execMode, Number($('composer-timeout')?.value) || 30000, store.state.composerSettings.workDir);
+    $('composer-text').value = '';
+    autoGrow();
+    return;
+  }
+
+  if (!text.trim() && !files.length) return;
+
+  // 先发文字（若有），再发附件（若有）——一次点击把两件事都做完
+  if (text.trim()) {
     try {
       await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/text`, {
         method: 'POST',
@@ -1341,12 +1480,11 @@ async function sendComposer() {
       autoGrow();
     } catch (err) {
       toast(err.message, 'error');
+      return;
     }
-  } else {
-    await runExec(text, store.state.execMode, Number($('composer-timeout').value) || 30000, store.state.composerSettings.workDir);
-    $('composer-text').value = '';
-    autoGrow();
   }
+  if (files.length) await sendPendingFiles();
+  renderComposerMode();
 }
 
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
@@ -1442,7 +1580,125 @@ function renderListView() {
   if (!dev) return;
   renderExecHistory(dev);
   renderTransferList(dev);
+  renderDbTable();
   scheduleGuestIsolationRefresh();
+}
+
+/** 搜索 + 类型过滤（文件 Tab 用） */
+function dbMatch(name) {
+  const n = String(name || '').toLowerCase();
+  const s = dbSearch.toLowerCase();
+  if (s && !n.includes(s)) return false;
+  if (dbType === 'all') return true;
+  if (dbType === 'folder') return false; // 文件夹在渲染时单独保留
+  if (dbType === 'image') return /\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(n);
+  if (dbType === 'archive') return /\.(zip|rar|7z|tar|gz|tgz)$/i.test(n);
+  if (dbType === 'doc') return /\.(xlsx?|csv|docx?|pdf|md|txt)$/i.test(n);
+  if (dbType === 'config') return /\.(js|mjs|ts|json|ya?ml|conf|log|sh|ps1|py|ini|toml|xml)$/i.test(n);
+  return true;
+}
+
+/** Notion 数据库视图：三个 Tab 共用一张表 */
+function renderDbTable() {
+  const dev = store.selectedDevice();
+  const tbody = $('file-list-body');
+  if (!tbody) return;
+  if (!dev) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted center small-text">请先在左侧选择设备</td></tr>';
+    return;
+  }
+  const execCount = (store.state.messages.get(dev.deviceId) || []).filter((m) => m.kind === 'exec').length;
+  const transferCount = [...store.state.transfers.values()].filter((t) => !t.deviceId || t.deviceId === dev.deviceId).length;
+  const fileCount = (store.state.files || []).length;
+  if ($('v2-cnt-files')) $('v2-cnt-files').textContent = String(fileCount);
+  if ($('v2-cnt-transfers')) $('v2-cnt-transfers').textContent = String(transferCount);
+  if ($('v2-cnt-commands')) $('v2-cnt-commands').textContent = String(execCount);
+
+  const titles = { files: '📁 远程文件', transfers: '⇄ 传输记录', commands: '⚡ 命令历史' };
+  const descs = {
+    files: '点文件夹进入下一级；支持搜索、类型筛选与多选批量拉取。',
+    transfers: '这台设备的全部传输历史，含大小、状态与时间。',
+    commands: '在这台设备上执行过的命令，可一键重跑。',
+  };
+  if ($('v2-notion-title')) $('v2-notion-title').textContent = titles[dbTab] || titles.files;
+  if ($('v2-notion-desc')) $('v2-notion-desc').textContent = descs[dbTab] || descs.files;
+
+  if (dbTab === 'files') {
+    renderBrowse();
+    return;
+  }
+
+  tbody.innerHTML = '';
+  if (dbTab === 'transfers') {
+    const rows = [...store.state.transfers.values()]
+      .filter((t) => !t.deviceId || t.deviceId === dev.deviceId)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, 100);
+    if ($('v2-table-foot')) $('v2-table-foot').textContent = '共 ' + rows.length + ' 项';
+    if (!rows.length) {
+      tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: '暂无传输记录' })));
+      return;
+    }
+    const stMap = {
+      completed: ['p-green', '已完成'],
+      ready: ['p-amber', '待下载'],
+      failed: ['p-rose', '失败'],
+      canceled: ['p-stone', '已取消'],
+      transferring: ['p-blue', '传输中'],
+      staging: ['p-blue', '暂存中'],
+    };
+    for (const t of rows) {
+      const tr = el('tr');
+      tr.appendChild(el('td', { class: 'col-check' }));
+      const nameCell = el('div', { class: 'name-cell' });
+      nameCell.append(el('span', { text: t.direction === 'download' ? '⬇' : '⬆' }), el('span', { class: 'name-text', text: t.filename || '(未命名)' }));
+      tr.appendChild(el('td', {}, nameCell));
+      tr.appendChild(el('td', {}, el('span', { class: 'n-pill p-blue', text: t.direction === 'download' ? '拉取' : '推送' })));
+      tr.appendChild(el('td', { class: 'muted small-text', text: fmtBytes(t.size || 0) }));
+      tr.appendChild(el('td', { class: 'muted small-text', text: fmtDateTime(t.createdAt) }));
+      const st = stMap[t.status] || ['p-stone', t.status || '-'];
+      tr.appendChild(el('td', {}, el('span', { class: 'n-pill ' + st[0], text: st[1] })));
+      const act = el('td');
+      if (t.direction === 'download' && t.status === 'ready') {
+        const btn = el('button', { class: 'act-btn', type: 'button', text: '保存' });
+        btn.onclick = () => saveTransfer(t);
+        act.appendChild(btn);
+      }
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+    return;
+  }
+
+  const msgs = (store.state.messages.get(dev.deviceId) || []).filter((m) => m.kind === 'exec').slice(-100).reverse();
+  if ($('v2-table-foot')) $('v2-table-foot').textContent = '共 ' + msgs.length + ' 项';
+  if (!msgs.length) {
+    tbody.appendChild(el('tr', {}, el('td', { colspan: '7', class: 'muted center small-text', text: '还没有执行过命令' })));
+    return;
+  }
+  for (const m of msgs) {
+    const d = m.data || {};
+    const tr = el('tr');
+    tr.appendChild(el('td', { class: 'col-check' }));
+    const nameCell = el('div', { class: 'name-cell' });
+    nameCell.append(
+      el('span', { text: '⚡' }),
+      el('span', { class: 'name-text', text: '$ ' + String(d.script || '').replace(/\s+/g, ' ').slice(0, 70) })
+    );
+    tr.appendChild(el('td', {}, nameCell));
+    tr.appendChild(el('td', {}, el('span', { class: 'n-pill p-purple', text: d.shell || 'shell' })));
+    tr.appendChild(el('td', { class: 'muted small-text', text: (d.durationMs || 0) + ' ms' }));
+    tr.appendChild(el('td', { class: 'muted small-text', text: fmtDateTime(m.ts) }));
+    const ok = m.status === 'done';
+    const label = ok ? '退出码 ' + (d.exitCode ?? 0) : m.status === 'running' ? '运行中' : '失败 ' + (d.exitCode ?? '-');
+    tr.appendChild(el('td', {}, el('span', { class: 'n-pill ' + (ok ? 'p-green' : m.status === 'running' ? 'p-blue' : 'p-rose'), text: label })));
+    const act = el('td');
+    const rerun = el('button', { class: 'act-btn', type: 'button', text: '重跑' });
+    rerun.onclick = () => runExec(d.script || '', d.shell || 'cmd', d.timeoutMs || 30000, d.workDir || '');
+    act.appendChild(rerun);
+    tr.appendChild(act);
+    tbody.appendChild(tr);
+  }
 }
 
 function renderExecHistory(dev) {
@@ -1507,10 +1763,102 @@ async function browse(path, pattern) {
   }
 }
 
+// Notion 风格文件表格：排序 / 类型胶囊 / 多选批量操作（设计 09 §9.4）
+let browseSort = { key: 'name', dir: 'asc' };
+let dbTab = 'files';
+let dbSearch = '';
+let dbType = 'all';
+const browseSelected = new Set();
+
+function fileTypeMeta(f) {
+  if (f.isDir) return { label: '文件夹', pill: 'p-stone', icon: '📁' };
+  const ext = String(f.name || '').split('.').pop().toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic'].includes(ext)) return { label: '图片', pill: 'p-amber', icon: '🖼️' };
+  if (['zip', 'tar', 'gz', '7z', 'rar', 'tgz'].includes(ext)) return { label: '压缩包', pill: 'p-rose', icon: '📦' };
+  if (['xlsx', 'xls', 'csv', 'doc', 'docx', 'pdf', 'md', 'txt'].includes(ext)) return { label: '文档', pill: 'p-green', icon: '📄' };
+  if (['js', 'mjs', 'ts', 'json', 'yml', 'yaml', 'conf', 'log', 'sh', 'ps1', 'py', 'ini', 'toml', 'xml'].includes(ext)) {
+    return { label: '配置 / 代码', pill: 'p-purple', icon: '⚙️' };
+  }
+  return { label: '文件', pill: 'p-blue', icon: '📄' };
+}
+
+function sortedFiles(files) {
+  const list = [...files];
+  const dirFactor = browseSort.dir === 'asc' ? 1 : -1;
+  list.sort((a, b) => {
+    if (!!a.isDir !== !!b.isDir) return a.isDir ? -1 : 1; // 文件夹永远置顶
+    if (browseSort.key === 'size') return ((a.size || 0) - (b.size || 0)) * dirFactor;
+    if (browseSort.key === 'mtime') return ((a.mtime || 0) - (b.mtime || 0)) * dirFactor;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN') * dirFactor;
+  });
+  return list;
+}
+
+function renderBulkBar() {
+  const bar = $('v2-bulk-bar');
+  if (!bar) return;
+  const n = browseSelected.size;
+  bar.classList.toggle('visible', n > 0);
+  $('v2-bulk-count').textContent = `已选 ${n} 项`;
+}
+
+function bindNotionTable() {
+  const table = $('v2-file-table');
+  if (!table || table.dataset.bound === '1') return;
+  table.dataset.bound = '1';
+  table.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (browseSort.key === key) browseSort.dir = browseSort.dir === 'asc' ? 'desc' : 'asc';
+      else browseSort = { key, dir: 'asc' };
+      renderBrowse();
+    });
+  });
+  $('v2-cb-all')?.addEventListener('change', (e) => {
+    browseSelected.clear();
+    if (e.target.checked) {
+      for (const f of store.state.files || []) browseSelected.add(f.name);
+    }
+    renderBrowse();
+  });
+  $('v2-bulk-clear')?.addEventListener('click', () => {
+    browseSelected.clear();
+    renderBrowse();
+  });
+  $('v2-bulk-copy')?.addEventListener('click', () => {
+    const dev = store.selectedDevice();
+    const paths = [...browseSelected].map((n) => joinRemote(store.state.browsePath, n));
+    copyText(paths.join(String.fromCharCode(10)), `已复制 ${paths.length} 个路径`).catch(() => {});
+    void dev;
+  });
+  $('v2-bulk-download')?.addEventListener('click', async () => {
+    const dev = store.selectedDevice();
+    if (!dev) return;
+    let ok = 0;
+    for (const name of browseSelected) {
+      const f = (store.state.files || []).find((x) => x.name === name);
+      if (!f || f.isDir) continue;
+      try {
+        await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/download`, {
+          method: 'POST',
+          body: JSON.stringify({ srcPath: joinRemote(store.state.browsePath, name) }),
+        });
+        ok += 1;
+      } catch (err) {
+        toast(`${name} 拉取失败：${err.message}`, 'error');
+      }
+    }
+    if (ok) toast(`已开始回传 ${ok} 个文件，完成后在「传输记录」保存`, 'info');
+    browseSelected.clear();
+    renderBrowse();
+  });
+}
+
 function renderBrowse() {
   const tbody = $('file-list-body');
   const crumbs = $('browse-crumbs');
   if (!tbody) return;
+  bindNotionTable();
   const path = store.state.browsePath;
   crumbs.innerHTML = '';
   const rootItem = el('button', { class: 'crumb', type: 'button', text: '收件箱' });
@@ -1522,26 +1870,62 @@ function renderBrowse() {
   crumbs.append(refresh);
   crumbs.append(el('span', { class: 'muted small-text', text: '拖入文件可上传到当前目录' }));
 
+  // 表头排序指示
+  const table = $('v2-file-table');
+  table?.querySelectorAll('th.sortable').forEach((th) => {
+    th.textContent = th.dataset.sort === 'name' ? '名称' : th.dataset.sort === 'size' ? '大小' : '修改时间';
+    if (browseSort.key === th.dataset.sort) th.textContent += browseSort.dir === 'asc' ? ' ↑' : ' ↓';
+  });
+
   tbody.innerHTML = '';
-  const files = store.state.files;
+  const files = sortedFiles(store.state.files || []);
   if (!files.length) {
     const tr = el('tr');
-    tr.appendChild(el('td', { colspan: '4', class: 'muted center small-text', text: '目录为空' }));
+    tr.appendChild(el('td', { colspan: '7', class: 'muted center small-text', text: '这个目录是空的（可直接把文件拖进来上传）' }));
     tbody.appendChild(tr);
+    renderBulkBar();
     return;
   }
   for (const f of files) {
-    const tr = el('tr');
-    tr.appendChild(el('td', { text: `${f.isDir ? '📁' : '📄'} ${f.name}` }));
+    const meta = fileTypeMeta(f);
+    const tr = el('tr', { class: browseSelected.has(f.name) ? 'selected' : '' });
+    // 多选
+    const cbTd = el('td', { class: 'col-check' });
+    const cb = el('input', { type: 'checkbox', class: 'row-cb' });
+    cb.checked = browseSelected.has(f.name);
+    cb.addEventListener('change', () => {
+      if (cb.checked) browseSelected.add(f.name);
+      else browseSelected.delete(f.name);
+      tr.classList.toggle('selected', cb.checked);
+      renderBulkBar();
+    });
+    cbTd.appendChild(cb);
+    tr.appendChild(cbTd);
+    // 名称
+    const nameTd = el('td');
+    const nameCell = el('div', { class: 'name-cell' });
+    nameCell.append(el('span', { text: meta.icon }), el('span', { class: 'name-text', text: f.name }));
+    nameTd.appendChild(nameCell);
+    if (f.isDir) {
+      nameTd.style.cursor = 'pointer';
+      nameTd.onclick = () => browse(joinRemote(path, f.name), store.state.browsePattern);
+    }
+    tr.appendChild(nameTd);
+    // 类型胶囊
+    const typeTd = el('td');
+    typeTd.appendChild(el('span', { class: `n-pill ${meta.pill}`, text: meta.label }));
+    tr.appendChild(typeTd);
     tr.appendChild(el('td', { class: 'muted small-text', text: f.isDir ? '<DIR>' : fmtBytes(f.size) }));
     tr.appendChild(el('td', { class: 'muted small-text', text: new Date(f.mtime || f.modifiedAt || Date.now()).toLocaleString('zh-CN', { hour12: false }) }));
-    const td = el('td', { class: 'actions-cell' });
+    // 行内操作
+    const td = el('td');
+    const actions = el('div', { class: 'row-actions' });
     if (f.isDir) {
-      const open = el('button', { class: 'btn ghost small', type: 'button', text: '打开' });
+      const open = el('button', { class: 'act-btn', type: 'button', text: '打开' });
       open.onclick = () => browse(joinRemote(path, f.name), store.state.browsePattern);
-      td.appendChild(open);
+      actions.appendChild(open);
     } else {
-      const dl = el('button', { class: 'btn ghost small', type: 'button', text: '下载' });
+      const dl = el('button', { class: 'act-btn', type: 'button', text: '下载' });
       dl.onclick = async () => {
         try {
           await api(`/api/devices/${encodeURIComponent(store.selectedDevice().deviceId)}/download`, {
@@ -1553,11 +1937,13 @@ function renderBrowse() {
           toast(err.message, 'error');
         }
       };
-      td.appendChild(dl);
+      actions.appendChild(dl);
     }
+    td.appendChild(actions);
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
+  renderBulkBar();
 }
 
 // ---------------------------------------------------------------- 访客隔离区（接受 / 拒绝）
@@ -1786,6 +2172,26 @@ async function refreshServerStorage({ force = false } = {}) {
     const data = await api(`/api/storage/stats${force ? '?refresh=1' : ''}`);
     store.state.serverStorage = data;
     bar.classList.remove('hidden');
+    // 用进度条展示磁盘占用（已用 / 总量），比纯文字直观
+    const used = Number(data.disk?.usedBytes || 0);
+    const total = Number(data.disk?.totalBytes || 0);
+    const free = Number(data.disk?.freeBytes || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+    const level = pct >= 90 ? 'danger' : pct >= 75 ? 'warn' : '';
+    bar.innerHTML = '';
+    const track = el('span', { class: 'storage-bar-track' });
+    const fill = el('span', { class: 'storage-bar-fill ' + level });
+    fill.style.width = pct + '%';
+    track.appendChild(fill);
+    bar.append(
+      el('span', { class: 'storage-bar-label', text: '💽' }),
+      track,
+      el('span', { class: 'storage-bar-text', text: pct + '% · 余 ' + fmtBytes(free) }),
+      el('span', { class: 'storage-bar-sub muted small-text', text: '交互 ' + fmtBytes(data.totalInteractiveBytes || 0) })
+    );
+    bar.title =
+      '服务端磁盘：已用 ' + fmtBytes(used) + ' / ' + fmtBytes(total) + '（' + pct + '%），剩余 ' + fmtBytes(free) +
+      '\n交互数据（暂存 + 消息 + 传输历史）：' + fmtBytes(data.totalInteractiveBytes || 0) + '，点开可清理';
     bar.textContent = `🖥️ 服务端占用 ${fmtBytes(data.totalInteractiveBytes || 0)} · 余 ${fmtBytes(data.disk?.freeBytes || 0)}`;
     renderServerStorageModal(data);
   } catch {
@@ -2185,6 +2591,9 @@ function handleIncomingFiles(files, destDir) {
   }
   sendFiles(files, destDir);
 }
+// 便于自动化验收：暴露统一的"收到文件"入口（网页行为与拖拽/粘贴完全一致）
+window.__handleFiles = (files) => handleIncomingFiles(files, store.state.composerSettings.destPath);
+
 $('composer-file').onchange = () => {
   const files = Array.from($('composer-file').files || []);
   if (files.length) handleIncomingFiles(files, store.state.composerSettings.destPath);
@@ -2201,25 +2610,51 @@ $('btn-toggle-self-visible').onclick = () => {
   toast(store.state.hideSelf ? '已在列表隐藏本机（功能不受影响）' : '已在列表显示本机', 'info');
 };
 
-$('btn-composer-settings').onclick = () => $('composer-settings').classList.toggle('hidden');
-$('send-dest').onchange = () => {
-  store.state.composerSettings.destPath = $('send-dest').value.trim();
+// 高级选项已在 v2 简化掉（不再暴露「目标目录 / 同名策略 / 工作目录」这类术语）
+  const advBtn = $('btn-composer-settings');
+  if (advBtn) advBtn.onclick = () => $('composer-settings')?.classList.toggle('hidden');
+// 发送选项（目标目录 / 同名策略 / 工作目录）已从界面移除，默认走收件箱 + 自动重命名；
+// 若将来需要恢复，只需把对应输入框加回 HTML，这里的可选绑定会自动生效。
+const bindSetting = (id, apply) => {
+  const node = $(id);
+  if (node) node.onchange = () => apply(node.value);
 };
-$('send-conflict').onchange = () => {
-  store.state.composerSettings.conflict = $('send-conflict').value;
-};
-$('send-workdir').onchange = () => {
-  store.state.composerSettings.workDir = $('send-workdir').value.trim();
-};
+bindSetting('send-dest', (v) => { store.state.composerSettings.destPath = v.trim(); });
+bindSetting('send-conflict', (v) => { store.state.composerSettings.conflict = v; });
+bindSetting('send-workdir', (v) => { store.state.composerSettings.workDir = v.trim(); });
 
-$('btn-browse').onclick = () => browse(store.state.browsePath, $('browse-pattern').value.trim());
-$('browse-pattern').addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter') browse(store.state.browsePath, $('browse-pattern').value.trim());
+$('btn-browse').onclick = () => browse(store.state.browsePath, '');
+// Notion 工具栏：搜索框（替代旧 browse-pattern）+ 类型筛选 + 页内 Tab
+const dbSearchInput = $('v2-db-search');
+if (dbSearchInput) {
+  dbSearchInput.addEventListener('input', () => {
+    dbSearch = dbSearchInput.value.trim();
+    renderDbTable();
+  });
+  dbSearchInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') browse(store.state.browsePath, dbSearchInput.value.trim());
+  });
+}
+const typeFilter = $('v2-type-filter');
+if (typeFilter) {
+  typeFilter.addEventListener('change', () => {
+    dbType = typeFilter.value;
+    renderDbTable();
+  });
+}
+document.querySelectorAll('#v2-db-tabs [data-dbtab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    dbTab = btn.dataset.dbtab;
+    document.querySelectorAll('#v2-db-tabs [data-dbtab]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderDbTable();
+  });
 });
+const uploadBtn = $('v2-btn-upload');
+if (uploadBtn) uploadBtn.onclick = () => $('composer-file')?.click();
 
 // 全区拖拽 / 粘贴
 bindDropAndPaste($('chat-view'), (files) => handleIncomingFiles(files, store.state.composerSettings.destPath));
-bindDropAndPaste($('browse-drop'), (files) => sendFiles(files, store.state.browsePath));
+bindDropAndPaste($('browse-drop'), (files) => sendFiles(files, store.state.browsePath), { pasteTarget: null });
 
 // ---------------------------------------------------------------- 渲染汇总
 

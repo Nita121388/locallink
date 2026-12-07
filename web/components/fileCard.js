@@ -30,8 +30,153 @@ function progressOf(d) {
  * @param opts.onSave 下载到本机（入向文件 ready 时可用）
  * @param opts.onDelete 删除这条文件消息（聊天记录 + 可选暂存/本地文件）
  */
-export function renderFileCard(msg, { onSave, onDelete } = {}) {
+const IMAGE_RE = /.(png|jpe?g|gif|webp|bmp|avif|heic)$/i;
+
+/** 图片懒加载缩略图：进入视口才请求，避免一屏多图拖慢；点开可放大 */
+function buildThumb(msg, getPreviewUrl) {
+  const wrap = el('div', { class: 'file-thumb' });
+  const skeleton = el('div', { class: 'file-thumb-skeleton', text: '图片 · 滚动到此处自动加载' });
+  wrap.appendChild(skeleton);
+  let loaded = false;
+  const load = async () => {
+    if (loaded) return;
+    loaded = true;
+    try {
+      const url = await getPreviewUrl(msg);
+      if (!url) throw new Error('no preview');
+      const img = el('img', { class: 'file-thumb-img', alt: msg.data?.filename || '图片' });
+      img.src = url;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.onclick = () => openLightbox(url);
+      img.onerror = () => {
+        skeleton.textContent = '预览加载失败，可点「保存到本机」查看';
+      };
+      wrap.replaceChild(img, skeleton);
+    } catch {
+      skeleton.textContent = '预览暂不可用，可保存到本机查看';
+    }
+  };
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          io.disconnect();
+          load();
+        }
+      }
+    }, { rootMargin: '120px' });
+    io.observe(wrap);
+  } else {
+    load();
+  }
+  return wrap;
+}
+
+function openLightbox(url) {
+  const box = document.getElementById('v2-lightbox');
+  const img = document.getElementById('v2-lightbox-img');
+  if (!box || !img) return;
+  img.src = url;
+  box.classList.remove('hidden');
+  const close = () => {
+    box.classList.add('hidden');
+    img.src = '';
+  };
+  box.onclick = close;
+  const btn = document.getElementById('v2-lightbox-close');
+  if (btn) btn.onclick = close;
+  document.onkeydown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+}
+
+
+/** 微信式图片气泡：图为主，文件名/大小做脚注；未加载完显示占位，点击放大 */
+function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
   const d = msg.data || {};
+  const status = d.transferStatus || msg.status;
+  // 手机/服务端暂存的消息只有 msg.status（done），没有 transferStatus
+  const done = ['completed', 'ready', 'done'].includes(status);
+  const failed = status === 'failed' || status === 'error';
+  const fig = el('figure', { class: 'img-bubble' });
+  const slot = el('div', { class: 'img-bubble-slot' });
+  slot.append(el('div', { class: 'img-bubble-skeleton', text: failed ? '发送失败' : '加载预览…' }));
+  fig.appendChild(slot);
+
+  const cap = el('figcaption', { class: 'img-bubble-cap' });
+  cap.append(
+    el('span', { class: 'img-bubble-name', text: d.filename || '图片', title: d.finalPath || d.destPath || '' }),
+    el('span', { class: 'img-bubble-size muted', text: fmtBytes(d.size) })
+  );
+  const actions = el('div', { class: 'img-bubble-actions' });
+  if (onSave) {
+    const save = el('button', { class: 'img-bubble-btn', type: 'button', title: '保存到本机', text: '⬇' });
+    save.onclick = (ev) => {
+      ev.stopPropagation();
+      onSave(d);
+    };
+    actions.appendChild(save);
+  }
+  if (onDelete) {
+    const del = el('button', { class: 'img-bubble-btn', type: 'button', title: '删除这条消息', text: '🗑' });
+    del.onclick = (ev) => {
+      ev.stopPropagation();
+      onDelete(msg);
+    };
+    actions.appendChild(del);
+  }
+  cap.appendChild(actions);
+  fig.appendChild(cap);
+
+  if (d.isDemo) {
+    slot.firstChild.textContent = '演示数据 · 无实体文件';
+  } else if (done && typeof getPreviewUrl === 'function') {
+    let loaded = false;
+    const load = async () => {
+      if (loaded) return;
+      loaded = true;
+      try {
+        const url = await getPreviewUrl(msg);
+        if (!url) throw new Error('no preview');
+        const img = el('img', { class: 'img-bubble-img', alt: d.filename || '图片' });
+        img.src = url;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.onload = () => slot.classList.add('ready');
+        img.onclick = () => openLightbox(url);
+        slot.replaceChild(img, slot.firstChild);
+      } catch {
+        slot.firstChild.textContent = '预览不可用（可保存到本机查看）';
+      }
+    };
+    // 滚动到可见时加载；同时留一个兜底定时器（某些滚动容器/无头环境下 IO 不触发）
+    let io = null;
+    if ('IntersectionObserver' in window) {
+      io = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            io.disconnect();
+            load();
+          }
+        }
+      }, { rootMargin: '150px' });
+      io.observe(slot);
+    }
+    setTimeout(() => {
+      try { io?.disconnect(); } catch {}
+      load();
+    }, 900);
+  }
+  return fig;
+}
+
+export function renderFileCard(msg, { onSave, onDelete, getPreviewUrl } = {}) {
+  const d = msg.data || {};
+  // 图片：像微信那样直接显示图片本身，而不是"文件行"
+  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function') {
+    return renderImageBubble(msg, { onSave, onDelete, getPreviewUrl });
+  }
   const inbound = d.transferDirection === 'download';
   const status = d.transferStatus || msg.status;
   const pct = progressOf(d);
@@ -60,6 +205,11 @@ export function renderFileCard(msg, { onSave, onDelete } = {}) {
   }
   head.appendChild(actions);
   card.appendChild(head);
+
+  // 图片文件：直接给缩略图（懒加载 + 点击放大），不必先下载
+  if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function') {
+    card.appendChild(buildThumb(msg, getPreviewUrl));
+  }
 
   const bar = el('div', { class: 'progress-track small' });
   const fill = el('div', { class: `progress-fill${status === 'failed' ? ' error' : ''}` });
