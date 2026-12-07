@@ -26,7 +26,7 @@
       <!-- v2-personal:end -->
       <button id="btn-toggle-guide" class="btn-icon-text admin-only hidden" title="AI Skill 安装引导">🤖 AI / CLI 工具</button>
       <div class="settings-wrap">
-        <button id="btn-settings" class="btn-icon-text" title="设置与信息">⚙️</button>
+        <button id="btn-settings" class="btn-icon-text" title="设置与信息" aria-label="设置与信息">⚙️</button>
         <div id="settings-menu" class="settings-menu hidden">
           <div class="settings-head">
             <span id="settings-avatar" class="avatar sm">⚙️</span>
@@ -106,10 +106,10 @@
         </div>
         <div class="sidebar-head-actions">
           <!-- v2-personal:begin -->
-          <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="添加设备（生成安装包发给另一台电脑）" type="button">➕</button>
+          <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="添加设备（生成安装包发给另一台电脑）" aria-label="添加设备" type="button">➕</button>
           <!-- v2-personal:end -->
-          <button id="btn-toggle-self-visible" class="btn btn-ghost small hidden" title="在本机列表隐藏/显示本机">🙈</button>
-          <button id="btn-refresh-devices" class="btn btn-ghost small" title="刷新设备列表">🔄</button>
+          <button id="btn-toggle-self-visible" class="btn btn-ghost small hidden" title="在本机列表隐藏/显示本机" aria-label="在本机列表隐藏或显示本机">🙈</button>
+          <button id="btn-refresh-devices" class="btn btn-ghost small" title="刷新设备列表" aria-label="刷新设备列表">🔄</button>
         </div>
       </div>
       <div id="device-list" class="device-list"></div>
@@ -290,7 +290,7 @@
       <div class="drawer-inner">
         <div class="drawer-head">
           <strong>🤖 AI 工具 / CLI</strong>
-          <button id="btn-guide-collapse" class="btn btn-ghost small" title="折叠侧栏">✕</button>
+          <button id="btn-guide-collapse" class="btn btn-ghost small" title="折叠侧栏" aria-label="折叠引导侧栏">✕</button>
         </div>
         <div id="install-guide" class="install-guide"></div>
       </div>
@@ -305,14 +305,14 @@
 
 <!-- v2-personal:begin -->
 <!-- ➕ 接入新设备双 Tab 弹窗（P3） -->
-<div id="v2-add-device-overlay" class="modal-backdrop hidden">
+<div id="v2-add-device-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="v2-add-device-title">
   <div class="modal v2-add-device-modal">
     <div class="modal-head">
       <div>
         <div id="v2-add-device-title" class="modal-title">➕ 接入新设备</div>
         <div class="muted small-text">支持电脑与手机，跟着步骤走就行</div>
       </div>
-      <button id="v2-add-device-close" class="btn btn-ghost small" type="button">✕</button>
+      <button id="v2-add-device-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div id="v2-add-device-body" class="modal-body"></div>
   </div>
@@ -348,11 +348,11 @@
 <!-- v2-personal:end -->
 
 <!-- 弹窗 1：本设备交互数据与清理 -->
-<div id="device-storage-overlay" class="modal-backdrop hidden">
+<div id="device-storage-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="device-storage-title">
   <div class="modal">
     <div class="modal-head">
       <span id="device-storage-title" class="modal-title">📦 本设备交互数据与清理</span>
-      <button id="btn-device-storage-close" class="btn btn-ghost small" type="button">✕</button>
+      <button id="btn-device-storage-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <div class="grid-2">
@@ -382,11 +382,11 @@
 </div>
 
 <!-- 弹窗 2：服务端交互数据概览 -->
-<div id="server-storage-overlay" class="modal-backdrop hidden">
+<div id="server-storage-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="server-storage-title">
   <div class="modal">
     <div class="modal-head">
-      <span class="modal-title">💾 服务端全局存储概览</span>
-      <button id="btn-server-storage-close" class="btn btn-ghost small" type="button">✕</button>
+      <span id="server-storage-title" class="modal-title">💾 服务端全局存储概览</span>
+      <button id="btn-server-storage-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <div id="ss-stats-block" class="storage-body"></div>
@@ -400,11 +400,11 @@
 </div>
 
 <!-- 弹窗 3：单条文件消息删除确认 -->
-<div id="file-delete-overlay" class="modal-backdrop hidden">
+<div id="file-delete-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="file-delete-title">
   <div class="modal sm">
     <div class="modal-head">
-      <span class="modal-title">🗑️ 删除文件记录</span>
-      <button id="btn-file-del-close" class="btn btn-ghost small" type="button">✕</button>
+      <span id="file-delete-title" class="modal-title">🗑️ 删除文件记录</span>
+      <button id="btn-file-del-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <div id="fd-info" class="stat-card"></div>
@@ -418,18 +418,18 @@
   </div>
 </div>
 
-<div id="v2-lightbox" class="v2-lightbox hidden">
+<div id="v2-lightbox" class="v2-lightbox hidden" role="dialog" aria-modal="true" aria-label="图片预览">
   <img id="v2-lightbox-img" alt="预览" />
-  <button id="v2-lightbox-close" class="v2-lightbox-close" type="button" title="关闭">✕</button>
+  <button id="v2-lightbox-close" class="v2-lightbox-close" type="button" title="关闭" aria-label="关闭预览">✕</button>
 </div>
 <div id="toast" class="toast hidden"></div>
 
 <!-- 弹窗：让这台电脑能收发（用户主动点「🛡️ 可收发」才出现，平时零打扰） -->
-<div id="enable-receive-overlay" class="modal-backdrop hidden">
+<div id="enable-receive-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="enable-receive-title">
   <div class="modal sm">
     <div class="modal-head">
-      <span class="modal-title">🛡️ 让这台电脑能收发</span>
-      <button id="btn-enable-close" class="btn btn-ghost small" type="button">✕</button>
+      <span id="enable-receive-title" class="modal-title">🛡️ 让这台电脑能收发</span>
+      <button id="btn-enable-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <p id="enable-receive-desc" class="muted small-text" style="margin:0;">这台电脑现在只能发、不能收。装上本机组件（装一次就行）就能接收文本、文件与远程命令。</p>
@@ -449,11 +449,11 @@
 </div>
 
 <!-- 弹窗 4：SSH 免密管理员认证（设计 08 §3） -->
-<div id="ssh-auth-overlay" class="modal-backdrop hidden">
+<div id="ssh-auth-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ssh-auth-title">
   <div class="modal">
     <div class="modal-head">
-      <span class="modal-title">🔑 认证管理员（SSH 免密）</span>
-      <button id="btn-ssh-close" class="btn btn-ghost small" type="button">✕</button>
+      <span id="ssh-auth-title" class="modal-title">🔑 认证管理员（SSH 免密）</span>
+      <button id="btn-ssh-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <p class="muted small-text" style="margin:0;">在已配置 SSH 免密的终端粘贴命令并回车，无需密码；提示 Permission denied 说明当前电脑没有管理员权限，日常收发无需认证。</p>
@@ -471,11 +471,11 @@
 </div>
 
 <!-- 弹窗 5：远程命令执行确认（R6 分级确认） -->
-<div id="exec-confirm-overlay" class="modal-backdrop hidden">
+<div id="exec-confirm-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exec-confirm-title">
   <div class="modal sm">
     <div class="modal-head">
-      <span class="modal-title">在这台设备上执行</span>
-      <button id="exec-confirm-close" class="btn btn-ghost small" type="button">✕</button>
+      <span id="exec-confirm-title" class="modal-title">在这台设备上执行</span>
+      <button id="exec-confirm-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
       <p style="margin:0;">命令将在 <strong id="exec-confirm-device">—</strong> 上执行：</p>

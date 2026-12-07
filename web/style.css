@@ -273,6 +273,9 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .device-item:hover { background: var(--bg-subtle); }
 .device-item.active { background: var(--brand-soft); border-color: var(--brand-border); }
 .device-item.offline { opacity: 0.72; }
+/* 键盘可达性（R8）：全局 focus-visible 焦点环 + 设备行密集列表的双层焦点 */
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.device-item:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; background: var(--brand-soft); }
 
 .avatar {
   width: 34px; height: 34px; border-radius: var(--radius-md); display: inline-grid; place-items: center; font-size: 16px;

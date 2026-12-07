@@ -155,6 +155,13 @@ export function maybeShowGate(me) {
       value: localStorage.getItem(LS_GATE_NAME) || '',
     });
     if (!nameInput.value) nameInput.value = pick(ADJ) + pick(NOUN);
+    // R8 键盘流（ux #18）：输入完回车即申请，不必找鼠标；忽略中文输入法组词回车
+    nameInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        joinBtn?.click();
+      }
+    });
 
     const avatarBtn = el('button', {
       class: 'g-avatar',
@@ -232,6 +239,13 @@ export function maybeShowGate(me) {
     pwdToggle.onclick = () => {
       masterInput.type = masterInput.type === 'password' ? 'text' : 'password';
     };
+    // R8 键盘流：主口令输入完回车即验证
+    masterInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        claimBtn?.click();
+      }
+    });
     const claimWrap = el('div', { class: 'g-input-wrap' });
     claimWrap.append(masterInput, pwdToggle);
     const claimBtn = el('button', {

@@ -497,6 +497,47 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+/**
+ * R8 弹窗统一助手：显示/隐藏 + Esc 关闭 + 焦点管理（打开时聚焦弹窗内元素，关闭时还原给触发元素）。
+ * focus 优先级：显式传入 > [data-autofocus] > 取消类次要按钮 > 首个可聚焦元素。
+ */
+const overlayFocusBack = new Map(); // overlayId -> 打开时的 document.activeElement
+function openOverlay(id, { focus = null } = {}) {
+  const overlay = $(id);
+  if (!overlay) return;
+  if (!overlay.classList.contains('hidden')) return; // 已打开：不重复绑定监听
+  overlayFocusBack.set(id, document.activeElement);
+  overlay.classList.remove('hidden');
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  const pick =
+    (typeof focus === 'string' ? overlay.querySelector(focus) : focus) ||
+    overlay.querySelector('[data-autofocus]') ||
+    overlay.querySelector('.btn-secondary, .btn-danger-soft') ||
+    overlay.querySelector('button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])');
+  setTimeout(() => { if (pick?.focus) pick.focus(); }, 30);
+  const onKey = (ev) => {
+    if (ev.key === 'Escape' && !overlay.classList.contains('hidden')) {
+      ev.stopPropagation();
+      closeOverlay(id);
+    }
+  };
+  overlay._escHandler = onKey;
+  document.addEventListener('keydown', onKey);
+}
+function closeOverlay(id) {
+  const overlay = $(id);
+  if (!overlay) return;
+  if (overlay._escHandler) {
+    document.removeEventListener('keydown', overlay._escHandler);
+    overlay._escHandler = null;
+  }
+  overlay.classList.add('hidden');
+  const back = overlayFocusBack.get(id);
+  overlayFocusBack.delete(id);
+  if (back && document.contains(back) && typeof back.focus === 'function') setTimeout(() => back.focus(), 0);
+}
+
 /** 随机换 Emoji 头像：访客换自己的；设备主人换本机；管理员换当前选中设备 */
 async function randomizeAvatar() {
   const me = store.state.me || {};
@@ -992,11 +1033,23 @@ function renderDevices() {
     }
     info.appendChild(sub);
     node.appendChild(info);
-    node.onclick = () => {
+    const selectDeviceRow = () => {
       store.selectDevice(dev.deviceId);
       loadMessages(dev.deviceId);
       renderAll();
     };
+    node.onclick = selectDeviceRow;
+    // R8 键盘可达（ux #15）：Tab 可达、Enter/Space 选中、aria-selected 标记当前会话
+    node.tabIndex = 0;
+    node.setAttribute('role', 'button');
+    node.setAttribute('aria-selected', dev.deviceId === store.state.selectedDeviceId ? 'true' : 'false');
+    node.setAttribute('aria-label', `${dev.label || dev.name || dev.deviceId}，${dev.cached ? '缓存快照' : dev.online ? '在线' : '离线'}${isLocal ? '，本机' : ''}`);
+    node.addEventListener('keydown', (ev) => {
+      if ((ev.key === 'Enter' || ev.key === ' ') && !ev.repeat) {
+        ev.preventDefault();
+        selectDeviceRow();
+      }
+    });
     list.appendChild(node);
   }
 }
@@ -1290,14 +1343,14 @@ function renderPendingFiles() {
         renderComposerMode();
       };
       const delBtn = () => {
-        const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '移出待发列表', text: '✕' });
+        const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '移出待发列表', 'aria-label': '移出待发列表', text: '✕' });
         del.onclick = removeFromList;
         return del;
       };
       // 内联状态机：上传中 ⏳%+取消 / 失败 ⚠原因+重试+移除 / 待发 移除
       if (state?.status === 'uploading') {
         row.append(el('span', { class: 'msg-status pending', text: `⏳ ${state.pct}%` }));
-        const cancel = el('button', { class: 'icon-btn tiny', type: 'button', title: '取消上传', text: '⏹' });
+        const cancel = el('button', { class: 'icon-btn tiny', type: 'button', title: '取消上传', 'aria-label': '取消上传', text: '⏹' });
         cancel.onclick = () => {
           const xhr = activeUploads.get(f);
           if (xhr) xhr.abort();
@@ -1712,14 +1765,14 @@ function renderMessage(msg) {
   foot.append(el('span', { text: fmtTime(msg.ts) }), el('span', { text: who, title: msg.actor || '' }));
   // 离线手机的文本会先暂存：诚实标注「已暂存」，不伪装成已送达
   if (msg.data?.mobileStaged) foot.append(el('span', { class: 'delivery-queued', text: '🕘 已暂存，待手机查看' }));
-  const copy = el('button', { class: 'icon-btn tiny', type: 'button', title: '复制文本', text: '⧉' });
+  const copy = el('button', { class: 'icon-btn tiny', type: 'button', title: '复制文本', 'aria-label': '复制文本', text: '⧉' });
   copy.onclick = async () => {
     const ok = await copyText(msg.data?.text || '');
     toast(ok ? COPY.copyOk() : COPY.copyFailed, ok ? 'info' : 'error');
   };
   foot.appendChild(copy);
   if (deletable) {
-    const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条消息', text: '🗑' });
+    const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条消息', 'aria-label': '删除这条消息', text: '🗑' });
     del.onclick = () => deleteMessageRecord(msg);
     foot.appendChild(del);
   }
@@ -2676,12 +2729,12 @@ async function refreshServerStorage({ force = false } = {}) {
 
 // —— 本设备存储（R4 入口收进 ⚙️ 菜单；旧胶囊按钮若仍在也保留绑定）——
 const openDeviceStorage = async () => {
-  $('device-storage-overlay')?.classList.remove('hidden');
+  openOverlay('device-storage-overlay');
   await refreshDeviceStorage({ force: true });
 };
 $('btn-device-storage')?.addEventListener('click', openDeviceStorage);
 $('btn-device-storage-menu')?.addEventListener('click', openDeviceStorage);
-$('btn-device-storage-close')?.addEventListener('click', () => $('device-storage-overlay')?.classList.add('hidden'));
+$('btn-device-storage-close')?.addEventListener('click', () => closeOverlay('device-storage-overlay'));
 $('btn-device-storage-refresh')?.addEventListener('click', () => refreshDeviceStorage({ force: true }));
 
 // 快捷「清空」：清空聊天记录 + 释放服务端暂存（不动被控机本地文件）
@@ -2764,10 +2817,10 @@ $('btn-device-storage-clean')?.addEventListener('click', async () => {
 
 // —— 服务端全局占用指示条 / 概览弹窗 ——
 $('server-storage-bar').onclick = async () => {
-  $('server-storage-overlay').classList.remove('hidden');
+  openOverlay('server-storage-overlay');
   await refreshServerStorage({ force: true });
 };
-$('btn-server-storage-close').onclick = () => $('server-storage-overlay').classList.add('hidden');
+$('btn-server-storage-close').onclick = () => closeOverlay('server-storage-overlay');
 $('btn-server-storage-refresh').onclick = () => refreshServerStorage({ force: true });
 
 const serverCleanup = async (body, label) => {
@@ -2813,10 +2866,11 @@ function openFileDeleteModal(msg) {
     : store.state.isAdmin
       ? '同时删除被控机本地文件（设备离线或无落盘路径，暂不可用）'
       : '同时删除被控机本地文件（仅管理员可用）';
-  $('file-delete-overlay').classList.remove('hidden');
+  // R8：走统一助手（Esc 关闭 + 焦点管理；删除类弹窗聚焦「取消」防误确认）
+  openOverlay('file-delete-overlay', { focus: '#btn-file-del-cancel' });
 }
 const closeFileDeleteModal = () => {
-  $('file-delete-overlay').classList.add('hidden');
+  closeOverlay('file-delete-overlay');
   fdTargetMsg = null;
 };
 $('btn-file-del-close').onclick = closeFileDeleteModal;
@@ -2845,7 +2899,7 @@ let enableReceiveTimer = null;
 function openEnableReceive() {
   const overlay = $('enable-receive-overlay');
   if (!overlay) return;
-  overlay.classList.remove('hidden');
+  openOverlay('enable-receive-overlay');
   $('enable-receive-status').classList.add('hidden');
   $('enable-receive-desc').textContent = needsSelfRegister()
     ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。重新登记一次即可恢复收发。'
@@ -2872,7 +2926,7 @@ function openEnableReceive() {
 
 function closeEnableReceive() {
   clearInterval(enableReceiveTimer);
-  $('enable-receive-overlay')?.classList.add('hidden');
+  closeOverlay('enable-receive-overlay');
 }
 
 $('btn-enable-close').onclick = closeEnableReceive;
@@ -3042,7 +3096,8 @@ $('btn-rename-custom').onclick = async () => {
 // 弹窗点遮罩关闭（与原型 backdropClose 一致）
 for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-delete-overlay']) {
   $(id).addEventListener('click', (ev) => {
-    if (ev.target.id === id) $(id).classList.add('hidden');
+    // 点遮罩关闭也走统一助手：保证 Esc 监听被移除、焦点归还
+    if (ev.target.id === id) closeOverlay(id);
   });
 }
 
