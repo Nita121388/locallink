@@ -82,6 +82,10 @@ const LS_WORK_CACHE = 'locallink_work_cache';
 const LS_GATE_NAME = 'locallink_gate_name';
 
 export const isPersonal = () => store.state.serverInfo?.personal === true;
+
+/** 移动端视口判定（≤768px）：app.js 与 v2.js 统一用这一处（R5，避免各处 matchMedia 判定分叉） */
+const mobileViewportMq = window.matchMedia('(max-width: 767px)');
+export const isMobileViewport = () => mobileViewportMq.matches;
 export const isOwner = () => {
   const me = store.state.me;
   if (!me) return false;
@@ -1201,7 +1205,7 @@ export function handleSseEvent(name, payload) {
 function mountMobileNav() {
   if (document.body.dataset.v2MobileBound === '1') return;
   document.body.dataset.v2MobileBound = '1';
-  const mq = window.matchMedia('(max-width: 768px)');
+  const mq = mobileViewportMq; // 统一判定：见 isMobileViewport
   const bar = $('v2-tabbar');
 
   // 公司内网模式没有「审批」概念：隐藏审批 Tab，Tab 栏三等分（否则手机端没有设备/聊天入口）
@@ -1283,8 +1287,8 @@ function mountComposerResize() {
   if (!handle || !ta || handle.dataset.bound === '1') return;
   handle.dataset.bound = '1';
   const LS_KEY = 'locallink_composer_h';
-  const minH = () => (window.matchMedia('(max-width: 768px)').matches ? 44 : 38);
-  const maxH = () => Math.round(window.innerHeight * (window.matchMedia('(max-width: 768px)').matches ? 0.34 : 0.42));
+  const minH = () => (isMobileViewport() ? 44 : 38);
+  const maxH = () => Math.round(window.innerHeight * (isMobileViewport() ? 0.34 : 0.42));
 
   const saved = Number(localStorage.getItem(LS_KEY) || 0);
   if (saved > 0) ta.style.height = `${Math.min(Math.max(saved, minH()), maxH())}px`;

@@ -146,6 +146,24 @@ const SCENES = [
     })()`,
   },
   {
+    name: 'tablet-main',
+    viewport: { width: 768, height: 1024, mobile: false },
+    waitFor: `document.querySelectorAll('#device-list .device-item').length >= 2`,
+    setup: `true`,
+  },
+  {
+    name: 'mobile-composer',
+    viewport: MOBILE,
+    setup: `(async () => {
+      const items = document.querySelectorAll('#device-list .device-item');
+      if (items.length) items[0].click();
+      await new Promise(r => setTimeout(r, 400));
+      document.getElementById('composer-text')?.focus();
+      await new Promise(r => setTimeout(r, 400));
+      return true;
+    })()`,
+  },
+  {
     name: 'ssh-admin-dialog',
     viewport: DESKTOP,
     setup: `(async () => {

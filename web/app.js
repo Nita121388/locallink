@@ -1457,6 +1457,8 @@ function renderComposerMode() {
   }
   $('btn-quick-enable-exec')?.classList.add('hidden');
 
+  // 输入区提示按端适配（R5）：触屏不用键盘话术，桌面保留 Enter/Shift 快捷键提示
+  const touch = v2.isMobileViewport();
   $('composer-hint').textContent = store.state.readonly
     ? '📴 当前查看的是缓存快照，只能看历史；切回实时后才能发送'
     : isMobileDev
@@ -1464,15 +1466,15 @@ function renderComposerMode() {
     : blockedByPaused
       ? `这台设备是「${PRESENCE_NAMES.paused}」状态，收不到内容；需在它自己的页面上切到「${PRESENCE_NAMES['receive-only']}」`
       : isExec
-        ? '命令会在这台设备上执行 · Enter 执行 · Shift+Enter 换行'
+        ? (touch ? '命令会在这台设备上执行 · 点「执行」运行' : '命令会在这台设备上执行 · Enter 执行 · Shift+Enter 换行')
         : hasAttachments
-          ? 'Enter 发送（文字和附件一起发）· 继续拖入或粘贴可添加文件'
-          : 'Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送';
+          ? (touch ? '点发送（文字和附件一起发）· 可继续添加文件' : 'Enter 发送（文字和附件一起发）· 继续拖入或粘贴可添加文件')
+          : (touch ? '点「发送」即可 · 支持粘贴图片' : 'Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送');
   $('composer-text').placeholder = isExec
     ? mode === 'cmd'
       ? '输入 cmd 命令，例如 hostname & whoami'
       : '输入 PowerShell 脚本，例如 Get-Service AnyDoorAgent'
-    : '输入文字，或直接拖入 / 粘贴文件与图片…';
+    : (touch ? '输入文字，或粘贴文件与图片…' : '输入文字，或直接拖入 / 粘贴文件与图片…');
   $('btn-composer-send').textContent = isExec ? '执行' : '发送';
   renderSidebarActions();
 }
@@ -2988,6 +2990,12 @@ $('composer-text').addEventListener('keydown', (ev) => {
   }
 });
 $('composer-text').addEventListener('input', autoGrow);
+
+// 视口断点切换时刷新输入区提示（桌面↔触屏话术，R5）
+window.matchMedia('(max-width: 767px)').addEventListener?.('change', () => {
+  renderComposerMode();
+  autoGrow();
+});
 
 $('btn-composer-file').onclick = () => $('composer-file').click();
 $('btn-pick-files').onclick = () => $('composer-file').click();
