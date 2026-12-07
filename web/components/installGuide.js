@@ -5,7 +5,7 @@
  * 全部按钮式表达，避免长段说明文字。
  */
 import * as store from '../store.js';
-import { copyButton, copyText, el, escapeHtml, fmtDateTime, toast } from './ui.js';
+import { COPY, copyButton, copyText, el, escapeHtml, fmtDateTime, toast } from './ui.js';
 
 const PROMPT_TEMPLATES = [
   (label) => `用 locallink skill 看一下 ${label} 是否在线，并列出 capabilities`,
@@ -34,7 +34,7 @@ export function createInstallGuide({ api, refreshTokens }) {
     scopeBoxes[value] = box;
     scopesWrap.appendChild(el('label', { class: 'chip-check' }, [box, el('span', { text: label })]));
   }
-  const genBtn = el('button', { class: 'btn primary full', type: 'button', text: '生成 Token 并出安装命令' });
+  const genBtn = el('button', { class: 'btn-primary full', type: 'button', text: '生成 Token 并出安装命令' });
   step1.append(
     el('div', { class: 'guide-step-head' }, [el('span', { class: 'step-no', text: '1' }), el('h3', { text: '生成连接凭证' })]),
     nameInput,
@@ -46,8 +46,8 @@ export function createInstallGuide({ api, refreshTokens }) {
   const step2 = el('section', { class: 'guide-step hidden' });
   const platTabs = el('div', { class: 'segmented small' });
   const cmdBox = el('pre', { class: 'guide-cmd mono-text' });
-  const copyCmdBtn = el('button', { class: 'btn ghost small', type: 'button', text: '复制命令' });
-  const zipLink = el('a', { class: 'btn ghost small', href: '#', text: '下载 ZIP' });
+  const copyCmdBtn = el('button', { class: 'btn-ghost small', type: 'button', text: '复制命令' });
+  const zipLink = el('a', { class: 'btn-ghost small', href: '#', text: '下载 ZIP' });
   const expiry = el('div', { class: 'muted small-text' });
   let platform = 'win';
 
@@ -71,7 +71,7 @@ export function createInstallGuide({ api, refreshTokens }) {
   copyCmdBtn.onclick = async () => {
     const skill = store.state.skill;
     if (!skill) return;
-    toast((await copyText(platform === 'win' ? skill.psOneLiner : skill.shOneLiner)) ? '安装命令已复制' : '复制失败', 'info');
+    toast((await copyText(platform === 'win' ? skill.psOneLiner : skill.shOneLiner)) ? COPY.copyOk('安装命令') : COPY.copyFailed, 'info');
   };
   step2.append(
     el('div', { class: 'guide-step-head' }, [el('span', { class: 'step-no', text: '2' }), el('h3', { text: '本机安装命令' })]),
@@ -108,7 +108,7 @@ export function createInstallGuide({ api, refreshTokens }) {
       const item = el('button', { class: 'prompt-item', type: 'button' });
       item.append(el('span', { class: 'prompt-text', text }), el('span', { class: 'prompt-copy', text: '复制' }));
       item.onclick = async () => {
-        toast((await copyText(text)) ? '示例已复制，粘给本地 Agent 即可' : '复制失败', 'info');
+        toast((await copyText(text)) ? `${COPY.copyOk('示例')}，粘给本地 Agent 即可` : COPY.copyFailed, 'info');
       };
       promptList.appendChild(item);
     }
@@ -164,7 +164,7 @@ export function createInstallGuide({ api, refreshTokens }) {
       .map(([k]) => k);
     if (!scopes.length) return toast('至少勾选一个权限', 'error');
     genBtn.disabled = true;
-    genBtn.textContent = '生成中…';
+    genBtn.textContent = COPY.generating;
     try {
       const data = await api('/api/skills/provision', {
         method: 'POST',

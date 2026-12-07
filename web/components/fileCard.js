@@ -225,12 +225,12 @@ export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRem
   );
   const actions = el('div', { class: 'file-actions' });
   if (inbound && status === 'ready') {
-    const save = el('button', { class: 'btn ghost small', type: 'button', text: '保存到本机' });
+    const save = el('button', { class: 'btn-ghost small', type: 'button', text: '保存到本机' });
     save.onclick = () => onSave?.(d);
     actions.appendChild(save);
   }
   if (st.cls === 'uploading' && onCancel) {
-    const cancel = el('button', { class: 'btn ghost small danger-text', type: 'button', text: '取消' });
+    const cancel = el('button', { class: 'btn-ghost small danger-text', type: 'button', text: '取消' });
     cancel.onclick = (ev) => {
       ev.stopPropagation();
       onCancel(msg, d);
@@ -310,12 +310,12 @@ export function renderTransferRow(t, { onSave, onCancel }) {
 
   const actions = el('div', { class: 'transfer-actions' });
   if (t.direction === 'download' && t.status === 'ready') {
-    const save = el('button', { class: 'btn ghost small', type: 'button', text: '保存' });
+    const save = el('button', { class: 'btn-ghost small', type: 'button', text: '保存' });
     save.onclick = () => onSave?.(t);
     actions.appendChild(save);
   }
   if (['staging', 'transferring', 'pending'].includes(t.status)) {
-    const cancel = el('button', { class: 'btn ghost small danger-text', type: 'button', text: '取消' });
+    const cancel = el('button', { class: 'btn-ghost small danger-text', type: 'button', text: '取消' });
     cancel.onclick = async () => {
       const ok = await onCancel?.(t);
       toast(ok ? '已请求取消' : '取消失败', ok ? 'info' : 'error');

@@ -5,7 +5,7 @@
  * 输出里命中敏感模式（token/密码/密钥）的行显示时打码，需点「👁」才看原文。
  * 动作：复制命令、复制输出、重跑（执行中禁用）、折叠切换。
  */
-import { copyText, el, escapeHtml, fmtTime, toast } from './ui.js';
+import { COPY, copyText, el, escapeHtml, fmtTime, toast } from './ui.js';
 
 // 敏感输出打码（G6：命令输出里常见 token/密码/密钥，默认不可见）
 const SENSITIVE_LINE = /(token|passw|secret|api[_-]?key)/i;
@@ -76,13 +76,13 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
   const copyCmd = el('button', { class: 'icon-btn', type: 'button', title: '复制命令', text: '⧉' });
   copyCmd.onclick = async (ev) => {
     ev.stopPropagation();
-    toast((await copyText(d.script || '')) ? '命令已复制' : '复制失败', 'info');
+    toast((await copyText(d.script || '')) ? COPY.copyOk('命令') : COPY.copyFailed, 'info');
   };
   const copyOut = el('button', { class: 'icon-btn', type: 'button', title: '复制输出', text: '⤓' });
   copyOut.onclick = async (ev) => {
     ev.stopPropagation();
     const text = [d.stdout, d.stderr].filter(Boolean).join('\n');
-    toast((await copyText(text)) ? '输出已复制' : '复制失败', 'info');
+    toast((await copyText(text)) ? COPY.copyOk('输出') : COPY.copyFailed, 'info');
   };
   const rerun = el('button', { class: 'icon-btn', type: 'button', title: '重跑', text: '↻' });
   // G3：执行中的命令不可重跑（避免并发重复执行高危命令）

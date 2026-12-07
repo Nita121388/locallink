@@ -12,6 +12,19 @@ export const escapeHtml = (s) =>
 
 export const $ = (id) => document.getElementById(id);
 
+/**
+ * 全库统一文案（R2 copy-map 集中化，R7 落地）。
+ * 新增/修改用户可见文案前先查 docs/polish/research/copy-map.md，避免再造重复。
+ */
+export const COPY = {
+  pickDevice: '请先在左侧选择一台设备',
+  readonlySend: '当前是缓存快照，发送不了：切回实时设备网后再发',
+  emptyTransfers: '还没有传输记录：发文件后会在这里显示进度和结果',
+  generating: '生成中…',
+  copyFailed: '复制失败：请手动选中文本复制',
+  copyOk: (what = '') => (what ? `${what}已复制` : '已复制'),
+};
+
 export function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -94,14 +107,14 @@ export function toast(message, type = 'info') {
 }
 
 /** 复制按钮：点击后短暂显示「已复制」 */
-export function copyButton(getText, label = '复制', className = 'btn ghost small') {
+export function copyButton(getText, label = '复制', className = 'btn-ghost small') {
   const btn = el('button', { class: className, type: 'button', text: label });
   btn.onclick = async (ev) => {
     ev.stopPropagation();
     const text = typeof getText === 'function' ? await getText() : getText;
     const ok = await copyText(text ?? '');
     const prev = btn.textContent;
-    btn.textContent = ok ? '已复制' : '复制失败';
+    btn.textContent = ok ? COPY.copyOk() : COPY.copyFailed;
     setTimeout(() => {
       btn.textContent = prev;
     }, 1200);

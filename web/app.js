@@ -12,6 +12,7 @@ import { createInstallGuide } from './components/installGuide.js';
 import * as v2 from './v2.js';
 import {
   $,
+  COPY,
   copyButton,
   copyText,
   el,
@@ -57,12 +58,6 @@ export async function api(url, opts = {}) {
 // ---------------------------------------------------------------- 文案常量 + 友好错误（三段式）
 
 /** 反复出现的固定文案：同一句话只写一次，改一处全站生效 */
-const COPY = {
-  pickDevice: '请先在左侧选择一台设备',
-  readonlySend: '当前是缓存快照，发送不了：切回实时设备网后再发',
-  emptyTransfers: '还没有传输记录：发文件后会在这里显示进度和结果',
-};
-
 /** 底层错误 → {原因, 下一步}，供三段式错误文案使用 */
 function classifyError(err) {
   const m = String(err?.message || err || '').trim();
@@ -201,7 +196,7 @@ async function renewSshChallenge() {
   const cmd = $('ssh-command');
   status.className = 'ssh-status';
   status.textContent = '⏳ 正在生成一次性校验码…';
-  cmd.textContent = '生成中…';
+  cmd.textContent = COPY.generating;
   try {
     const data = await api('/api/auth/ssh-challenge', { method: 'POST', body: JSON.stringify({}) });
     sshState = { challengeId: data.challengeId, expiresAt: data.expiresAt, lastPoll: 0, timer: null };
@@ -251,7 +246,7 @@ async function renewSshChallenge() {
 $('btn-ssh-admin').onclick = () => startSshAuth();
 $('btn-ssh-copy').onclick = async () => {
   const ok = await copyText($('ssh-command').textContent);
-  toast(ok ? '已复制 SSH 认证命令，粘到终端回车即可' : '复制失败，请手动选中复制', ok ? 'info' : 'error');
+  toast(ok ? `${COPY.copyOk('SSH 认证命令')}，粘到终端回车即可` : COPY.copyFailed, ok ? 'info' : 'error');
 };
 $('btn-ssh-renew').onclick = () => renewSshChallenge();
 $('btn-ssh-close').onclick = closeSshAuth;
@@ -864,7 +859,7 @@ function showNameCard(sender, ev) {
   }
   if (isGuest && store.state.isAdmin) {
     const actions = el('div', { class: 'name-card-actions' });
-    const block = el('button', { class: 'btn danger small', type: 'button', text: '阻止此人' });
+    const block = el('button', { class: 'btn-danger small', type: 'button', text: '阻止此人' });
     block.onclick = async () => {
       const dev = store.selectedDevice();
       if (!dev) return;
@@ -1718,7 +1713,10 @@ function renderMessage(msg) {
   // 离线手机的文本会先暂存：诚实标注「已暂存」，不伪装成已送达
   if (msg.data?.mobileStaged) foot.append(el('span', { class: 'delivery-queued', text: '🕘 已暂存，待手机查看' }));
   const copy = el('button', { class: 'icon-btn tiny', type: 'button', title: '复制文本', text: '⧉' });
-  copy.onclick = async () => toast((await copyText(msg.data?.text || '')) ? '已复制' : '复制失败', 'info');
+  copy.onclick = async () => {
+    const ok = await copyText(msg.data?.text || '');
+    toast(ok ? COPY.copyOk() : COPY.copyFailed, ok ? 'info' : 'error');
+  };
   foot.appendChild(copy);
   if (deletable) {
     const del = el('button', { class: 'icon-btn tiny', type: 'button', title: '删除这条消息', text: '🗑' });
@@ -2292,7 +2290,9 @@ function bindNotionTable() {
   $('v2-bulk-copy')?.addEventListener('click', () => {
     const dev = store.selectedDevice();
     const paths = [...browseSelected].map((n) => joinRemote(store.state.browsePath, n));
-    copyText(paths.join(String.fromCharCode(10)), `已复制 ${paths.length} 个路径`).catch(() => {});
+    copyText(paths.join(String.fromCharCode(10)))
+      .then((ok) => toast(ok ? COPY.copyOk(`${paths.length} 个路径`) : COPY.copyFailed, ok ? 'info' : 'error'))
+      .catch(() => {});
     void dev;
   });
   $('v2-bulk-download')?.addEventListener('click', async () => {
@@ -2889,7 +2889,7 @@ $('btn-enable-download').onclick = async () => {
   const status = $('enable-receive-status');
   btn.disabled = true;
   const prev = btn.textContent;
-  btn.textContent = '生成中…';
+  btn.textContent = COPY.generating;
   try {
     // 一台机器只要一个身份：先探测本机 Agent，把自证信息带给服务端；已有登记会被 409 拒绝
     const identities = await probeLocalAgents();
