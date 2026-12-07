@@ -930,7 +930,12 @@ function renderDevices() {
   // 用户可手动在左侧列表隐藏「本机」（不影响功能，只影响列表展示）
   const devices = store.state.hideSelf ? allDevices.filter((d) => !store.isLocalDevice(d)) : allDevices;
   const onlineCount = devices.filter((d) => d.online).length;
-  if ($('device-count')) $('device-count').textContent = `${onlineCount}/${devices.length}`;
+  // 侧栏计数只报「几台在线」，不报分数（分数是运维视角，用户只关心现在谁能收）
+  if ($('device-count')) {
+    $('device-count').textContent = onlineCount === devices.length
+      ? `${devices.length} 台在线`
+      : `${onlineCount}/${devices.length} 台在线`;
+  }
   if (!devices.length) {
     // 空态只给一个动作：能接入就接入，不能就告诉用户下一步去哪（不再堆解释文字）
     const empty = el('div', { class: 'muted small-text pad' }, [el('div', { text: '还没有设备' })]);
@@ -1236,14 +1241,17 @@ async function setPresence(mode) {
 
 /** 左侧列表动作：＋「让这台电脑能被发内容」、🙈 手动隐藏/显示本机 */
 function renderSidebarActions() {
-  const addBtn = $('btn-add-self');
+  const addBtn = $('btn-add-self'); // R4 侧栏入口合并后可能已删除：null 安全
   const toggleBtn = $('btn-toggle-self-visible');
-  if (!addBtn || !toggleBtn) return;
+  if (!toggleBtn) return;
   const selfDev = store.state.loopbackDeviceId ? store.deviceById(store.state.loopbackDeviceId) : null;
-  // ＋：本机还没有身份（访客，或装了组件但服务端没记录）时出现
+  // 本机还没有身份（访客，或装了组件但服务端没记录）时，「让这台电脑加入」入口出现
   const needSelf = !store.state.loopbackDeviceId;
-  addBtn.classList.toggle('hidden', !needSelf);
-  addBtn.title = needsSelfRegister() ? '重新登记本机（服务端没有这台设备的记录）' : '让这台电脑也能被发内容（一次性安装本机组件）';
+  // ＋：R4 侧栏入口合并后可能已删除（null 安全）
+  if (addBtn) {
+    addBtn.classList.toggle('hidden', !needSelf);
+    addBtn.title = needsSelfRegister() ? '重新登记本机（服务端没有这台设备的记录）' : '让这台电脑也能被发内容（一次性安装本机组件）';
+  }
   // 🙈：本机已有身份时，用户可手动在列表里隐藏/显示它
   toggleBtn.classList.toggle('hidden', !selfDev);
   toggleBtn.textContent = store.state.hideSelf ? '👁️' : '🙈';
@@ -1536,15 +1544,22 @@ function renderParticipants(messages) {
   if (my && !seen.has(my)) {
     seen.set(my, { id: my, name: me.deviceLabel || me.displayName || '我', avatar: me.avatar || null, trust: me.actorKind || 'device' });
   }
-  if (!seen.size) return;
+  // 单成员（只有我自己）时整行隐藏：「参与者」暗示群聊，1:1 会话不需要它
+  if (seen.size <= 1) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
   bar.appendChild(el('span', { class: 'muted', text: '参与者' }));
   const list = [...seen.values()].sort((a, b) => (a.id === my ? -1 : b.id === my ? 1 : 0));
   for (const s of list.slice(0, 12)) {
     const isMe = s.id === my;
     const chip = el('span', { class: `participant-chip${isMe ? ' me' : ''}` });
     chip.append(avatarNode(s.avatar, { clickable: true, sender: s }));
+    // 我的 chip：只标「我」，不再重复显示自己的设备名
     if (isMe) chip.append(el('span', { class: 'me-tag', text: '我' }));
-    chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
+    else chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
     bar.appendChild(chip);
   }
 }
@@ -2492,16 +2507,21 @@ function renderDeviceStorageModal(data) {
 }
 
 async function refreshDeviceStorage({ force = false } = {}) {
+  // 存储占用入口已收进 ⚙️ 菜单（R4：删除了设备头下方的独立横条），胶囊可能不存在
   const pillBtn = $('btn-device-storage');
+  const menuBtn = $('btn-device-storage-menu');
   const clearBtn = $('btn-clear-device');
   const dev = store.selectedDevice();
   const isGuest = store.state.me?.actorKind === 'guest';
-  if (!dev || isGuest || !pillBtn) {
+  const anyEntry = pillBtn || menuBtn;
+  if (!dev || isGuest || !anyEntry) {
     if (pillBtn) pillBtn.classList.add('hidden');
+    if (menuBtn) menuBtn.classList.add('hidden');
     if (clearBtn) clearBtn.classList.add('hidden');
     return;
   }
-  pillBtn.classList.remove('hidden');
+  if (menuBtn) menuBtn.classList.remove('hidden');
+  if (pillBtn) pillBtn.classList.remove('hidden');
   if (clearBtn) clearBtn.classList.toggle('hidden', !store.state.isAdmin);
   try {
     const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/storage`);
@@ -2509,12 +2529,18 @@ async function refreshDeviceStorage({ force = false } = {}) {
     const s = data.server || {};
     const serverBytes = (s.messageBytes || 0) + (s.stagingBytes || 0);
     const a = data.agent || {};
-    pillBtn.textContent = a.available
-      ? `💾 本机 ${fmtBytes(a.totalBytes || 0)} · 服务端 ${fmtBytes(serverBytes)}`
-      : `💾 服务端 ${fmtBytes(serverBytes)}（本机离线）`;
+    // 菜单入口的按钮文案即占用摘要；旧胶囊（若保留）同步
+    const summary = a.available
+      ? `本机 ${fmtBytes(a.totalBytes || 0)} · 服务端 ${fmtBytes(serverBytes)}`
+      : `服务端 ${fmtBytes(serverBytes)}（本机离线）`;
+    if (pillBtn) pillBtn.textContent = `💾 ${summary}`;
+    if (menuBtn) {
+      const sub = menuBtn.querySelector('.settings-item-sub');
+      if (sub) sub.textContent = summary;
+    }
     renderDeviceStorageModal(store.state.deviceStorage);
   } catch {
-    pillBtn.textContent = '💾 占用未知';
+    if (pillBtn) pillBtn.textContent = '💾 占用未知';
   }
 }
 
@@ -2581,13 +2607,15 @@ async function refreshServerStorage({ force = false } = {}) {
   }
 }
 
-// —— 本设备存储胶囊 / 清理弹窗 ——
-$('btn-device-storage').onclick = async () => {
-  $('device-storage-overlay').classList.remove('hidden');
+// —— 本设备存储（R4 入口收进 ⚙️ 菜单；旧胶囊按钮若仍在也保留绑定）——
+const openDeviceStorage = async () => {
+  $('device-storage-overlay')?.classList.remove('hidden');
   await refreshDeviceStorage({ force: true });
 };
-$('btn-device-storage-close').onclick = () => $('device-storage-overlay').classList.add('hidden');
-$('btn-device-storage-refresh').onclick = () => refreshDeviceStorage({ force: true });
+$('btn-device-storage')?.addEventListener('click', openDeviceStorage);
+$('btn-device-storage-menu')?.addEventListener('click', openDeviceStorage);
+$('btn-device-storage-close')?.addEventListener('click', () => $('device-storage-overlay')?.classList.add('hidden'));
+$('btn-device-storage-refresh')?.addEventListener('click', () => refreshDeviceStorage({ force: true }));
 
 // 快捷「清空」：清空聊天记录 + 释放服务端暂存（不动被控机本地文件）
 $('btn-clear-device').onclick = async () => {
@@ -2614,7 +2642,7 @@ $('btn-clear-device').onclick = async () => {
 };
 
 // 「执行清理」：清空聊天记录 / 释放暂存 / 清理 guests / 清空 inbox（分步组合）
-$('btn-device-storage-clean').onclick = async () => {
+$('btn-device-storage-clean')?.addEventListener('click', async () => {
   const dev = store.selectedDevice();
   if (!dev) return;
   const clearMsgs = $('ds-clean-messages').checked;
@@ -2665,7 +2693,7 @@ $('btn-device-storage-clean').onclick = async () => {
   } catch (err) {
     toast(friendlyError('清理数据', err), 'error');
   }
-};
+});
 
 // —— 服务端全局占用指示条 / 概览弹窗 ——
 $('server-storage-bar').onclick = async () => {
@@ -2983,8 +3011,8 @@ $('composer-file').onchange = () => {
   $('composer-file').value = '';
 };
 
-// ＋ 让这台电脑也能被发内容（访客打开一次性安装引导）
-$('btn-add-self').onclick = () => openEnableReceive();
+// ＋ 让这台电脑也能被发内容（访客打开一次性安装引导；R4 侧栏入口合并后按钮可能不存在）
+$('btn-add-self')?.addEventListener('click', () => openEnableReceive());
 // 访客入口（侧栏底部显式按钮）：同一个安装引导
 $('btn-guest-join').onclick = () => openEnableReceive();
 // 🙈 手动隐藏/显示「本机」

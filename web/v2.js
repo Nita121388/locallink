@@ -1108,6 +1108,21 @@ export function platformLabel(platform) {
 
 /** 设备行补充：平台微标 + 状态标签（📴 缓存快照 / 💤 休眠可唤醒 / 📱 手机·可收发） */
 export function decorateDeviceRow(dev, topNode) {
+  // 多设备网时设备行带归属网徽标（R4：单网不显示，避免噪音）；当前列表即当前网，如实标注
+  try {
+    const envs = readEnvs();
+    if (envs.length > 1) {
+      const cur = envs.find((e) => e.id === env) || envs[0];
+      if (cur && cur.icon) {
+        topNode.insertBefore(
+          el('span', { class: 'micro-tag micro-net', text: cur.icon, title: `设备网：${cur.label}` }),
+          topNode.firstChild
+        );
+      }
+    }
+  } catch {
+    // 读不到环境清单就不显示（宁缺勿假）
+  }
   // 离线只读（缓存快照）：优先说明「这是本机快照，当前不在该网」，不叠加实时平台/休眠标签，
   // 避免出现「本机 + 离线」这种自相矛盾的呈现（G8）
   if (dev.cached) {

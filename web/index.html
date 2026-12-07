@@ -44,6 +44,14 @@
           <div class="settings-divider"></div>
           <div class="settings-section">
             <button id="btn-remove-self" class="settings-item hidden" type="button">🧹 移除本机组件</button>
+            <button id="btn-device-storage-menu" class="settings-item hidden" type="button">
+              <span class="settings-item-title">💾 存储占用</span>
+              <span class="settings-item-sub">这台电脑与服务器的已用空间</span>
+            </button>
+            <button id="btn-clear-device" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🧹 清空这台设备的记录</span>
+              <span class="settings-item-sub">删除聊天记录与服务端暂存（管理员）</span>
+            </button>
           </div>
           <div class="settings-divider"></div>
           <div class="settings-section">
@@ -92,12 +100,14 @@
       <div id="v2-env-switch" class="env-box hidden"></div>
       <!-- v2-personal:end -->
       <div class="sidebar-head">
-        <span class="sidebar-title">在线设备 (<span id="device-count">0</span>)</span>
+        <div class="sidebar-title-group">
+          <span class="sidebar-title">我的设备网</span>
+          <span id="device-count" class="sidebar-member-count">0 台在线</span>
+        </div>
         <div class="sidebar-head-actions">
           <!-- v2-personal:begin -->
-          <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="接入新设备" type="button">➕</button>
+          <button id="v2-sidebar-add" class="btn btn-ghost small hidden" title="添加设备（生成安装包发给另一台电脑）" type="button">➕</button>
           <!-- v2-personal:end -->
-          <button id="btn-add-self" class="btn btn-ghost small hidden" title="让这台电脑也能收（装一次本机组件）">＋</button>
           <button id="btn-toggle-self-visible" class="btn btn-ghost small hidden" title="在本机列表隐藏/显示本机">🙈</button>
           <button id="btn-refresh-devices" class="btn btn-ghost small" title="刷新设备列表">🔄</button>
         </div>
@@ -105,7 +115,7 @@
       <div id="device-list" class="device-list"></div>
       <div class="sidebar-foot">
         <!-- 访客入口：本机还没在这台服务器登记时显示，点击走「让这台电脑能收发」安装引导 -->
-        <button id="btn-guest-join" class="btn btn-primary small guest-join-cta hidden" type="button">🛡️ 让这台电脑加入</button>
+        <button id="btn-guest-join" class="btn btn-primary small guest-join-cta hidden" type="button" title="本机还没登记：一次性安装本机组件，让这台电脑也能收内容；服务端记录丢失时也可在这里重新登记">🛡️ 让这台电脑加入</button>
         <button id="server-storage-bar" class="server-storage-bar hidden" type="button" title="服务端交互数据概览与清理"></button>
         <div id="client-ip" class="muted small-text"></div>
       </div>
@@ -121,7 +131,7 @@
       <div id="no-device-hint" class="empty-state">
         <h3>还没有设备</h3>
         <p class="muted small-text">设备加入这个网后，可以在这里互相收发文件、文本和命令。</p>
-        <button class="btn btn-primary" type="button" onclick="(document.getElementById('v2-sidebar-add') || document.getElementById('btn-guest-join') || document.getElementById('btn-add-self'))?.click()">➕ 添加设备</button>
+        <button class="btn btn-primary" type="button" onclick="(document.getElementById('v2-sidebar-add') || document.getElementById('btn-guest-join'))?.click()">➕ 添加设备</button>
       </div>
 
       <div id="device-view" class="device-view hidden">
@@ -147,13 +157,6 @@
             <div id="presence-switch" class="hidden"></div>
             <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「可收发」（安全阀，不能替对方开启执行）">关闭执行</button>
             <button id="btn-remove-device" class="btn btn-danger small hidden">移除设备</button>
-          </div>
-        </div>
-
-        <div class="device-meta-row">
-          <div class="meta-actions">
-            <button id="btn-device-storage" class="storage-capsule hidden" type="button" title="本设备交互数据占用与清理">💾</button>
-            <button id="btn-clear-device" class="btn btn-ghost small hidden" type="button" title="清空本设备聊天框与服务端暂存">🧹 清空</button>
           </div>
         </div>
 
