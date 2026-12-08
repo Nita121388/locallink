@@ -25,6 +25,7 @@
       <button id="v2-approval-bell" class="btn-icon-text hidden" title="待审批的新设备"><span class="btn-ico">🔔</span><span class="btn-label">审批</span><span id="v2-approval-badge" class="red-badge hidden">0</span></button>
       <!-- v2-personal:end -->
       <button id="btn-toggle-guide" class="btn-icon-text admin-only hidden" title="AI Skill 安装引导">🤖 AI / CLI 工具</button>
+      <div id="version-badge" class="ver-badge"></div>
       <div class="settings-wrap">
         <button id="btn-settings" class="btn-icon-text" title="设置与信息" aria-label="设置与信息">⚙️</button>
         <div id="settings-menu" class="settings-menu hidden">
@@ -154,6 +155,7 @@
             <button id="v2-wake-btn" class="btn btn-secondary small hidden" type="button" title="向同网常开设备发唤醒包">⚡ 一键唤醒</button>
             <!-- v2-personal:end -->
             <div id="view-switch"></div>
+            <div id="trust-switch" class="hidden" title="全信任：在这台设备上执行命令不再确认（仅影响你这边，不会越过对方的接单状态）"></div>
             <div id="presence-switch" class="hidden"></div>
             <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「可收发」（安全阀，不能替对方开启执行）">关闭执行</button>
             <button id="btn-remove-device" class="btn btn-danger small hidden">移除设备</button>
@@ -481,11 +483,14 @@
       <p style="margin:0;">命令将在 <strong id="exec-confirm-device">—</strong> 上执行：</p>
       <pre id="exec-confirm-cmd" class="exec-confirm-cmd">—</pre>
       <div id="exec-confirm-risk" class="exec-risk-badge hidden">⚠ 高危命令：可能删除文件或关闭设备，请确认无误</div>
-      <label class="check-row"><input id="exec-confirm-remember" type="checkbox" /><div><strong>5 分钟内相同命令不再询问</strong><div class="check-sub">只对当前这次打开的页面生效，刷新即失效</div></div></label>
+      <label class="check-row"><input id="exec-confirm-remember" type="checkbox" /><div><strong>仅高危命令会弹这个确认，5 分钟内相同命令不再询问</strong><div class="check-sub">只对当前这次打开的页面生效，刷新即失效</div></div></label>
     </div>
-    <div class="modal-foot">
-      <button id="exec-confirm-cancel" class="btn btn-secondary small" type="button">取消</button>
-      <button id="exec-confirm-go" class="btn btn-primary small" type="button">执行</button>
+    <div class="modal-foot modal-foot-split">
+      <button id="exec-confirm-trust" class="btn btn-ghost small" type="button" title="这台设备以后执行任何命令都不再确认（可在设备头部随时切回安全模式）">⚡ 信任这台设备，不再询问</button>
+      <span class="modal-foot-actions">
+        <button id="exec-confirm-cancel" class="btn btn-secondary small" type="button">取消</button>
+        <button id="exec-confirm-go" class="btn btn-primary small" type="button">执行</button>
+      </span>
     </div>
   </div>
 </div>

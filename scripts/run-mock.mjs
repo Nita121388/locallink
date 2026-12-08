@@ -12,6 +12,9 @@
  *   node scripts/run-mock.mjs --port 8200    # 换端口
  *   node scripts/run-mock.mjs --fresh        # 重建证书与配置（凭证会轮换）
  *   node scripts/run-mock.mjs --no-open      # 不自动开浏览器
+ *   node scripts/run-mock.mjs --bare        # 初始状态：只有服务端、0 台设备、不播种数据
+ *   node scripts/run-mock.mjs --reset       # 清空演示数据后重新播种（设备保持在线）
+ *   node scripts/run-mock.mjs --fresh       # 重建证书与配置（凭证轮换，等于重装）
  *
  * 产物全部落在 <项目根>/tmp/mock/，不污染仓库（该目录已被 .gitignore 忽略）。
  */
@@ -40,10 +43,19 @@ const flagValue = (f, d) => {
 };
 
 const PORT = Number(flagValue('--port', process.env.LOCALLINK_PORT || 8100));
-const WITH_AGENT = !has('--no-agent');
+const BARE = has('--bare'); // 初始状态：只有服务端，0 台设备，不播种（看「还没有设备 + 添加设备」）
+const WITH_AGENT = !BARE && !has('--no-agent');
 const OPEN_BROWSER = !has('--no-open');
-const FRESH = has('--fresh');
+const FRESH = has('--fresh'); // 重建证书与配置（凭证轮换）
+const RESET = has('--reset') || BARE; // 清空演示数据（消息/传输/收件箱）后重新开始
 const BASE_URL = `https://127.0.0.1:${PORT}`;
+const WITH_SEED = !has('--no-seed');
+// 两台模拟设备：固定 deviceId 让每次演示的设备名/数据稳定可复现
+const EXTRA_DEVICES = [
+  // presence: 让演示里有第二台「允许远程」的设备（否则只有本机能开 available，演示看不到跨设备执行）
+  { deviceId: 'demo-workstation-0001', label: '演示工作站', token: 'mock-extra-token-workstation', presence: 'available' },
+  { deviceId: 'demo-laptop-0002', label: '演示笔记本', token: 'mock-extra-token-laptop', presence: 'receive-only' },
+];
 
 const log = (msg) => console.log(`[mock] ${msg}`);
 const warn = (msg) => console.warn(`[mock] ${msg}`);
@@ -173,6 +185,20 @@ function ensureConfig() {
   if (!FRESH && fs.existsSync(CONFIG_PATH)) {
     const existing = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
     if (existing.devices?.[0]?.deviceId && existing.__demoDeviceToken) {
+      // 老配置可能没有模拟设备：补齐（不改既有 deviceId/证书，避免凭证轮换）
+      if (!Array.isArray(existing.__demoExtras) || !existing.__demoExtras.length) {
+        existing.__demoExtras = EXTRA_DEVICES.map((d) => ({ deviceId: d.deviceId, label: d.label, token: d.token }));
+        existing.devices = [
+          ...(existing.devices || []),
+          ...EXTRA_DEVICES.filter((d) => !(existing.devices || []).some((x) => x.deviceId === d.deviceId)).map((d) => ({
+            deviceId: d.deviceId,
+            label: d.label,
+            tokenSha256: sha256Hex(d.token),
+          })),
+        ];
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+        log('已为旧配置补齐两台模拟设备');
+      }
       log(`复用已有配置: ${CONFIG_PATH}`);
       return existing;
     }
@@ -207,7 +233,13 @@ function ensureConfig() {
       },
     },
     apiTokens: [{ name: 'cli-demo', tokenSha256: sha256Hex(apiToken), scopes: ['read', 'transfer', 'exec', 'admin'] }],
-    devices: [{ deviceId, label: 'MOCK-DEMO', tokenSha256: sha256Hex(deviceToken) }],
+    devices: [
+      { deviceId, label: 'MOCK-DEMO', tokenSha256: sha256Hex(deviceToken) },
+      // 两台模拟设备（agent-node 进程）演示「我的设备网」多设备切换
+      ...EXTRA_DEVICES.map((d) => ({ deviceId: d.deviceId, label: d.label, tokenSha256: sha256Hex(d.token) })),
+    ],
+    // demo 专用：模拟设备的明文 token（Agent 需要自证身份）
+    __demoExtras: EXTRA_DEVICES.map((d) => ({ deviceId: d.deviceId, label: d.label, token: d.token })),
     // demo 专用字段：方便脚本把明文凭证交给 Agent 与 CLI（真实部署不会这样存）
     __demoDeviceToken: deviceToken,
     __demoApiToken: apiToken,
@@ -322,6 +354,12 @@ async function main() {
     return;
   }
 
+  if (RESET) {
+    for (const rel of ['data', 'agent/inbox', 'dev-0', 'dev-1']) {
+      fs.rmSync(path.join(MOCK_DIR, rel), { recursive: true, force: true });
+    }
+    log('已清空演示数据（消息/传输/收件箱），本次为「首次使用」状态');
+  }
   ensureCerts();
   const config = ensureConfig();
   ensureAgentConfig(config);
@@ -399,6 +437,80 @@ async function main() {
     }
   }
 
+  // 两台模拟设备（agent-node 进程）：让「我的设备网」有多台设备可切
+  if (WITH_AGENT && fs.existsSync(path.join(ROOT, 'agent-node', 'src', 'index.js'))) {
+    const extras = config.__demoExtras || [];
+    const fp = certFingerprint(path.join(CERT_DIR, 'server.crt'));
+    for (let i = 0; i < extras.length; i++) {
+      const ex = extras[i];
+      // 旧配置里的 __demoExtras 可能没有 presence 字段：以脚本内的常量定义为准
+      const preset = EXTRA_DEVICES.find((d) => d.deviceId === ex.deviceId);
+      const presence = (preset && preset.presence) || ex.presence || 'receive-only';
+      const dir = path.join(MOCK_DIR, `dev-${i}`, 'inbox');
+      fs.mkdirSync(dir, { recursive: true });
+      // 给模拟设备预置几个文件，文件列表视图才有内容
+      fs.mkdirSync(path.join(dir, 'documents'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'documents', '说明.txt'), `这是「${ex.label}」收件箱里的示例文件。\n`, 'utf8');
+      const cfgPath = path.join(MOCK_DIR, `dev-${i}.json`);
+      fs.writeFileSync(
+        cfgPath,
+        JSON.stringify(
+          {
+            serverWssUrl: `wss://127.0.0.1:${PORT}/agent`,
+            deviceId: ex.deviceId,
+            deviceToken: ex.token,
+            pinnedCertSha256: [fp],
+            inboxDir: dir.replace(/\\/g, '/'),
+            allowedRoots: [dir.replace(/\\/g, '/')],
+            logsDir: path.join(MOCK_DIR, `dev-${i}`, 'logs').replace(/\\/g, '/'),
+            maxConcurrentTransfers: 2,
+            // Agent 启动时的接单状态（演示：工作站=允许远程，笔记本=可收发）
+            presence,
+          },
+          null,
+          2
+        )
+      );
+      const proc = spawn(process.execPath, [path.join(ROOT, 'agent-node', 'src', 'index.js'), '--config', cfgPath], {
+        cwd: ROOT,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      children.push(proc);
+      proc.stdout.on('data', () => {});
+      proc.stderr.on('data', () => {});
+      proc.on('exit', (code) => {
+        if (!shuttingDown) warn(`模拟设备 ${ex.label} 退出 (code ${code})`);
+      });
+    }
+    // 等它们上线
+    const exDeadline = Date.now() + 12000;
+    while (Date.now() < exDeadline) {
+      await new Promise((r) => setTimeout(r, 400));
+      const j = await requestJson('/api/devices', { Authorization: `Bearer ${config.__demoApiToken}` });
+      const onlineIds = new Set((j?.devices || []).filter((d) => d.online).map((d) => d.deviceId));
+      if (extras.length && extras.every((e) => onlineIds.has(e.deviceId))) break;
+    }
+    const check = await requestJson('/api/devices', { Authorization: `Bearer ${config.__demoApiToken}` });
+    const onlineCount = (check?.devices || []).filter((d) => d.online).length;
+    log(`模拟设备就绪：共 ${onlineCount} 台在线`);
+  }
+
+  // 演示数据播种（文本/文件/命令/收缩箱目录），可用 --no-seed 跳过
+  if (WITH_SEED && WITH_AGENT) {
+    log('播种演示数据（双向文本 + 文件 + 命令）…');
+    await new Promise((resolve) => {
+      const seeder = spawn(process.execPath, [path.join(ROOT, 'scripts', 'seed-mock.mjs'), '--port', String(PORT)], {
+        cwd: ROOT,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const pipeS = (d) => process.stdout.write(d.toString('utf8').replace(/^/gm, '  | '));
+      seeder.stdout.on('data', pipeS);
+      seeder.stderr.on('data', pipeS);
+      seeder.on('exit', () => resolve());
+      seeder.on('error', () => resolve());
+    });
+  }
+
   printBanner(BASE_URL);
   if (OPEN_BROWSER) openBrowser(BASE_URL);
 }
@@ -410,7 +522,8 @@ function printBanner(url) {
   console.log(`  网页工作台 : ${url}`);
   console.log(`  API Token  : 见 ${path.relative(ROOT, CONFIG_PATH)} 的 __demoApiToken`);
   console.log(`  收件箱     : ${path.relative(ROOT, path.join(AGENT_DIR, 'inbox'))}`);
-  if (!WITH_AGENT) console.log(`  注意：--no-agent 模式下没有设备上线，页面为访客视角`);
+  if (!WITH_AGENT) console.log(`  初始状态   : 没有设备上线（页面为访客视角 + 「添加设备」空态）`);
+  console.log(`  提示       : 要恢复完整演示数据 → 重启时加 --reset；要全新凭证 → 加 --fresh`);
   console.log(`  按 Ctrl+C 退出并清理子进程`);
   console.log(`${line}\n`);
 }

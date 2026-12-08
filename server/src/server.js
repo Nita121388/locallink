@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -73,6 +74,49 @@ export function createServerApp(configPathArg) {
     } catch {
       return '';
     }
+  })();
+
+  /**
+   * 版本身份（右上角徽标数据源）：回答「我看到的这份代码是哪一版、新不新鲜」。
+   * 构建期：package.json 的 version；运行期：仓库 HEAD/分支/未提交数 + 启动时间。
+   * 任何一项拿不到都降级为空值，绝不抛异常（部署机上可能没有 git）。
+   */
+  const versionInfo = (() => {
+    const repoRoot = path.resolve(SERVER_ROOT, '..');
+    let version = '0.0.0';
+    for (const p of [path.join(SERVER_ROOT, 'package.json'), path.join(repoRoot, 'package.json')]) {
+      try {
+        const v = JSON.parse(fs.readFileSync(p, 'utf8')).version;
+        if (v) {
+          version = String(v);
+          break;
+        }
+      } catch {
+        /* 继续试下一个 */
+      }
+    }
+    const git = (args) => {
+      try {
+        const out = execFileSync('git', args, { cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 })
+          .toString('utf8')
+          .trim();
+        return out || null;
+      } catch {
+        return null;
+      }
+    };
+    const commit = git(['rev-parse', '--short', 'HEAD']);
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const dirtyOut = git(['status', '--porcelain']);
+    return {
+      version,
+      commit,
+      branch,
+      dirty: dirtyOut === null ? null : dirtyOut.split('\n').filter(Boolean).length,
+      startedAt: Date.now(),
+      node: process.version,
+      platform: `${process.platform}-${process.arch}`,
+    };
   })();
 
   const isOwnerSession = (authInfo) => {
@@ -700,6 +744,7 @@ export function createServerApp(configPathArg) {
       // 内网页「🏠 去我的云端」纯跳转地址（未配置时为空字符串）
       cloudOrigin: config.cloudOrigin || '',
       heartbeatSec: config.heartbeatSec,
+      versionInfo,
       time: Date.now(),
     });
   });
@@ -1948,6 +1993,17 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     const limit = Math.min(Math.max(Number(req.query.limit || 500), 1), 2000);
     try {
       const data = await hub.sendRpc(deviceId, 'file.list', { path: dirPath, pattern, limit });
+      // 过滤 Agent 内部文件（最新文本镜像 / 文本落盘 / 传输临时文件）：它们不是「设备上的文件」
+      // 放在服务端做，旧版 exe 不重新编译也能生效
+      if (Array.isArray(data?.entries)) {
+        data.entries = data.entries.filter(
+          (e) =>
+            e &&
+            !String(e.name || '').startsWith('.part.') &&
+            e.name !== '.inbox-latest.txt' &&
+            !/^text-\d{8}-?\d{0,6}\.txt$/.test(String(e.name || ''))
+        );
+      }
       res.json({ ok: true, data });
     } catch (err) {
       const status = err.code === 'E_DENY' ? 403 : err.code === 'E_OFFLINE' ? 503 : 400;

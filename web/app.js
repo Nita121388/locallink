@@ -10,6 +10,7 @@ import { renderExecCard } from './components/execCard.js';
 import { renderFileCard, renderTransferRow } from './components/fileCard.js';
 import { createInstallGuide } from './components/installGuide.js';
 import * as v2 from './v2.js';
+import { mountVersionBadge } from './components/versionBadge.js';
 import {
   $,
   COPY,
@@ -632,6 +633,8 @@ async function onLoggedIn(me) {
   ]);
   connectSse();
   renderAll();
+  // 右上角版本身份徽标（参考 tabshelf）：数据来自 /api/server/info 的 versionInfo
+  mountVersionBadge($('version-badge'), store.state.serverInfo?.versionInfo || null);
   // v2 扩展（个人公网模式挂载双环境/审批/接入新设备/移动端；局域网模式仅写公司本机快照）
   v2.initV2({ api, toast, loadMessages, renderAll, refreshDevices, refreshTokens });
   // 访客态时开启巡检：期间装好 Agent / Agent 上线，自动升级为设备管理员
@@ -1029,14 +1032,16 @@ function renderDevices() {
     info.appendChild(top);
 
     const sub = el('div', { class: 'device-preview' });
-    // 副标题只表达「这台设备现在能干什么」：能力细节与主机名收进 title 悬停提示，不再拼成长串被截断
+    // 副标题不与上方的接单标签（⚙ 允许远程 / 仅发送）说同一句话：
+    // 已有标签时改显示主机名；没有标签（即默认「可收发」）时才用文字补一句能力。
+    const hasPresenceTag = dev.online && ['available', 'paused'].includes(dev.presence || '');
     if (latest) {
       sub.textContent = summarize(latest);
     } else if (dev.cached) {
       // 缓存快照：不写「离线」，说明它只是不在当前设备网的快照
       sub.textContent = '快照 · 当前不在这个网';
     } else if (dev.online) {
-      sub.textContent = presenceSummary(dev);
+      sub.textContent = hasPresenceTag ? (dev.hostname ? `主机 ${dev.hostname}` : '在线 · 暂无消息') : presenceSummary(dev);
     } else {
       sub.textContent = '离线';
     }
@@ -1091,6 +1096,30 @@ let viewSwitchGuest = null;
 let modeSwitchEl = null;
 let modeSwitchGuest = null;
 let presenceSwitchEl = null;
+let trustSwitchEl = null;
+
+// ---------------------------------------------------------------- 全信任模式（按设备记忆）
+//
+// 目的：设备网内执行本来就是默认能力，不应每次弹窗。给「安全 / 全信任」一键开关：
+//   安全：普通命令直接执行，仅破坏性命令弹一次确认（默认）
+//   全信任：完全不弹，任何命令直接执行
+// 只影响「发起方浏览器这边」，**不会绕过目标设备的接单状态**（允许远程仍只能它本机开）。
+const TRUST_KEY = (deviceId) => `locallink.trust.${deviceId}`;
+function isTrusted(deviceId) {
+  try {
+    return localStorage.getItem(TRUST_KEY(deviceId)) === '1';
+  } catch {
+    return false;
+  }
+}
+function setTrusted(deviceId, on) {
+  try {
+    if (on) localStorage.setItem(TRUST_KEY(deviceId), '1');
+    else localStorage.removeItem(TRUST_KEY(deviceId));
+  } catch {
+    /* 隐私模式等不可用：仅本次会话不生效，不影响主流程 */
+  }
+}
 
 /** 输入模式：访客只有文本；设备主人/管理员可选文本 / PowerShell / CMD */
 function buildModeSwitch() {
@@ -1130,7 +1159,7 @@ function buildViewSwitch() {
     ? [{ value: 'chat', label: '💬 聊天' }]
     : [
         { value: 'chat', label: '💬 聊天' },
-        { value: 'list', label: '📁 文件列表' },
+        { value: 'list', label: '📁 列表' },
       ];
   if (isGuest && store.state.viewMode === 'list') store.setViewMode('chat');
   if (viewSwitchEl) viewSwitchEl.remove();
@@ -1249,6 +1278,33 @@ function renderWorkspaceHead() {
   const rm = $('btn-remove-device');
   rm.classList.toggle('hidden', dev.online);
 
+  // 全信任开关（按设备记忆）：只在「这台设备允许执行 + 在线 + 非缓存」时显示
+  // 设备自己没开「允许远程」时执行根本不可用，也就没必要展示信任开关
+  const trustWrap = $('trust-switch');
+  const canExecNow = dev.online && !dev.cached && (dev.presence || '') === 'available' && (dev.capabilities || []).includes('exec');
+  if (!trustSwitchEl) {
+    trustSwitchEl = segmentedTabs(
+      [
+        { value: 'safe', label: '🛡️ 安全' },
+        { value: 'trust', label: '⚡ 全信任' },
+      ],
+      'safe',
+      (v) => setTrust(v),
+      'segmented small trust-toggle'
+    );
+    trustSwitchEl.children[0].title = '安全：普通命令直接执行，只有删除/关机类破坏性命令弹一次确认';
+    trustSwitchEl.children[1].title = '全信任：在这台设备上执行任何命令都不再确认（只影响你这边，不会越过对方的接单状态）';
+    trustWrap.appendChild(trustSwitchEl);
+  }
+  if (trustWrap) {
+    trustWrap.classList.toggle('hidden', !canExecNow || store.state.me?.actorKind === 'guest');
+    const trusted = isTrusted(dev.deviceId);
+    for (const btn of trustSwitchEl.children) {
+      btn.classList.toggle('active', (btn.dataset.value === 'trust') === trusted);
+    }
+    trustWrap.classList.toggle('is-trusted', trusted);
+  }
+
   // 视图切换：访客只保留聊天 Tab（文件列表对访客隐藏）
   if (!viewSwitchEl || viewSwitchGuest !== (store.state.me?.actorKind === 'guest')) buildViewSwitch();
   if (!modeSwitchEl || modeSwitchGuest !== (store.state.me?.actorKind === 'guest')) buildModeSwitch();
@@ -1275,6 +1331,21 @@ const PRESENCE_DETAIL = {
   available: '可执行远程命令，随时可切回',
 };
 const presenceDoneText = (mode) => `已切换为「${PRESENCE_NAMES[mode] || mode}」：${PRESENCE_DETAIL[mode] || ''}`;
+
+/** 全信任开关：切换后立即生效（localStorage 按设备记忆），并刷新头部与下次执行的确认行为 */
+function setTrust(value) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  const on = value === 'trust';
+  setTrusted(dev.deviceId, on);
+  renderWorkspaceHead();
+  toast(
+    on
+      ? `已对「${dev.label || dev.name || dev.deviceId}」开启全信任：执行命令不再确认`
+      : '已切回安全模式：破坏性命令仍会确认一次',
+    'info'
+  );
+}
 
 async function setPresence(mode) {
   const dev = store.selectedDevice();
@@ -1922,9 +1993,13 @@ async function sendComposer() {
 }
 
 /**
- * R6 分级确认：高危模式（红徽章）+ 800ms 防连点 + 可选会话记忆（5 分钟同命令免询问）。
- * 单点拦截 runExec，覆盖聊天输入区 / 命令历史重跑 / execCard 重跑三入口（G4/G5）。
+ * exec 确认策略（2026-12-08 按产品意图调整）：
+ * **设备网内默认直接执行** —— 只要目标设备自己开了「允许远程」，执行就是它默认支持的能力，
+ * 不该每次弹窗确认（R6 加的每次确认已确认为多余）。
+ * 只保留一条安全阀：命中破坏性命令（删文件/关机/杀进程等）时才弹一次，其余零打扰。
+ * CONFIRM_RISKY_ONLY=false 则完全不弹。
  */
+const CONFIRM_RISKY_ONLY = true;
 const EXEC_RISK_RE = /(^|[\s;&|])\b(rm|del|erase|format|shutdown|reboot|kill|taskkill|mkfs|dd|reg add|remove-item|stop-computer)\b/i;
 const execConfirmMemory = new Map(); // `${deviceId}\n${script}` -> 过期时间戳
 
@@ -1975,9 +2050,11 @@ function execConfirmOpen(dev, script) {
 }
 
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
-  // R6：三入口（发送/历史重跑/execCard 重跑）统一在此确认
+  // 设备网内执行是默认能力：默认直接执行；
+  //   安全模式：仅破坏性命令弹一次确认；全信任：不确认。
   const dev = store.selectedDevice();
-  if (dev) {
+  const trusted = dev ? isTrusted(dev.deviceId) : false;
+  if (CONFIRM_RISKY_ONLY && !trusted && dev && EXEC_RISK_RE.test(script || '')) {
     const key = `${dev.deviceId}\n${script}`;
     const memoUntil = execConfirmMemory.get(key);
     if (!(memoUntil && memoUntil > Date.now())) {
@@ -2109,6 +2186,11 @@ function renderListView() {
   renderExecHistory(dev);
   renderTransferList(dev);
   renderDbTable();
+  // 「全部文件」是设备实时文件系统，不随 SSE 推送；首次进入列表视图/切换到文件 Tab 时
+  // 自动拉一次，避免计数永远是 0（以前必须手动点刷新才看得到）
+  if (dbTab === 'files' && !store.state.files?.length && !browseLoading) {
+    browse(store.state.browsePath || '').catch(() => {});
+  }
   scheduleGuestIsolationRefresh();
 }
 
@@ -2278,6 +2360,8 @@ function renderTransferList(dev) {
 async function browse(path, pattern) {
   const dev = store.selectedDevice();
   if (!dev) return;
+  if (browseLoading) return;
+  browseLoading = true;
   const qs = new URLSearchParams();
   if (path) qs.set('path', path);
   if (pattern) qs.set('pattern', pattern);
@@ -2289,12 +2373,15 @@ async function browse(path, pattern) {
     renderBrowse();
   } catch (err) {
     toast(friendlyError('加载文件列表', err), 'error');
+  } finally {
+    browseLoading = false;
   }
 }
 
 // Notion 风格文件表格：排序 / 类型胶囊 / 多选批量操作（设计 09 §9.4）
 let browseSort = { key: 'name', dir: 'asc' };
 let dbTab = 'files';
+let browseLoading = false;
 let dbSearch = '';
 let dbType = 'all';
 const browseSelected = new Set();
@@ -3202,6 +3289,10 @@ document.querySelectorAll('#v2-db-tabs [data-dbtab]').forEach((btn) => {
     dbTab = btn.dataset.dbtab;
     document.querySelectorAll('#v2-db-tabs [data-dbtab]').forEach((b) => b.classList.toggle('active', b === btn));
     renderDbTable();
+    // 切到「全部文件」时若还没拉过，自动拉一次（设备实时文件系统不走 SSE）
+    if (dbTab === 'files' && !store.state.files?.length && !browseLoading) {
+      browse(store.state.browsePath || '').catch(() => {});
+    }
   });
 });
 const uploadBtn = $('v2-btn-upload');

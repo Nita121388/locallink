@@ -573,6 +573,8 @@ export class ProfileAgent extends EventEmitter {
     let truncated = false;
     for (const name of fs.readdirSync(dir)) {
       if (name.startsWith('.part.')) continue;
+      // Agent 内部文件（最新文本镜像 / 文本落盘）与传输临时文件不属于设备内容，不展示
+      if (name === '.inbox-latest.txt' || /^text-\d{8}-?\d{0,6}\.txt$/.test(name)) continue;
       if (globRegex && !globRegex.test(name)) continue;
       if (entries.length >= limit) {
         truncated = true;

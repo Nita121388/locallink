@@ -164,7 +164,7 @@ const SCENES = [
     })()`,
   },
   {
-    name: 'exec-confirm-normal',
+    name: 'exec-direct-normal',
     viewport: DESKTOP,
     waitFor: `!!document.getElementById('composer-text')`,
     setup: `(async () => {
@@ -193,7 +193,7 @@ const SCENES = [
       if (!psBtn || psBtn.classList.contains('hidden')) return false;
       psBtn.click();
       await new Promise(r => setTimeout(r, 300));
-      // 4) 输入演示命令并发送 → 触发确认弹窗
+      // 4) 输入演示命令并发送 → 直接执行（2026-12-08 起普通命令不再弹确认）
       const input = document.getElementById('composer-text');
       if (!input) return false;
       input.value = 'ipconfig /all';
@@ -216,7 +216,7 @@ const SCENES = [
     })()`,
   },
   {
-    name: 'exec-confirm-danger',
+    name: 'exec-confirm-danger', // 高危命令仍保留一次确认
     viewport: DESKTOP,
     waitFor: `!!document.getElementById('composer-text')`,
     setup: `(async () => {
