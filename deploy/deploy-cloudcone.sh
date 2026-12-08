@@ -97,7 +97,16 @@ cleanup_local() {
 trap cleanup_local EXIT
 
 echo "==> [1/5] 同步代码"
-"${SSH_CMD[@]}" "mkdir -p ${REMOTE_DIR}/server ${REMOTE_DIR}/web ${REMOTE_DIR}/skills ${REMOTE_DIR}/agent-node ${REMOTE_DIR}/deploy"
+# agent/bin/LocalLinkAgent.exe 被 .gitignore 忽略、又不在其他同步目录里：
+# 漏拷它会让网页在线安装在 [3/6] 直接吃 404（2026-12-08 实障）。这里显式带上。
+"${SSH_CMD[@]}" "mkdir -p ${REMOTE_DIR}/server ${REMOTE_DIR}/web ${REMOTE_DIR}/skills ${REMOTE_DIR}/agent-node ${REMOTE_DIR}/deploy ${REMOTE_DIR}/agent/bin"
+if [ -f ./agent/bin/LocalLinkAgent.exe ]; then
+  "${SCP_CMD[@]}" ./agent/bin/LocalLinkAgent.exe "${USER_NAME}@${HOST}:${REMOTE_DIR}/agent/bin/LocalLinkAgent.exe"
+  echo "    agent.exe 已同步（网页在线安装需要它）"
+else
+  echo "    ⚠️ 本机缺 agent/bin/LocalLinkAgent.exe：部署后网页在线安装会在下载 agent.exe 时 404"
+  echo "       先在本机构建：powershell -File agent/build.ps1"
+fi
 if command -v rsync >/dev/null 2>&1; then
   rsync -az --delete --exclude node_modules --exclude certs --exclude config.json --exclude data --exclude logs \
     -e "ssh -p ${PORT}" ./server/ "${USER_NAME}@${HOST}:${REMOTE_DIR}/server/"

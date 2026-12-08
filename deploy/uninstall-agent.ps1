@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$BaseDir = "C:\primary\project\locallink",
+    [string]$BaseDir = "C:\LocalLink",
     [string]$ServiceName = "LocalLinkAgent",
     [switch]$NoPause
 )

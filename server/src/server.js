@@ -35,6 +35,8 @@ import {
   buildSingleFileCmd,
   getAgentExePath,
   renderInstallPageHtml,
+  DEFAULT_INSTALL_DIR,
+  normalizeInstallDir,
 } from './agentPackager.js';
 
 export function createServerApp(configPathArg) {
@@ -1188,7 +1190,21 @@ export function createServerApp(configPathArg) {
     const deviceToken = crypto.randomBytes(32).toString('hex');
     const setupToken = crypto.randomBytes(24).toString('hex');
     const expiresAt = Date.now() + 15 * 60 * 1000;
-    const installBaseDir = 'C:\\primary\\project\\locallink';
+    // 安装目录：用户在网页上自己选（默认 C:\LocalLink），不合法性直接 400
+    let installBaseDir;
+    try {
+      installBaseDir = normalizeInstallDir(req.body?.installBaseDir, DEFAULT_INSTALL_DIR);
+    } catch (err) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_INSTALL_DIR', msg: err.message });
+    }
+    // 提前排查「服务器上根本没有 agent 安装包」：否则用户要下完 .cmd、UAC 之后才吃 404
+    if (!fs.existsSync(getAgentExePath())) {
+      return res.status(503).json({
+        ok: false,
+        code: 'E_NO_AGENT',
+        msg: '服务器上缺少 agent 安装包（agent/bin/LocalLinkAgent.exe），无法生成安装程序。请联系管理员先构建/上传它',
+      });
+    }
 
     try {
       const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
@@ -1278,7 +1294,12 @@ export function createServerApp(configPathArg) {
     const rawLabel = String(req.body?.label || '').trim();
     // 名字留空 -> 自动生成「形容词+名词」随机名（LocalSend 风格），写入后即固定
     const label = rawLabel || nameFromSeed(deviceIdForName);
-    const installBaseDir = String(req.body?.installBaseDir || 'C:\\primary\\project\\locallink').trim();
+    let installBaseDir;
+    try {
+      installBaseDir = normalizeInstallDir(req.body?.installBaseDir, DEFAULT_INSTALL_DIR);
+    } catch (err) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_INSTALL_DIR', msg: err.message });
+    }
     // 铁律 3（设计 07）：执行权限不再在安装时勾选，默认 receive-only，
     // 由每台电脑随时在自己网页上切到「可执行命令」（presence=available）
     const wantZipDirect = req.body?.format === 'zip' || req.query.format === 'zip';
@@ -1589,7 +1610,9 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     const sess = getValidSetupSession(req.params.setupToken);
     if (!sess) return res.status(410).send('Install token expired or already used');
     const exePath = getAgentExePath();
-    if (!fs.existsSync(exePath)) return res.status(404).send('LocalLinkAgent.exe missing');
+    if (!fs.existsSync(exePath)) {
+      return res.status(404).send('LocalLinkAgent.exe missing on server (put it at agent/bin/LocalLinkAgent.exe)');
+    }
     recordSetupStep(req, sess, 'downloaded_agent');
     res.setHeader('Content-Type', 'application/octet-stream');
     fs.createReadStream(exePath).pipe(res);

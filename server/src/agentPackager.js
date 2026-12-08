@@ -107,6 +107,35 @@ export function getAgentExePath() {
   return path.join(projectRoot, 'agent', 'bin', 'LocalLinkAgent.exe');
 }
 
+/**
+ * 默认安装目录（2026-12-08 改）：以前写死 `C:\primary\project\locallink`——那是开发机路径，
+ * 装到别人机器上很莫明其妙。改成中性的 `C:\LocalLink`，并且允许用户在网页里自选。
+ */
+export const DEFAULT_INSTALL_DIR = 'C:\\LocalLink';
+
+/**
+ * 校验并归一化安装目录。
+ * 只接受 Windows 绝对路径（盘符开头），拒绝一切会被拼进 PowerShell 脚本的元字符。
+ * 不合法就抛出，由调用方转成 400/页面提示——绝不静默兼容一个奇怪的路径。
+ */
+export function normalizeInstallDir(input, fallback = DEFAULT_INSTALL_DIR) {
+  const raw = String(input == null ? '' : input)
+    .trim()
+    .replace(/^["']+|["']+$/g, '');
+  if (!raw) return fallback;
+  const p = raw.replace(/\//g, '\\').replace(/\\+$/, '');
+  if (!/^[A-Za-z]:\\[^\\]/.test(p)) {
+    throw new Error('安装目录必须是 Windows 绝对路径，例如 C:\\LocalLink');
+  }
+  if (/["'`$;&|<>*?\r\n\t]/.test(p)) {
+    throw new Error('安装目录不能包含引号、$、通配符等特殊字符');
+  }
+  if (/\.\.(\\|$)/.test(p)) throw new Error('安装目录不能包含 ..');
+  if (p.length > 100) throw new Error('安装目录太长（超过 100 字符）');
+  if (/\\(CON|PRN|AUX|NUL|COM\d|LPT\d)(\\|$)/i.test(p)) throw new Error('安装目录含 Windows 保留名');
+  return p;
+}
+
 export function computeServerCertSha256(certPath) {
   const pem = fs.readFileSync(certPath, 'utf8');
   const x509 = new crypto.X509Certificate(pem);
@@ -117,11 +146,11 @@ export function buildAgentConfigObject({
   config,
   deviceId,
   deviceToken,
-  installBaseDir = 'C:\\primary\\project\\locallink',
+  installBaseDir = DEFAULT_INSTALL_DIR,
 }) {
   const certSha256 = computeServerCertSha256(config.tls.certPath);
   const wssUrl = config.publicBaseUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:') + '/agent';
-  const normalizedBase = installBaseDir.replace(/[\\/]+$/, '');
+  const normalizedBase = normalizeInstallDir(installBaseDir);
 
   return {
     certSha256,
@@ -156,7 +185,7 @@ export function buildAgentInstallZip({
   deviceId,
   deviceToken,
   label,
-  installBaseDir = 'C:\\primary\\project\\locallink',
+  installBaseDir = DEFAULT_INSTALL_DIR,
 }) {
   const projectRoot = path.resolve(SERVER_ROOT, '..');
   const agentExePath = getAgentExePath();
@@ -234,7 +263,7 @@ export function buildOnlineInstallPs1({
   deviceId,
   deviceToken,
   label,
-  installBaseDir = 'C:\\primary\\project\\locallink',
+  installBaseDir = DEFAULT_INSTALL_DIR,
 }) {
   const { certSha256, normalizedBase, agentConfig } = buildAgentConfigObject({
     config,
@@ -249,7 +278,9 @@ export function buildOnlineInstallPs1({
   const safeLabel = String(label || 'Lab-PC').replace(/[`"$]/g, '');
 
   const script = `# LocalLink 网页在线一键安装脚本（设备: ${safeLabel}）
-param([switch]$NoPause)
+# 安装目录默认 ${normalizedBase}；任何机器上想换目录：
+#   powershell -ExecutionPolicy Bypass -File 本脚本.ps1 -InstallDir "D:\\LocalLink"
+param([switch]$NoPause, [string]$InstallDir)
 $ErrorActionPreference = "Stop"
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -257,6 +288,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     Write-Host "正在请求管理员权限（UAC）..." -ForegroundColor Cyan
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "\`"$PSCommandPath\`"")
     if ($NoPause) { $argList += "-NoPause" }
+    if ($InstallDir) { $argList += @("-InstallDir", "\`"$InstallDir\`"") }
     $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -PassThru -Wait
     exit $p.ExitCode
 }
@@ -322,7 +354,12 @@ function Pause-Exit([int]$code) {
     exit $code
 }
 
-$BaseDir = "${normalizedBase}"
+$BaseDir = if ($InstallDir) { $InstallDir } else { "${normalizedBase}" }
+$BaseDir = $BaseDir.Trim().TrimEnd('\')
+if ($BaseDir -notmatch '^[A-Za-z]:\\') {
+    Write-Host "安装目录不合法: $BaseDir（需要形如 C:\\LocalLink）" -ForegroundColor Red
+    Pause-Exit 1
+}
 $logsDir = Join-Path $BaseDir "logs"
 
 try {
@@ -365,7 +402,20 @@ try {
 
     $dstExe = Join-Path $agentDir "LocalLinkAgent.exe"
     $dstCfg = Join-Path $agentDir "config.json"
-    $wc.DownloadFile($AgentUrl, $dstExe)
+    try {
+        $wc.DownloadFile($AgentUrl, $dstExe)
+    } catch {
+        $code = 0
+        try { $ex = $_.Exception; if (-not $ex.Response -and $ex.InnerException) { $ex = $ex.InnerException }; if ($ex.Response) { $code = [int]$ex.Response.StatusCode } } catch {}
+        if ($code -eq 404) {
+            Write-Diag "  服务器上找不到 agent 安装包（agent.exe 404）" "Red"
+            Write-Diag "  这不是本机网络问题：服务器的 agent/bin/LocalLinkAgent.exe 缺失，需在服务器上放好后再试" "Yellow"
+        } else {
+            Write-Diag "  下载 agent.exe 失败（HTTP $code）: $($_.Exception.Message)" "Red"
+        }
+        Export-Diagnostic $logsDir "agent.exe 下载失败（HTTP $code）"
+        Pause-Exit 1
+    }
     $exeLen = (Get-Item $dstExe).Length
     Write-Diag "  已下载 LocalLinkAgent.exe ($exeLen bytes)" "DarkGray"
 

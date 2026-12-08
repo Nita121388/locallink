@@ -1,6 +1,6 @@
 ﻿# 傻瓜式安装脚本：支持直接双击配套的“一键安装.bat”，自动提权、全程落盘日志、失败自动复制诊断信息到剪贴板
 param(
-    [string]$BaseDir = "C:\primary\project\locallink",
+    [string]$BaseDir = "C:\LocalLink",
     [string]$ServiceName = "LocalLinkAgent",
     [switch]$NoPause
 )

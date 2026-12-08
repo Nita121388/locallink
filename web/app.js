@@ -498,6 +498,9 @@ function renderSettingsMenu() {
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
+  // 安装目录（下次装本机组件用；与「让这台电脑收发」弹窗里是同一个本机设置）
+  const dirSub = $('settings-install-dir');
+  if (dirSub) dirSub.textContent = getInstallDir();
   $('settings-foot').textContent = [
     me.clientIp ? `出口 IP: ${me.clientIp}` : '',
     me.deviceId ? '本机组件已装（可收发）' : '本机未装组件（仅发送）',
@@ -3123,11 +3126,57 @@ function needsSelfRegister() {
 
 let enableReceiveTimer = null;
 
+// ---------------------------------------------------------------- 本机组件安装目录（可自选，记在本机）
+
+const LS_INSTALL_DIR = 'locallink_install_dir';
+const DEFAULT_INSTALL_DIR = 'C:\\LocalLink';
+
+/** 上次选过的安装目录（没有就给默认值 C:\LocalLink，不再写死开发机路径） */
+function getInstallDir() {
+  try {
+    const v = localStorage.getItem(LS_INSTALL_DIR);
+    if (v) return v;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_INSTALL_DIR;
+}
+
+/** 校验并记住安装目录（与服务端 normalizeInstallDir 同口径，先本地挡一道） */
+function saveInstallDir(input) {
+  const raw = String(input == null ? '' : input)
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/\/+$/, '');
+  if (!raw) return getInstallDir();
+  if (!/^[A-Za-z]:\\/i.test(raw)) throw new Error('请填 Windows 绝对路径，例如 C:\\LocalLink');
+  if (/["'`$;&|<>*?]/.test(raw)) throw new Error('目录名不能包含引号、$、* ? 等特殊字符');
+  if (/\.\.(\\|$)/.test(raw)) throw new Error('目录名不能包含 ..');
+  const p = raw.replace(/\\+$/, '');
+  try {
+    localStorage.setItem(LS_INSTALL_DIR, p);
+  } catch {
+    // ignore
+  }
+  const sub = $('settings-install-dir');
+  if (sub) sub.textContent = p;
+  return p;
+}
+
+/** 打开「让这台电脑能收发」时把目录填好，用户可当场改 */
+function fillInstallDirInput() {
+  const el = $('enable-install-dir');
+  if (el) el.value = getInstallDir();
+  const sub = $('settings-install-dir');
+  if (sub) sub.textContent = getInstallDir();
+}
+
 function openEnableReceive() {
   const overlay = $('enable-receive-overlay');
   if (!overlay) return;
   openOverlay('enable-receive-overlay');
   $('enable-receive-status').classList.add('hidden');
+  fillInstallDirInput();
   $('enable-receive-desc').textContent = needsSelfRegister()
     ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。重新登记一次即可恢复收发。'
     : '这台电脑现在只能向外发，不收东西。装上本机组件（一次性，无需注册）即可接收文本、文件与远程命令。';
@@ -3172,10 +3221,14 @@ $('btn-enable-download').onclick = async () => {
   const prev = btn.textContent;
   btn.textContent = COPY.generating;
   try {
+    const installBaseDir = saveInstallDir($('enable-install-dir')?.value);
     // 一台机器只要一个身份：先探测本机 Agent，把自证信息带给服务端；已有登记会被 409 拒绝
     const identities = await probeLocalAgents();
     const proof = identities.length ? { deviceId: identities[0].deviceId, key: identities[0].webLoginKey } : {};
-    const data = await api('/api/devices/self-enroll', { method: 'POST', body: JSON.stringify(proof) });
+    const data = await api('/api/devices/self-enroll', {
+      method: 'POST',
+      body: JSON.stringify({ ...proof, installBaseDir }),
+    });
     store.state.provision = { deviceId: data.deviceId, label: data.label };
     const link = document.createElement('a');
     link.href = data.cmdDownloadUrl;
@@ -3198,6 +3251,18 @@ $('btn-enable-download').onclick = async () => {
 };
 
 // 移除本机组件（原横幅里的「移除」收进 ⚙️ 菜单）
+$('btn-install-dir').onclick = () => {
+  const cur = getInstallDir();
+  const next = window.prompt('本机组件装到哪个目录？（下次安装生效，不影响已装好的组件）', cur);
+  if (next === null) return;
+  try {
+    const saved = saveInstallDir(next);
+    toast(`已记住安装目录：${saved}`, 'info');
+  } catch (err) {
+    toast(err.message || '目录不合法', 'error');
+  }
+};
+
 $('btn-remove-self').onclick = async () => {
   const deviceId = store.state.loopbackDeviceId || store.state.me?.deviceId;
   if (!deviceId) return;

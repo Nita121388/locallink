@@ -10,7 +10,8 @@
 - 完整架构设计、协议规范、安全模型与 ADR 决策记录：见 `E:\primary\work\2026-12-设备自连通道\`
 - 推荐统一部署位置：
   - Linux 中心服务器：`~/primary/projects/locallink`
-  - Windows 被控机：`C:\primary\project\locallink`（旗下集中放 `agent/`、`inbox/`、`logs/`、`scripts/`）
+  - Windows 被控机：**默认 `C:\LocalLink`**，安装时可在网页上自选（⚙️ → 📁 本机组件安装目录），
+    目录下集中放 `agent/`、`inbox/`、`logs/`、`scripts/`。此前的 `C:\primary\project\locallink` 是开发机路径，已废弃。
 
 ## 目录结构
 
@@ -46,7 +47,7 @@ loginctl enable-linger "$USER"
 ### 2. 被控端 Windows（傻瓜式 1 步上线，零手改配置）
 1. 在任一已装 Agent 的电脑浏览器打开 `https://192.168.11.15:8100`（本机连服即自动管理员，无需登录），直接把生成的 `LocalLink-<机器名>.zip` 发给目标电脑（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
 2. 把该 `.zip` 拷到目标 Windows 电脑解压，**直接双击 `一键安装.bat`**（若弹管理员确认点“是”）。
-3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到 `C:\primary\project\locallink`、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
+3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到默认的 `C:\LocalLink`（可在安装弹窗/⚙️ 里改）、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
 
 
 ## 个人公网多端互联 v2（`serverMode: "personal"`）

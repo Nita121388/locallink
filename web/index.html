@@ -44,6 +44,10 @@
           </div>
           <div class="settings-divider"></div>
           <div class="settings-section">
+            <button id="btn-install-dir" class="settings-item" type="button">
+              <span class="settings-item-title">📁 本机组件安装目录</span>
+              <span id="settings-install-dir" class="settings-item-sub">C:\LocalLink</span>
+            </button>
             <button id="btn-remove-self" class="settings-item hidden" type="button">🧹 移除本机组件</button>
             <button id="btn-device-storage-menu" class="settings-item hidden" type="button">
               <span class="settings-item-title">💾 存储占用</span>
@@ -443,6 +447,12 @@
           <div class="check-sub">下载后双击运行，确认一次权限弹窗；不装也能继续向外发。</div>
         </div>
       </label>
+      <!-- 安装目录可自选（2026-12-08）：以前写死开发机路径 C:\primary\project\locallink -->
+      <label style="display:block; margin-top:10px;">
+        <span class="muted small-text">安装到哪个目录</span>
+        <input id="enable-install-dir" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="C:\LocalLink" />
+      </label>
+      <div class="muted small-text" style="margin-top:4px;">会在这里放 agent\、inbox\、logs\、scripts\。想换盘（比如 D:\LocalLink）直接改，下次自动记住。</div>
       <div id="enable-receive-status" class="ssh-status hidden"></div>
     </div>
     <div class="modal-foot">
