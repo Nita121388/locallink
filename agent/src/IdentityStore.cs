@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace LocalLinkAgent
+{
+    /// <summary>
+    /// 仪器身份记（identity.json）—— 身份跨重新部署稳定。
+    ///
+    /// 安装包里的 config.json 是一次性产物：重装或重新加入就会生成新的 deviceId，
+    /// 服务端于是把同一台仪器当新机器（聊天、传输、拉黑、头像全部断开）。
+    /// 把 deviceId + deviceToken 存到机器级位置（不在安装目录里），重装后自动复用。
+    ///
+    /// 位置：%ProgramData%\LocalLink\identity.json（安装目录被删也不受影响）
+    /// 结构：{ "version": 1, "profiles": { "default": { deviceId, deviceToken, baseUrl } } }
+    /// </summary>
+    public static class IdentityStore
+    {
+        public static string DefaultPath()
+        {
+            string baseDir = Environment.GetEnvironmentVariable("ProgramData");
+            if (string.IsNullOrEmpty(baseDir)) baseDir = @"C:\ProgramData";
+            return Path.Combine(baseDir, "LocalLink", "identity.json");
+        }
+
+        public static Dictionary<string, object> LoadBook(string file)
+        {
+            var empty = new Dictionary<string, object>();
+            try
+            {
+                if (!File.Exists(file)) return empty;
+                string json = File.ReadAllText(file, Encoding.UTF8);
+                var serializer = new JavaScriptSerializer();
+                var raw = serializer.Deserialize<Dictionary<string, object>>(json);
+                if (raw == null) return empty;
+                object profilesObj;
+                if (!raw.TryGetValue("profiles", out profilesObj)) return empty;
+                var profiles = profilesObj as Dictionary<string, object>;
+                return profiles ?? empty;
+            }
+            catch
+            {
+                // 文件损坏时当作没有身份记，绝不让坏文件卡住启动
+                return empty;
+            }
+        }
+
+        public static bool SaveBook(string file, Dictionary<string, object> profiles)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var payload = new Dictionary<string, object>
+                {
+                    { "version", 1 },
+                    { "updatedAt", DateTime.UtcNow.ToString("o") },
+                    { "profiles", profiles }
+                };
+                var serializer = new JavaScriptSerializer();
+                string tmp = file + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
+                File.WriteAllText(tmp, serializer.Serialize(payload), new UTF8Encoding(false));
+                if (File.Exists(file)) File.Delete(file);
+                File.Move(tmp, file);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>取某个 Profile 记住的身份；baseUrl 不同则视为不同的网，不串用</summary>
+        public static bool TryGet(string file, string profileName, string baseUrl, out string deviceId, out string deviceToken)
+        {
+            deviceId = null;
+            deviceToken = null;
+            var profiles = LoadBook(file);
+            object entryObj;
+            if (!profiles.TryGetValue(profileName, out entryObj)) return false;
+            var entry = entryObj as Dictionary<string, object>;
+            if (entry == null) return false;
+            string id = Str(entry, "deviceId");
+            string token = Str(entry, "deviceToken");
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(token)) return false;
+            string want = TrimUrl(baseUrl);
+            string have = TrimUrl(Str(entry, "baseUrl"));
+            if (!string.IsNullOrEmpty(want) && !string.IsNullOrEmpty(have) &&
+                !string.Equals(want, have, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            deviceId = id;
+            deviceToken = token;
+            return true;
+        }
+
+        public static bool Remember(string file, string profileName, string baseUrl, string deviceId, string deviceToken)
+        {
+            if (string.IsNullOrEmpty(profileName) || string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(deviceToken)) return false;
+            var profiles = LoadBook(file);
+            profiles[profileName] = new Dictionary<string, object>
+            {
+                { "deviceId", deviceId },
+                { "deviceToken", deviceToken },
+                { "baseUrl", TrimUrl(baseUrl) },
+                { "savedAt", DateTime.UtcNow.ToString("o") }
+            };
+            return SaveBook(file, profiles);
+        }
+
+        public static bool Forget(string file, string profileName)
+        {
+            var profiles = LoadBook(file);
+            if (!profiles.ContainsKey(profileName)) return false;
+            profiles.Remove(profileName);
+            return SaveBook(file, profiles);
+        }
+
+        private static string Str(Dictionary<string, object> dict, string key)
+        {
+            object v;
+            if (dict == null || !dict.TryGetValue(key, out v) || v == null) return "";
+            return Convert.ToString(v);
+        }
+
+        private static string TrimUrl(string url)
+        {
+            return (url ?? "").Trim().TrimEnd('/');
+        }
+    }
+}

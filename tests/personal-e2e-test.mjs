@@ -381,6 +381,8 @@ async function main() {
     );
     agentProc = spawn(process.execPath, [path.join(projectRoot, 'agent-node', 'src', 'index.js'), '--config', agentCfgPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      // 身份记落临时目录：不污染宿主机，也不跨测试互串
+      env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(tmpDir, 'identity.json') },
     });
     agentProc.stdout.on('data', (d) => agentLogs.push(d.toString('utf8')));
     agentProc.stderr.on('data', (d) => agentLogs.push(d.toString('utf8')));

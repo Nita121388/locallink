@@ -407,6 +407,8 @@ async function main() {
       log(`启动被控端 Agent（--console）`);
       const agent = spawn(AGENT_EXE, ['--console', '--config', AGENT_CONFIG_PATH, '--mutex', `LocalLinkMock-${PORT}`], {
         cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+        // 演示环境的身份记也落在 tmp/mock 里，不碰宿主机 ProgramData
+        env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(MOCK_DIR, 'identity.json') },
       });
       children.push(agent);
       const agentLog = [];
@@ -474,6 +476,7 @@ async function main() {
       const proc = spawn(process.execPath, [path.join(ROOT, 'agent-node', 'src', 'index.js'), '--config', cfgPath], {
         cwd: ROOT,
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(MOCK_DIR, 'identity-agent-node.json') },
       });
       children.push(proc);
       proc.stdout.on('data', () => {});

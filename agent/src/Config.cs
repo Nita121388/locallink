@@ -19,6 +19,14 @@ namespace LocalLinkAgent
         // 仅允许通过本机配置文件修改，协议层严禁提供远程开关
         public bool ExecEnabled { get; set; }
 
+        // ---- 仪器身份稳定（2026-12-08）----
+        // 安装包写入的原始凭据（identity.json 兜不住时的回退目标）
+        public string ConfigDeviceId { get; set; }
+        public string ConfigDeviceToken { get; set; }
+        // 身份记文件与 Profile 名（多网时按 Profile 分开存）
+        public string IdentityFile { get; set; }
+        public string ProfileName { get; set; }
+
         public static AgentConfig Load(string configPath)
         {
             if (!File.Exists(configPath))
@@ -44,6 +52,25 @@ namespace LocalLinkAgent
             cfg.ExecEnabled = GetBool(raw, "execEnabled", false);
             cfg.PinnedCertSha256 = GetStringList(raw, "pinnedCertSha256");
             cfg.AllowedRoots = GetStringList(raw, "allowedRoots");
+
+            // ---- 仪器身份稳定：机器级 identity.json 优先于安装包写入的凭据 ----
+            // 重装/重新加入时 config.json 会带一个全新 deviceId，直接用它等于把同一台仪器
+            // 变成新机器（聊天、传输、拉黑、头像全断）。identity.json 存在时一律以它为准。
+            cfg.ConfigDeviceId = cfg.DeviceId;
+            cfg.ConfigDeviceToken = cfg.DeviceToken;
+            // 测试/多实例可显式指定身份记文件（环境变量优先，避免污染宿主机 ProgramData）
+            string identityEnv = Environment.GetEnvironmentVariable("LOCALLINK_IDENTITY_FILE");
+            cfg.IdentityFile = !string.IsNullOrEmpty(identityEnv)
+                ? identityEnv
+                : GetString(raw, "identityFile", IdentityStore.DefaultPath());
+            cfg.ProfileName = GetString(raw, "profile", "default");
+            string rememberedId;
+            string rememberedToken;
+            if (IdentityStore.TryGet(cfg.IdentityFile, cfg.ProfileName, cfg.ServerWssUrl, out rememberedId, out rememberedToken))
+            {
+                cfg.DeviceId = rememberedId;
+                cfg.DeviceToken = rememberedToken;
+            }
 
             if (cfg.AllowedRoots.Count == 0)
             {

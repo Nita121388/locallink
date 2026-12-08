@@ -112,7 +112,8 @@ fs.writeFileSync(agentCfgPath, JSON.stringify(agentCfg, null, 2));
 const agentProc = spawn(
   agentExe,
   ['--console', '--config', agentCfgPath, '--mutex', `LocalLinkE2E-${process.pid}`],
-  { stdio: ['ignore', 'pipe', 'pipe'] }
+  // 身份记落临时目录：不污染宿主机 ProgramData，也不跨测试互串
+  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(tmpDir, 'identity.json') } }
 );
 const agentLogs = [];
 agentProc.stdout.on('data', (d) => agentLogs.push(d.toString('utf8')));
@@ -588,7 +589,7 @@ try {
   const agent2 = spawn(
     path.join(pkgDir, 'LocalLinkAgent.exe'),
     ['--console', '--config', path.join(pkgDir, 'config.json'), '--mutex', `LocalLinkE2E2-${process.pid}`],
-    { stdio: 'ignore' }
+    { stdio: 'ignore', env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(tmpDir, 'identity2.json') } }
   );
   try {
     await waitFor(async () => {

@@ -32,6 +32,8 @@ namespace LocalLinkAgent
 
         private ClientWebSocket _ws;
         private int _heartbeatSec = 15;
+        // 身份记作废只尝试一次，避免「拒绝→回退→又拒绝」无限循环
+        private bool _identityResetTried = false;
         private DateTime _lastServerActivityUtc = DateTime.UtcNow;
 
         // 本机识别服务（127.0.0.1 only）：浏览器同机探测 deviceId，规避 NAT 下 IP 误判
@@ -207,6 +209,8 @@ namespace LocalLinkAgent
                     { "agentVer", AgentVersion },
                     { "capabilities", caps.ToArray() },
                     { "localIps", CollectLocalIps().ToArray() },
+                    { "macAddresses", CollectMacAddresses().ToArray() },
+                    { "platform", "windows" },
                     { "identityPort", _identityServer != null ? _identityServer.Port : 0 },
                     { "webLoginKey", _webLoginKey },
                     { "presence", _presence },
@@ -307,12 +311,62 @@ namespace LocalLinkAgent
                 _heartbeatSec = GetInt(data, "heartbeatSec", 15);
                 string connId = GetStr(data, "connId", "");
                 _log.Info("握手成功，connId=" + connId + " heartbeatSec=" + _heartbeatSec);
+                _identityResetTried = false;
+
+                // 仪器身份稳定：服务端可能在 hello.ok 里下发真实 deviceId（指纹认领时复用旧身份）
+                string assignedId = GetStr(data, "deviceId", "");
+                if (!string.IsNullOrEmpty(assignedId) &&
+                    !string.Equals(assignedId, _config.DeviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    string oldLabel = GetStr(data, "label", "");
+                    _log.Info("身份已认领: " + _config.DeviceId + " -> " + assignedId +
+                              (string.IsNullOrEmpty(oldLabel) ? "" : "（" + oldLabel + "）"));
+                    _config.DeviceId = assignedId;
+                }
+
+                // 每次上线都把当前身份落盘：重装/换目录后据此复用，而不是变成新机器
+                var adoption = GetDict(data, "identityAdopted");
+                if (IdentityStore.Remember(_config.IdentityFile, _config.ProfileName, _config.ServerWssUrl,
+                                           _config.DeviceId, _config.DeviceToken))
+                {
+                    if (adoption != null && adoption.Count > 0)
+                    {
+                        _log.Info("已复用旧身份下的聊天/文件/传输数据（原 deviceId=" +
+                                  GetStr(adoption, "previousDeviceId", "?") + "）");
+                    }
+                }
+                else
+                {
+                    _log.Warn("写入身份记失败（不影响本次运行，但重装后会丢身份）: " + _config.IdentityFile);
+                }
                 return;
             }
 
             if (type == "err" && id.StartsWith("hello-", StringComparison.Ordinal))
             {
+                string code = GetStr(data, "code", "");
                 _log.Error("设备鉴权失败: " + GetStr(data, "msg", ""));
+
+                // 服务端拒绝了本机凭据（设备被移除 / 换了服务端）：先作废旧身份记，
+                // 退回安装包自带的凭据重试一次；否则会卡在「鉴权失败 → 重连 → 再失败」死循环。
+                if (code == "E_AUTH" && !_identityResetTried)
+                {
+                    _identityResetTried = true;
+                    IdentityStore.Forget(_config.IdentityFile, _config.ProfileName);
+                    bool fellBack = !string.IsNullOrEmpty(_config.ConfigDeviceId) &&
+                                    !string.IsNullOrEmpty(_config.ConfigDeviceToken) &&
+                                    (!string.Equals(_config.DeviceId, _config.ConfigDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                                     !string.Equals(_config.DeviceToken, _config.ConfigDeviceToken, StringComparison.Ordinal));
+                    if (fellBack)
+                    {
+                        _log.Warn("本机身份记被服务端拒绝，已作废并退回安装包凭据重试");
+                        _config.DeviceId = _config.ConfigDeviceId;
+                        _config.DeviceToken = _config.ConfigDeviceToken;
+                        try { ws.Abort(); } catch { }
+                        return;
+                    }
+                    _log.Warn("本机身份记被服务端拒绝且无备用凭据，需要重新加入设备网");
+                }
                 throw new UnauthorizedAccessException("设备鉴权失败");
             }
 
@@ -974,6 +1028,38 @@ namespace LocalLinkAgent
             {
                 _log.Warn("本机识别服务启动异常（不影响主流程）: " + ex.Message);
             }
+        }
+
+        private static List<string> CollectMacAddresses()
+        {
+            var list = new List<string>();
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    var addr = ni.GetPhysicalAddress();
+                    if (addr == null) continue;
+                    string mac = addr.ToString();
+                    if (string.IsNullOrEmpty(mac) || mac.Length != 12) continue;
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < mac.Length; i += 2)
+                    {
+                        if (sb.Length > 0) sb.Append(':');
+                        sb.Append(mac.Substring(i, 2).ToUpperInvariant());
+                    }
+                    string formatted = sb.ToString();
+                    if (!list.Contains(formatted)) list.Add(formatted);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 拿不到网卡 MAC 不影响主流程（只是少了 WoL 与指纹锚点）
+                System.Diagnostics.Debug.WriteLine("CollectMacAddresses 失败: " + ex.Message);
+            }
+            return list;
         }
 
         private static List<string> CollectLocalIps()

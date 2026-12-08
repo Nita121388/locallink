@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
+import { buildFingerprint, fingerprintIsStrong, fingerprintShort } from './deviceIdentity.js';
+
 /**
  * 去账号化认证（设计 07）
  *
@@ -105,6 +107,15 @@ export class AuthManager {
     if (typeof this.config.auth.rememberTtlDays !== 'number') {
       this.config.auth.rememberTtlDays = 365; // 一年内免登录：电脑即用户
     }
+    // 仪器身份稳定：默认在 hello 时记录指纹（认证通过后绑定，不改变任何权限）
+    if (!this.config.auth.identity || typeof this.config.auth.identity !== 'object') {
+      this.config.auth.identity = {};
+    }
+    const idn = this.config.auth.identity;
+    if (typeof idn.bindOnHello !== 'boolean') idn.bindOnHello = true;
+    if (typeof idn.adopt !== 'boolean') idn.adopt = true;
+    if (typeof idn.adoptPersonal !== 'boolean') idn.adoptPersonal = false;
+
     // 设备免登录（每台装了 agent 的电脑＝本机主人，打开网页即进入）
     // 权限纠偏（设计 08）：普通设备不再默认 admin，全局管理员改走 SSH 免密认证
     const dl = this.config.auth.deviceLogin && typeof this.config.auth.deviceLogin === 'object'
@@ -152,6 +163,142 @@ export class AuthManager {
     // 旧账号体系残留字段：忽略但保留在文件里不报错
     this.config.users = [];
     this.config.admin = undefined;
+  }
+
+  // ---------------------------------------------------------------- 仪器身份稳定（指纹）
+
+  /**
+   * 认领策略（设计：同一台仪器重装后仍是同一条记录）
+   * - `adopt`：是否允许「无凭据但指纹命中离线记录」自动认领，默认 true；
+   * - `adoptPersonal`：个人公网模式默认 false（指纹可伪造，公网只走管理员合并）；
+   * - `bindOnHello`：认证通过时记录指纹，默认 true。
+   */
+  get identityPolicy() {
+    this._reloadIfChanged();
+    const cfg = (this.config.auth && this.config.auth.identity) || {};
+    const personal = this.config.serverMode === 'personal';
+    return {
+      adopt: personal ? cfg.adoptPersonal === true : cfg.adopt !== false,
+      adoptPersonal: cfg.adoptPersonal === true,
+      bindOnHello: cfg.bindOnHello !== false,
+    };
+  }
+
+  /** 按指纹找候选记录（可能多条：克隆镜像 / 同型号同主机名） */
+  findDevicesByFingerprint(fingerprint) {
+    const fp = String(fingerprint || '').trim();
+    if (!fp) return [];
+    this._reloadIfChanged();
+    return (this.config.devices || []).filter((d) => d.fingerprint === fp);
+  }
+
+  /** 具体某台设备的指纹（视图/诊断用） */
+  getDeviceFingerprint(deviceId) {
+    const d = (this.config.devices || []).find((x) => x.deviceId === deviceId);
+    return d ? d.fingerprint || '' : '';
+  }
+
+  /**
+   * 认证通过时把指纹绑到记录上。
+   * 只在「首次绑定」或「指纹确实变了」时落盘，避免每次重连都重写 config.json。
+   * 换网卡会改变指纹：旧指纹保留在 fingerprintAlt 里供诊断，不覆盖主指纹，
+   * 否则一台机器插拔一次 USB 网卡就会丢掉身份锚点。
+   */
+  bindDeviceFingerprint(deviceId, fingerprint) {
+    const fp = String(fingerprint || '').trim();
+    if (!fp) return { bound: false, reason: 'no_fingerprint' };
+    const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!entry) return { bound: false, reason: 'no_device' };
+    if (entry.fingerprint === fp) return { bound: false, reason: 'unchanged' };
+    if (!entry.fingerprint) {
+      entry.fingerprint = fp;
+      entry.fingerprintAt = Date.now();
+      try {
+        this._persistConfig();
+      } catch {
+        // 配置只读时不影响在线运行
+      }
+      return { bound: true, reason: 'first_bind' };
+    }
+    entry.fingerprintAlt = fp;
+    entry.fingerprintAltAt = Date.now();
+    try {
+      this._persistConfig();
+    } catch {
+      // ignore
+    }
+    return { bound: false, reason: 'fingerprint_changed' };
+  }
+
+  /**
+   * 认领预判（纯函数，不做任何写入）：把「这次 hello 该不该复用旧身份」的判断集中在一处。
+   * 返回 { ok:true, entry } 或 { ok:false, reason }。
+   * 调用方必须自己再确认「该记录当前不在线」，否则会顶掉正在运行的仪器。
+   */
+  resolveAdoption({ fingerprint, isOnline = () => false, excludeDeviceId = null } = {}) {
+    const policy = this.identityPolicy;
+    if (!policy.adopt) return { ok: false, reason: 'adopt_disabled' };
+    const fp = String(fingerprint || '').trim();
+    if (!fp) return { ok: false, reason: 'no_fingerprint' };
+    if (!fingerprintIsStrong(fp)) return { ok: false, reason: 'weak_fingerprint' };
+    const matches = this.findDevicesByFingerprint(fp).filter((d) => d.deviceId !== excludeDeviceId);
+    if (!matches.length) return { ok: false, reason: 'no_match' };
+    if (matches.length > 1) return { ok: false, reason: 'ambiguous', matches };
+    const entry = matches[0];
+    if (entry.deviceKind === 'mobile') return { ok: false, reason: 'mobile' };
+    if (isOnline(entry.deviceId)) return { ok: false, reason: 'target_online', entry };
+    return { ok: true, entry };
+  }
+
+  /** 删除若干条设备记录（认领占位记录时用；只动配置，不动消息数据） */
+  dropDevices(deviceIds) {
+    const ids = new Set((Array.isArray(deviceIds) ? deviceIds : [deviceIds]).filter(Boolean));
+    if (!ids.size) return 0;
+    const before = (this.config.devices || []).length;
+    this.config.devices = (this.config.devices || []).filter((d) => !ids.has(d.deviceId));
+    const removed = before - this.config.devices.length;
+    if (removed) {
+      try {
+        this._persistConfig();
+      } catch {
+        // ignore
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * 把提交上来的 deviceToken 绑到已存在的记录上（认领）：旧 token 立即失效。
+   * 这是唯一会改写既有记录凭据的入口，只应由 deviceHub 在 resolveAdoption 通过后调用。
+   */
+  adoptDeviceIdentity(deviceId, deviceToken) {
+    const token = String(deviceToken || '');
+    if (token.length < 32) {
+      const err = new Error('认领凭据长度不足');
+      err.code = 'E_AUTH';
+      throw err;
+    }
+    const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!entry) {
+      const err = new Error('设备不存在');
+      err.code = 'E_NOFILE';
+      throw err;
+    }
+    entry.tokenSha256 = sha256Hex(token);
+    entry.adoptedAt = Date.now();
+    entry.adoptCount = (Number(entry.adoptCount) || 0) + 1;
+    this._persistConfig();
+    return entry;
+  }
+
+  /** 审计用：指纹短哈希 */
+  fingerprintShort(fingerprint) {
+    return fingerprintShort(fingerprint);
+  }
+
+  /** 由 hello 字段直接算指纹（避免各调用点口径不一致） */
+  fingerprintOf(payload) {
+    return buildFingerprint(payload || {});
   }
 
   /** 是否已设置个人主口令 */

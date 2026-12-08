@@ -123,6 +123,27 @@ export class MessageStore {
   }
 
   /**
+   * 把一台设备的全部消息改挂到另一台设备（管理员合并重复身份，仪器身份稳定配套）。
+   * 只改 deviceId 归属，不动消息内容与时间；返回迁移条数。
+   */
+  reassignDevice(fromDeviceId, toDeviceId) {
+    const from = String(fromDeviceId || '');
+    const to = String(toDeviceId || '');
+    if (!from || !to || from === to) return 0;
+    let moved = 0;
+    for (const m of this.messages) {
+      if (m.deviceId !== from) continue;
+      m.deviceId = to;
+      moved += 1;
+    }
+    if (moved) {
+      this._dirtyCount = 0;
+      this.compact();
+    }
+    return moved;
+  }
+
+  /**
    * 原子重写 messages.jsonl：只写当前有效消息，让磁盘占用真实下降。
    */
   compact() {

@@ -912,7 +912,7 @@ try {
     })`);
     check('点「让这台电脑加入」才弹出一次性安装引导', modal.visible === true);
     check('引导弹窗文案不含「接入」且说明一次性安装', modal.hasJieru === false && /一次/.test(modal.desc), modal.desc.slice(0, 40));
-    check('引导弹窗提供本机组件安装入口', /⬇️/.test(modal.downloadLabel) && /本机/.test(modal.downloadLabel), modal.downloadLabel);
+    check('引导弹窗提供本机组件安装入口（生成可复制命令）', /命令/.test(modal.downloadLabel), modal.downloadLabel);
 
     await evaluate(`document.getElementById('btn-enable-later').click(); true`);
     await sleep(300);

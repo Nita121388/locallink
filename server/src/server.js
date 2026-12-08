@@ -1209,7 +1209,13 @@ export function createServerApp(configPathArg) {
     try {
       const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
       if (!Array.isArray(rawCfg.devices)) rawCfg.devices = [];
-      const entry = { deviceId, label, tokenSha256: sha256Hex(deviceToken), selfEnrolled: true };
+      const entry = {
+        deviceId,
+        label,
+        tokenSha256: sha256Hex(deviceToken),
+        selfEnrolled: true,
+        createdAt: Date.now(),
+      };
       rawCfg.devices.push(entry);
       fs.writeFileSync(config.configPath, JSON.stringify(rawCfg, null, 2) + '\n', 'utf8');
       config.devices.push(entry);
@@ -1228,6 +1234,7 @@ export function createServerApp(configPathArg) {
     audit.write({ action: 'device.self_enrolled', deviceId, label, ip: normalizeIp(req.socket?.remoteAddress) });
     broadcastSse('device.added', { deviceId, label, online: false });
 
+    const { psOneLiner } = buildSingleFileCmd({ config, setupToken, label });
     res.json({
       ok: true,
       deviceId,
@@ -1237,6 +1244,86 @@ export function createServerApp(configPathArg) {
       cmdDownloadUrl: `/setup/${setupToken}/install.cmd`,
       zipDownloadUrl: `/setup/${setupToken}/package.zip`,
       installPageUrl: `/install/${setupToken}`,
+      // 加入设备网首选方式：复制一行命令粘贴到 PowerShell（不落地任何临时文件）
+      psOneLiner,
+      installBaseDir: installBaseDir === DEFAULT_INSTALL_DIR ? installBaseDir : normalizeInstallDir(installBaseDir),
+    });
+  });
+
+  // ========== 合并重复身份（仪器身份稳定配套，仅管理员）==========
+  // 同一台仪器因重新部署/换安装目录产生多条记录时，把旧记录的聊天与传输并入要保留的那条。
+  // 默认不合并「正在在线」的源记录：那说明它自己又连上来了，合并会拔掉活动会话。
+  app.post('/api/devices/:fromId/merge-into/:toId', auth.middleware('admin'), async (req, res) => {
+    const fromId = String(req.params.fromId || '');
+    const toId = String(req.params.toId || '');
+    if (!fromId || !toId || fromId === toId) {
+      return res.status(400).json({ ok: false, code: 'E_USAGE', msg: 'merge-into 需要两个不同的 deviceId' });
+    }
+    const fromEntry = (config.devices || []).find((d) => d.deviceId === fromId);
+    const toEntry = (config.devices || []).find((d) => d.deviceId === toId);
+    if (!fromEntry || !toEntry) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在（源或目标）' });
+    }
+    const force = req.body?.force === true;
+    if (hub.isOnline(fromId) && !force) {
+      return res.status(409).json({
+        ok: false,
+        code: 'E_BUSY',
+        msg: '源设备当前在线，说明它自己又连上来了；确认无误请传 force:true 再合并',
+      });
+    }
+
+    const movedMessages = messageStore.reassignDevice(fromId, toId);
+    const movedTransfers = transfers.reassignDevice(fromId, toId);
+
+    // 访客拉黑名单取并集（合并后不能把原来拉黑的人放进来）
+    const mergedBlocks = Array.from(new Set([...(toEntry.blockedGuests || []), ...(fromEntry.blockedGuests || [])]));
+    if (mergedBlocks.length) toEntry.blockedGuests = mergedBlocks;
+    // 指纹：目标没有而源有，则继承（保住“这台仪器是谁”的锚点）
+    if (!toEntry.fingerprint && fromEntry.fingerprint) {
+      toEntry.fingerprint = fromEntry.fingerprint;
+      toEntry.fingerprintAt = fromEntry.fingerprintAt || Date.now();
+    }
+    toEntry.mergedFrom = Array.from(new Set([...(toEntry.mergedFrom || []), fromId]));
+
+    // 删除源记录（含其独立安装凭据）
+    const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+    raw.devices = (raw.devices || []).filter((d) => d.deviceId !== fromId);
+    const keep = raw.devices.find((d) => d.deviceId === toId);
+    if (keep) Object.assign(keep, toEntry);
+    fs.writeFileSync(config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+    config.devices = config.devices.filter((d) => d.deviceId !== fromId);
+    for (const [tok, sess] of setupSessions) {
+      if (sess.deviceId === fromId) setupSessions.delete(tok);
+    }
+
+    if (hub.isOnline(fromId)) {
+      try {
+        await hub.sendRpc(fromId, 'system.uninstall', { keepLogs: true }, 5000).catch(() => null);
+      } catch {
+        // ignore
+      }
+    }
+
+    audit.write({
+      action: 'device.identity_merged',
+      actor: req.auth.actor,
+      from: fromId,
+      to: toId,
+      movedMessages,
+      movedTransfers,
+      force,
+    });
+    invalidateStorageCache();
+    broadcastSse('device.message.merged', { fromDeviceId: fromId, toDeviceId: toId });
+    broadcastSse('device.removed', { deviceId: fromId });
+    res.json({
+      ok: true,
+      from: fromId,
+      to: toId,
+      movedMessages,
+      movedTransfers,
+      blockedGuests: mergedBlocks.length,
     });
   });
 

@@ -35,7 +35,11 @@ if (args.includes('--help') || args.includes('-h')) {
   process.exit(0);
 }
 
-const cfg = loadAgentConfig(configPath, { profile: profileFilter });
+const cfg = loadAgentConfig(configPath, {
+  profile: profileFilter,
+  // 测试/多实例可显式指定身份记文件；默认落在机器级目录（跨重装保留身份）
+  ...(process.env.LOCALLINK_IDENTITY_FILE ? { identityFile: process.env.LOCALLINK_IDENTITY_FILE } : {}),
+});
 const agents = [];
 const byName = new Map();
 

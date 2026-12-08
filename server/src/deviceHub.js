@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import { WebSocketServer } from 'ws';
 
+import { buildFingerprint, fingerprintIsStrong, fingerprintShort } from './deviceIdentity.js';
+
 export function normalizePresence(raw) {
   const v = String(raw || '').toLowerCase();
   if (v === 'available') return 'available';
@@ -153,7 +155,108 @@ export class DeviceHub extends EventEmitter {
           powerMode,
         } = msg.data || {};
         const deviceCfg = this.auth.verifyDevice(deviceId, token);
-        if (!deviceCfg) {
+        let resolvedCfg = deviceCfg;
+        /** 本次 hello 是否通过「指纹认领」复用了已有身份（仪器身份稳定） */
+        let identityAdopted = null;
+        /** 需要从 config.devices 里删掉的占位记录（认领时新装包生成的临时身份） */
+        let dropPlaceholderIds = [];
+
+        if (resolvedCfg) {
+          // 情形 A：凭据有效，但这条记录是**刚生成、从未上线过**的占位记录
+          // （机器被重装/清空后 identity.json 也没了，安装包又写了一个新 deviceId）。
+          // 此时按指纹找回更早的同指纹记录，把身份和数据一起接回去。
+          const placeholder = resolvedCfg;
+          const neverOnline = placeholder.selfEnrolled === true && !placeholder.lastSeenAt;
+          const fingerprint = neverOnline ? buildFingerprint({ platform, hostname, macAddresses }) : '';
+          if (fingerprint) {
+            const verdict = this.auth.resolveAdoption({
+              fingerprint,
+              isOnline: (id) => this.connections.has(id),
+              excludeDeviceId: placeholder.deviceId,
+            });
+            if (verdict.ok && fingerprintIsStrong(fingerprint)) {
+              try {
+                const adopted = this.auth.adoptDeviceIdentity(verdict.entry.deviceId, token);
+                resolvedCfg = adopted;
+                dropPlaceholderIds = [placeholder.deviceId];
+                identityAdopted = {
+                  deviceId: adopted.deviceId,
+                  label: adopted.label || '',
+                  previousDeviceId: placeholder.deviceId,
+                };
+                this.audit.write({
+                  action: 'device.identity_reclaimed',
+                  deviceId: adopted.deviceId,
+                  placeholderDeviceId: placeholder.deviceId,
+                  label: adopted.label || '',
+                  fingerprint: fingerprintShort(fingerprint),
+                  hostname,
+                  remoteIp,
+                });
+              } catch (err) {
+                this.audit.write({
+                  action: 'device.identity_reclaim_failed',
+                  deviceId: verdict.entry.deviceId,
+                  msg: err.message,
+                  remoteIp,
+                });
+              }
+            }
+          }
+        }
+
+        if (!resolvedCfg) {
+          // 只有「服务端根本不认识的 deviceId」才走指纹认领。
+          // 已知 deviceId + 错 token 一律 E_AUTH：否则旧 token / 伪造 token 都能靠指纹
+          // 重新抢到身份，凭据轮换就形同虚设。
+          const deviceKnown = (this.config.devices || []).some((d) => d.deviceId === deviceId);
+          const fingerprint = deviceKnown ? '' : buildFingerprint({ platform, hostname, macAddresses });
+          if (fingerprint) {
+            const verdict = this.auth.resolveAdoption({
+              fingerprint,
+              isOnline: (id) => this.connections.has(id),
+            });
+            if (verdict.ok) {
+              try {
+                const adopted = this.auth.adoptDeviceIdentity(verdict.entry.deviceId, token);
+                resolvedCfg = adopted;
+                identityAdopted = {
+                  deviceId: adopted.deviceId,
+                  label: adopted.label || '',
+                  previousDeviceId: deviceId || '',
+                };
+                this.audit.write({
+                  action: 'device.identity_adopted',
+                  deviceId: adopted.deviceId,
+                  previousDeviceId: deviceId || '',
+                  label: adopted.label || '',
+                  fingerprint: fingerprintShort(fingerprint),
+                  hostname,
+                  remoteIp,
+                });
+              } catch (err) {
+                this.audit.write({
+                  action: 'device.identity_adopt_failed',
+                  deviceId: verdict.entry.deviceId,
+                  msg: err.message,
+                  remoteIp,
+                });
+              }
+            } else if (verdict.reason !== 'no_match' && verdict.reason !== 'no_fingerprint') {
+              // 有指纹但不认领：记下原因，方便排查「为什么重装后又多了一台」
+              this.audit.write({
+                action: 'device.identity_adopt_skipped',
+                deviceId,
+                reason: verdict.reason,
+                fingerprint: fingerprintShort(fingerprint),
+                hostname,
+                remoteIp,
+              });
+            }
+          }
+        }
+
+        if (!resolvedCfg) {
           this._sendJson(ws, {
             v: 1,
             id: msg.id || 'hello',
@@ -166,15 +269,40 @@ export class DeviceHub extends EventEmitter {
           return;
         }
 
-        authedDeviceId = deviceId;
+        const deviceCfgFinal = resolvedCfg;
+        // 认领成功时 authedDeviceId 必须是被复用的旧 deviceId（仪器身份稳定的核心）
+        authedDeviceId = deviceCfgFinal.deviceId;
         connId = crypto.randomUUID();
 
+        // 占位记录已用不上了：删掉它，避免同一台仪器又留一条离线孤儿
+        if (dropPlaceholderIds.length) {
+          this.auth.dropDevices(dropPlaceholderIds);
+          for (const id of dropPlaceholderIds) this.emit('device.offline', { deviceId: id, connId: null });
+        }
+
+        // 认证通过后绑定指纹：同一台仪器重装前后指纹一致，这条记录就被钉住了
+        if (this.auth.identityPolicy.bindOnHello) {
+          const bind = this.auth.bindDeviceFingerprint(
+            deviceCfgFinal.deviceId,
+            buildFingerprint({ platform, hostname, macAddresses })
+          );
+          if (bind.bound) {
+            this.audit.write({
+              action: 'device.fingerprint_bound',
+              deviceId: deviceCfgFinal.deviceId,
+              reason: bind.reason,
+              hostname,
+              remoteIp,
+            });
+          }
+        }
+
         // 防重连顶号竞态：若已有旧连接，先记下并在替换后关闭旧连接
-        const prev = this.connections.get(deviceId);
+        const prev = this.connections.get(authedDeviceId);
         const connState = {
           connId,
-          deviceId,
-          label: deviceCfg.label || hostname || deviceId,
+          deviceId: authedDeviceId,
+          label: deviceCfgFinal.label || hostname || authedDeviceId,
           hostname: hostname || '',
           os: os || '',
           arch: arch || '',
@@ -203,7 +331,7 @@ export class DeviceHub extends EventEmitter {
         this.connections.set(deviceId, connState);
 
         // 持久化 hello 扩展字段（设计 09 §9.2.1）：供设备离线后展示「休眠可唤醒」与 WoL 信令路由
-        this._persistDeviceMeta(deviceId, {
+        this._persistDeviceMeta(authedDeviceId, {
           platform: connState.platform,
           macAddresses: connState.macAddresses,
           lanGroup: connState.lanGroup,
@@ -230,17 +358,22 @@ export class DeviceHub extends EventEmitter {
             connId,
             serverTime: Date.now(),
             heartbeatSec: this.config.heartbeatSec,
+            // 仪器身份稳定：认领后告知 agent 真实 deviceId（agent 应落盘到 identity.json）
+            deviceId: authedDeviceId,
+            label: connState.label,
+            ...(identityAdopted ? { identityAdopted } : {}),
           },
         });
 
         this._startHeartbeat(connState);
         this.audit.write({
           action: 'device.online',
-          deviceId,
+          deviceId: authedDeviceId,
           connId,
           hostname,
           agentVer,
           remoteIp,
+          ...(identityAdopted ? { adoptedFrom: identityAdopted.previousDeviceId } : {}),
         });
         this.emit('device.online', this._toDeviceView(connState));
         return;

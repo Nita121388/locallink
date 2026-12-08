@@ -54,6 +54,31 @@ export class TransferManager extends EventEmitter {
     fs.appendFile(this.config.storage.historyFile, JSON.stringify(summary) + '\n', 'utf8', () => {});
   }
 
+  /**
+   * 合并重复身份（仪器身份稳定配套）：把一台设备的传输记录改挂到另一台。
+   * 暂存文件名按 transferId 命名，所以只改 deviceId 即可，无需移动文件。
+   */
+  reassignDevice(fromDeviceId, toDeviceId) {
+    const from = String(fromDeviceId || '');
+    const to = String(toDeviceId || '');
+    if (!from || !to || from === to) return 0;
+    let moved = 0;
+    for (const [, t] of this.transfers) {
+      if (t.deviceId !== from) continue;
+      t.deviceId = to;
+      moved += 1;
+    }
+    for (const h of this.history) {
+      if (h.deviceId !== from) continue;
+      h.deviceId = to;
+      moved += 1;
+    }
+    for (const [, tok] of this.tokens) {
+      if (tok.deviceId === from) tok.deviceId = to;
+    }
+    return moved;
+  }
+
   _publicView(t) {
     return {
       transferId: t.transferId,

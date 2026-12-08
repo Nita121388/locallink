@@ -3178,9 +3178,12 @@ function openEnableReceive() {
   $('enable-receive-status').classList.add('hidden');
   fillInstallDirInput();
   $('enable-receive-desc').textContent = needsSelfRegister()
-    ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。重新登记一次即可恢复收发。'
-    : '这台电脑现在只能向外发，不收东西。装上本机组件（一次性，无需注册）即可接收文本、文件与远程命令。';
-  $('btn-enable-download').textContent = needsSelfRegister() ? '⬇️ 重新登记本机' : '⬇️ 下载本机组件';
+    ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。生成一条加入命令重跑一次即可恢复收发。'
+    : '这台电脑现在只能向外发，不收东西。装一次本机组件（生成一条命令，粘进 PowerShell 回车）就能接收文本、文件与远程命令。';
+  // 主路径是「生成可复制的命令」，不是「下载 .cmd 再双击」
+  $('btn-enable-download').textContent = needsSelfRegister() ? '📋 重新生成加入命令' : '📋 生成加入命令';
+  // 重新打开时把上一次生成的命令收起来，避免误用已过期的 15 分钟短链
+  $('enable-cmd-wrap')?.classList.add('hidden');
   // 组件装完会自动上线：轻量轮询，命中即静默刷新
   clearInterval(enableReceiveTimer);
   enableReceiveTimer = setInterval(() => {
@@ -3230,25 +3233,58 @@ $('btn-enable-download').onclick = async () => {
       body: JSON.stringify({ ...proof, installBaseDir }),
     });
     store.state.provision = { deviceId: data.deviceId, label: data.label };
-    const link = document.createElement('a');
-    link.href = data.cmdDownloadUrl;
-    link.download = '';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    status.className = 'ssh-status';
-    status.classList.remove('hidden');
-    status.textContent = `已下载安装包「${data.label}」· 双击运行（会弹一次 UAC），完成后本页自动刷新`;
-    toast('安装包已下载，双击运行即可让这台电脑收发', 'info');
+    // 首选路径：复制一行命令（不落地任何脚本文件，也不在目标机器留垃圾）
+    const cmd = data.psOneLiner || '';
+    const wrap = $('enable-cmd-wrap');
+    const pre = $('enable-cmd');
+    if (cmd && wrap && pre) {
+      pre.textContent = cmd;
+      wrap.classList.remove('hidden');
+      try {
+        await navigator.clipboard.writeText(cmd);
+        status.className = 'ssh-status done';
+        status.classList.remove('hidden');
+        status.textContent = `已复制「${data.label}」的加入命令 · 到目标电脑的 PowerShell 粘贴回车即可（会弹一次 UAC）`;
+        toast('加入命令已复制，粘贴到目标电脑的 PowerShell 回车即可', 'info');
+      } catch {
+        status.className = 'ssh-status';
+        status.classList.remove('hidden');
+        status.textContent = `命令已生成（自动复制被浏览器拦住）· 点下方「复制命令」复制「${data.label}」`;
+      }
+    } else {
+      // 兼容旧服务端：退回下载 .cmd
+      const link = document.createElement('a');
+      link.href = data.cmdDownloadUrl;
+      link.download = '';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      status.className = 'ssh-status';
+      status.classList.remove('hidden');
+      status.textContent = `已下载安装包「${data.label}」· 双击运行（会弹一次 UAC），完成后本页自动刷新`;
+    }
   } catch (err) {
     status.className = 'ssh-status error';
     status.classList.remove('hidden');
-    status.textContent = friendlyError('下载安装包', err);
+    status.textContent = friendlyError('生成加入命令', err);
   } finally {
     btn.disabled = false;
     btn.textContent = prev;
   }
 };
+
+// 复制 / 重新生成加入命令（同一个自接入会话，重新点只是再生成一条短链）
+$('btn-enable-copy')?.addEventListener('click', async () => {
+  const text = $('enable-cmd')?.textContent || '';
+  if (!text || text === '生成中…') return toast('先点「生成加入命令」', 'error');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('命令已复制', 'info');
+  } catch {
+    toast('复制失败，请手动选中命令复制', 'error');
+  }
+});
+$('btn-enable-regen')?.addEventListener('click', () => $('btn-enable-download').click());
 
 // 移除本机组件（原横幅里的「移除」收进 ⚙️ 菜单）
 $('btn-install-dir').onclick = () => {

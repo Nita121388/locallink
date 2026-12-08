@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { defaultIdentityFile, getRememberedIdentity } from './identityStore.js';
+
 /**
  * Agent 配置加载（向后兼容单配置 + 新增 profiles 多环境）
  *
@@ -97,7 +99,7 @@ export function normalizeProfile(name, raw, configDir) {
   };
 }
 
-export function loadAgentConfig(configPath, { profile = null } = {}) {
+export function loadAgentConfig(configPath, { profile = null, identityFile = defaultIdentityFile() } = {}) {
   const full = path.resolve(expandHome(configPath));
   if (!fs.existsSync(full)) {
     throw new Error(`Agent 配置文件不存在: ${full}`);
@@ -120,6 +122,18 @@ export function loadAgentConfig(configPath, { profile = null } = {}) {
     throw new Error(`配置里没有 Profile: ${requested}`);
   }
   for (const [name, p] of Object.entries(activeProfiles)) {
+    // 仪器身份稳定：机器级 identity.json 的凭据优先于安装包里的写入值。
+    // 重装/重新加入时 config.json 会带一个全新 deviceId，直接用它等于把同一台仪器
+    // 变成新机器（聊天、传输、拉黑、头像全断）。identity.json 存在时一律以它为准。
+    p.configDeviceId = p.deviceId;
+    p.configDeviceToken = p.deviceToken;
+    p.identityFile = identityFile;
+    const remembered = getRememberedIdentity(name, p.baseUrl, identityFile);
+    if (remembered) {
+      p.deviceId = remembered.deviceId;
+      p.deviceToken = remembered.deviceToken;
+      p.identitySource = 'identity.json';
+    }
     if (!p.deviceId || !p.deviceToken) throw new Error(`Profile「${name}」缺少 deviceId / deviceToken`);
     if (!p.wssUrl) throw new Error(`Profile「${name}」缺少 baseUrl / serverWssUrl`);
   }
@@ -130,5 +144,6 @@ export function loadAgentConfig(configPath, { profile = null } = {}) {
     profiles: activeProfiles,
     allProfiles,
     isMulti,
+    identityFile,
   };
 }

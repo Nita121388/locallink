@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import { AGENT_VERSION } from './config.js';
 import { MessageCache } from './cache.js';
 import { IdentityServer } from './identity.js';
+import { defaultIdentityFile, forgetIdentity, rememberIdentity } from './identityStore.js';
 import { PathGuard, PathDeniedError, resolveConflictTarget } from './pathGuard.js';
 import { createLogger, PowerManager } from './power.js';
 import { downloadToFile, uploadFile } from './tls.js';
@@ -80,6 +81,8 @@ export class ProfileAgent extends EventEmitter {
     this.profile = profile;
     this.log = createLogger(profile.logsDir);
     this.name = profile.name;
+    // 身份记（跨重新部署稳定）：可被 options 覆盖，方便测试隔离
+    this.identityFile = options.identityFile || profile.identityFile || defaultIdentityFile();
     this.webLoginKey = crypto.randomBytes(32).toString('hex');
     this.presence = profile.presence || 'receive-only';
     this.presenceExpiresAt = 0;
@@ -374,6 +377,26 @@ export class ProfileAgent extends EventEmitter {
       this.backoffIndex = 0;
       this._pinFail = null;
       this.heartbeatSec = Number(msg.data?.heartbeatSec) || this.profile.heartbeatFallbackSec;
+      // 仪器身份稳定：服务端可能在 hello.ok 里下发真实 deviceId（指纹认领时复用旧身份）
+      const assignedDeviceId = String(msg.data?.deviceId || '').trim();
+      if (assignedDeviceId && assignedDeviceId !== this.profile.deviceId) {
+        this.log.info(
+          `身份已认领：${this.profile.deviceId || '(新机器)'} → ${assignedDeviceId}` +
+            (msg.data?.label ? `（${msg.data.label}）` : '')
+        );
+        this.profile.deviceId = assignedDeviceId;
+        if (this.identity) this.identity.deviceId = assignedDeviceId;
+      }
+      // 每次上线都把当前身份落盘：重装/换目录后据此复用，而不是变成新机器
+      rememberIdentity(
+        {
+          profileName: this.name,
+          baseUrl: this.profile.baseUrl,
+          deviceId: this.profile.deviceId,
+          deviceToken: this.profile.deviceToken,
+        },
+        this.identityFile
+      );
       this.log.info(
         `已连接 ${this.profile.baseUrl}（profile=${this.name} heartbeat=${this.heartbeatSec}s conn=${msg.data?.connId || '-'}）`
       );
@@ -391,7 +414,35 @@ export class ProfileAgent extends EventEmitter {
       });
       return;
     }
-    if (msg.type === 'ok' || msg.type === 'err') return; // Agent 不主动发 RPC
+    if (msg.type === 'ok') return; // Agent 不主动发 RPC
+    if (msg.type === 'err') {
+      // 服务端拒绝了本机凭据（设备被移除 / 换了服务端）：先忘掉旧身份记，
+      // 退回安装包自带的凭据重试一次；否则会卡在「认证失败 → 重连 → 再失败」死循环。
+      if (msg.data?.code === 'E_AUTH' && !this._identityResetTried) {
+        this._identityResetTried = true;
+        const fellBack =
+          this.profile.configDeviceId &&
+          this.profile.configDeviceToken &&
+          (this.profile.deviceId !== this.profile.configDeviceId ||
+            this.profile.deviceToken !== this.profile.configDeviceToken);
+        forgetIdentity(this.name, this.identityFile);
+        if (fellBack) {
+          this.log.warn('本机身份记被服务端拒绝，已作废并退回安装包凭据重试');
+          this.profile.deviceId = this.profile.configDeviceId;
+          this.profile.deviceToken = this.profile.configDeviceToken;
+          if (this.identity) this.identity.deviceId = this.profile.deviceId;
+          try {
+            this.ws?.close(4000, 'identity reset');
+          } catch {
+            // ignore
+          }
+          this.backoffIndex = 0;
+          return;
+        }
+        this.log.warn('本机身份记被服务端拒绝且无备用凭据，需要重新加入设备网');
+      }
+      return;
+    }
 
     // exec.run 可能很久：放到后台，结果自行用同一个 id 回传（不阻塞心跳）
     if (msg.type === 'exec.run') {

@@ -131,12 +131,53 @@ bash deploy/deploy-cloudcone.sh --apply        # 同步代码 + personal 初始�
 ### v2 验收
 
 ```bash
+node tests/identity-stability-test.mjs    # 34 项：仪器身份稳定（指纹认领/防顶号/占位记录接回/管理员合并/一行命令加入）
 node tests/personal-e2e-test.mjs         # 7 项：准入隔离/主口令锁定/6 位码审批/手机硬禁 exec/agent-node 全链路/多 Profile/WoL
 node tests/personal-browser-check.mjs    # 真实浏览器：门禁/审批/双 Tab 真二维码/离线只读/移动端（需 Chromium）
 node tests/e2e-test.mjs                  # 原有公司内网版回归
 node tests/browser-check.mjs             # 原有真实浏览器验收（需 Chromium）
 node tests/guest-entry-check.mjs         # 访客加入入口回归：本机 Agent 连着别的服务器时，内网页访客仍能看到「＋/让这台电脑加入」入口（需 Chromium）
 ```
+
+## 仪器身份稳定（同一台机器重装后仍是同一条记录）
+
+**不变量**：同一台仪器重装、重新加入、换安装目录后，仍是同一个 `deviceId` 与同一个名字。
+聊天、文件、传输、拉黑、改名、头像都不迁移、不丢；两台不同仪器绝不会被自动合并。
+
+两层保障（判据都在代码里，不靠人记）：
+
+| 层 | 机制 | 位置 |
+|---|---|---|
+| 机器持久凭据 | `%ProgramData%\LocalLink\identity.json`（Unix `~/.locallink/identity.json`，0600）存 `deviceId + deviceToken`，重装后优先于安装包新写的值 | `agent/src/IdentityStore.cs`、`agent-node/src/identityStore.js` |
+| 服务端指纹认领 | 指纹 = `平台\|主机名\|物理网卡MAC`（剔除 VMware/VirtualBox/Hyper-V/Docker 等虚拟前缀）。命中一条**离线**记录就用旧 `deviceId` 上线，只轮换 token | `server/src/deviceIdentity.js`、`deviceHub.js` |
+
+认领的三条硬边界：
+
+1. **已知 deviceId + 错 token 一律 `E_AUTH`**——否则旧 token／伪造 token 都能靠指纹抢回身份，凭据轮换形同虚设。
+2. **目标正在在线不认领**（防顶号），需要时由管理员显式合并。
+3. **弱指纹不认领**（无主机名且只有一块 MAC），命中多条也不自动合并（克隆镜像/同型号），交管理员。
+
+机器被重装、`identity.json` 也丢了时：安装包生成的**占位记录**（`selfEnrolled` 且从未上线）首次上线会按指纹接回更早的同指纹记录，占位记录随即删除。
+
+管理员合并重复身份（把旧记录的聊天与传输并进要保留的那条）：
+
+```bash
+curl -X POST https://192.168.11.15:8100/api/devices/<旧deviceId>/merge-into/<保留deviceId> \
+  -H "Authorization: Bearer <admin token>" -H "Content-Type: application/json" -d '{}'
+```
+
+## 加入设备网：复制一行命令，不落地任何脚本
+
+不再只给「下载 .cmd 再双击」：网页点「📋 生成加入命令」后直接复制一条 PowerShell 命令，
+粘到目标机器回车即可（不下载脚本文件、不产生临时垃圾）。安装目录仍在 ⚙️「本机组件安装目录」里预先设置，
+命令按该目录安装；`.cmd` 与离线 `.zip` 仍作为兜底保留。
+
+```text
+$ErrorActionPreference='Stop'; $fp='<证书指纹>'; $url='<install.ps1>'; ... DownloadFile($url,$tmp); & powershell -File $tmp
+```
+
+命令保持**纯 ASCII**（中文提示都在被拉取的 `.ps1` 里），避免 `cmd`/PowerShell 编码把字符串写坏。
+
 
 ## 参与者模型（设备 / 访客；无账号）
 

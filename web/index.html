@@ -444,7 +444,7 @@
       <label class="check-row" style="cursor:default">
         <div>
           <strong>只需做一次</strong>
-          <div class="check-sub">下载后双击运行，确认一次权限弹窗；不装也能继续向外发。</div>
+          <div class="check-sub">生成一条命令，粘贴运行并确认一次权限弹窗；不装也能继续向外发。</div>
         </div>
       </label>
       <!-- 安装目录可自选（2026-12-08）：以前写死开发机路径 C:\primary\project\locallink -->
@@ -453,11 +453,22 @@
         <input id="enable-install-dir" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="C:\LocalLink" />
       </label>
       <div class="muted small-text" style="margin-top:4px;">会在这里放 agent\、inbox\、logs\、scripts\。想换盘（比如 D:\LocalLink）直接改，下次自动记住。</div>
+
+      <!-- 首选：复制一行命令（不落地任何临时文件，2026-12-08） -->
+      <div id="enable-cmd-wrap" class="hidden" style="margin-top:12px;">
+        <div class="muted small-text" style="margin-bottom:6px;">把这行命令粘贴到目标电脑的 <strong>PowerShell</strong> 里回车即可（不会下载任何脚本文件）：</div>
+        <pre id="enable-cmd" class="guide-cmd">生成中…</pre>
+        <div class="ssh-actions">
+          <button id="btn-enable-copy" class="btn btn-primary small" type="button">📋 复制命令</button>
+          <button id="btn-enable-regen" class="btn btn-secondary small" type="button">↻ 换一条</button>
+        </div>
+      </div>
+
       <div id="enable-receive-status" class="ssh-status hidden"></div>
     </div>
     <div class="modal-foot">
       <button id="btn-enable-later" class="btn btn-secondary small" type="button">继续仅发送</button>
-      <button id="btn-enable-download" class="btn btn-primary small" type="button">⬇️ 下载本机组件</button>
+      <button id="btn-enable-download" class="btn btn-primary small" type="button">📋 生成加入命令</button>
     </div>
   </div>
 </div>
