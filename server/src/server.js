@@ -741,8 +741,8 @@ export function createServerApp(configPathArg) {
         requestTtlSec: config.pair.requestTtlSec,
         qrTtlSec: config.pair.qrTtlSec,
       },
-      // 内网页「🏠 去我的云端」纯跳转地址（未配置时为空字符串）
-      cloudOrigin: config.cloudOrigin || '',
+      // 已不再下发 cloudOrigin（2026-12-08）：它被任何人访问 /api/server/info 都能读到，
+      // 等于向无关访客泄露主人云端地址。前端「去我的云端」入口改为按本机 agent 自报的已加入网判断。
       heartbeatSec: config.heartbeatSec,
       versionInfo,
       time: Date.now(),
@@ -1056,7 +1056,6 @@ export function createServerApp(configPathArg) {
         serverMode: config.serverMode,
         guestEnabled: auth.guestPolicy.enabled,
         masterConfigured: auth.hasMasterPassphrase(),
-        cloudOrigin: config.cloudOrigin || '',
       });
     }
     const meEntry = result.deviceId ? (config.devices.find((d) => d.deviceId === result.deviceId) || {}) : {};
@@ -1069,8 +1068,7 @@ export function createServerApp(configPathArg) {
       isOwner: isOwnerSession(result),
       deviceKind: meEntry.deviceKind || 'desktop',
       serverMode: config.serverMode,
-      // 内网页「🏠 去我的云端」纯跳转地址（未配置时为空字符串，前端据此决定是否显示入口）
-      cloudOrigin: config.cloudOrigin || '',
+      // 已不再下发 cloudOrigin（2026-12-08）：见 /api/server/info 上方注释
       // 三层身份（设计 08 §2）：admin（SSH 认证）/ device（本机主人）/ guest（未装 Agent）
       loginMode: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',
       actorKind: result.deviceId ? 'device' : result.isAdmin ? 'admin' : 'guest',

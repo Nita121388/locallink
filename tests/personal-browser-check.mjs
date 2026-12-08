@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -189,6 +190,32 @@ try {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // 设备网入口的唯一依据是本机 agent 自报的已加入网（2026-12-08 改）：
+  // 用一个假自证服务声明「这台机器加入了 2 个网：本页这个云端 + 一个公司网」，
+  // 并把公司网的本机快照写进 localStorage，才能验到下拉切换 + 离线只读。
+  const WORK_ORIGIN = 'https://work-net.example.com';
+  const fakeIdentity = (payload) => {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ hostname: 'FAKE', platform: 'windows', agentVer: '0.1.0', webLoginKey: 'x'.repeat(64), ...payload }));
+    });
+    return srv;
+  };
+  const idCloud = fakeIdentity({ deviceId: 'FAKE-CLOUD', profile: 'personal', baseUrl: BASE });
+  const idWork = fakeIdentity({ deviceId: 'FAKE-WORK', profile: 'work', baseUrl: WORK_ORIGIN });
+  await new Promise((r) => idCloud.listen(0, '127.0.0.1', r));
+  await new Promise((r) => idWork.listen(0, '127.0.0.1', r));
+  const sealedWorkCache = JSON.stringify({
+    updatedAt: Date.now(),
+    devices: [{ deviceId: 'cached-pc-1', label: 'CACHED-PC', platform: 'windows', online: false, status: 'cached' }],
+    messages: { 'cached-pc-1': [{ id: 'm1', from: 'cached-pc-1', to: 'me', kind: 'text', text: '缓存消息', ts: Date.now() }] },
+  });
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `
+      window.LOCALLINK_IDENTITY_PORTS = [${idCloud.address().port}, ${idWork.address().port}];
+      try { localStorage.setItem('locallink_cache_${WORK_ORIGIN}', ${JSON.stringify(sealedWorkCache)}); } catch {}
+    `,
+  });
   await send('Page.navigate', { url: BASE + '/' });
   await sleep(1600);
 
@@ -204,7 +231,7 @@ try {
       hasBodyList: !!document.querySelector('#device-list .device-item'),
     };
   })()`);
-  check('未认证访问渲染门禁页（不泄露设备列表）', /加入设备网|确认身份/.test(gateState.title) && gateState.badge.includes('个人私有网') && !gateState.hasBodyList, JSON.stringify(gateState));
+  check('未认证访问渲染门禁页（不泄露设备列表）', /加入设备网|确认身份/.test(gateState.title) && /设备网/.test(gateState.badge) && !gateState.hasBodyList, JSON.stringify(gateState));
   check('门禁页含设备名输入与主口令折叠兜底', gateState.hasName && gateState.hasFallback);
 
   // 敲门
@@ -257,7 +284,7 @@ try {
     devices: document.querySelectorAll('#device-list .device-item').length,
     platformTags: document.querySelectorAll('#device-list .micro-tag').length,
   })`);
-  check('P4 工作台：环境下拉框（可扩展多环境）+ 接入新设备入口 + 审批铃铛', wb.gateHidden && wb.envIsSelect && wb.envOptions >= 2 && wb.addBtn && wb.bell, JSON.stringify(wb));
+  check('P4 工作台：设备网入口（只列本机已加入的网）+ 接入新设备入口 + 审批铃铛', wb.gateHidden && wb.envIsSelect && wb.envOptions >= 2 && wb.addBtn && wb.bell, JSON.stringify(wb));
   check('设备行展示平台微标', wb.platformTags >= 1, String(wb.platformTags));
 
   // 接入新设备双 Tab + 真二维码
@@ -278,10 +305,10 @@ try {
   check('手机 Tab 渲染本地 SVG 真二维码（多模块 + 倒计时）', qr.rects > 100 && qr.countdown, JSON.stringify(qr));
   await evaluate(`document.getElementById('v2-add-device-close').click(); true`);
 
-  // P5 公司内网离线只读
+  // P5 已加入的另一个设备网（公司网）：本机只读缓存
   await evaluate(`(() => {
     const sel = document.querySelector('#v2-env-switch .env-select');
-    const opt = [...sel.options].find((o) => /公司/.test(o.textContent)) || sel.options[1];
+    const opt = [...sel.options].find((o) => o.value !== location.origin) || sel.options[0];
     sel.value = opt.value;
     sel.dispatchEvent(new Event('change'));
     return true;
@@ -291,7 +318,7 @@ try {
     strip: document.getElementById('v2-offline-strip').classList.contains('visible'),
     sendDisabled: document.getElementById('btn-composer-send').disabled,
   })`);
-  check('P5 切公司内网：同一工作台 + 离线只读条 + 输入区置灰', offline.strip && offline.sendDisabled, JSON.stringify(offline));
+  check('P5 切到另一个已加入网：同一工作台 + 离线只读条 + 输入区置灰', offline.strip && offline.sendDisabled, JSON.stringify(offline));
   await evaluate(`document.getElementById('v2-offline-back').click(); true`);
   await sleep(300);
 

@@ -117,6 +117,10 @@ export class ProfileAgent extends EventEmitter {
       platform: profile.platform,
       version: AGENT_VERSION,
       identityPort: options.identityPort ?? profile.identityPort,
+      // 所属设备网：前端「设备网」入口的唯一成员证据（见 identity.js 注释）
+      profileName: profile.name,
+      baseUrl: profile.baseUrl,
+      lanGroup: profile.lanGroup,
     });
     this.macAddresses = collectMacAddresses();
     this._loadPresence();

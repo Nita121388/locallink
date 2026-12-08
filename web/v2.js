@@ -284,7 +284,7 @@ export function maybeShowGate(me) {
     const header = el('header', { class: 'g-header' });
     header.append(
       el('div', { class: 'g-brand' }, el('img', { src: 'icon.svg', alt: 'AnyDoor' }), el('span', { text: 'AnyDoor' })),
-      el('span', { class: 'g-net', html: ICO_LOCK + '<span>我的设备网</span>' })
+      el('span', { class: 'g-net', html: ICO_LOCK + '<span>设备网门禁</span>' })
     );
     card.append(
       header,
@@ -452,7 +452,7 @@ export function maybeShowGate(me) {
       success.append(
         el('span', { text: '✅' }),
         el('div', {},
-          el('div', { class: 'g-success-title', text: '这台设备已加入我的设备网' }),
+          el('div', { class: 'g-success-title', text: '这台设备已加入这个设备网' }),
           el('div', { class: 'g-success-sub', text: '最后一步：让它常驻后台，才能收发消息与文件。' }))
       );
 
@@ -582,7 +582,7 @@ export function showRecoveryScreen({ title = '暂时没能连上', desc = '', ac
   card.append(
     el('div', { class: 'gate-logo-row' },
       el('div', { class: 'gate-brand' }, el('img', { src: 'icon.svg', class: 'gate-logo-img', alt: 'AnyDoor' }), el('span', { class: 'gate-brand-name', text: 'AnyDoor' })),
-      el('span', { class: 'gate-badge', text: '🔒 我的设备网' })
+      el('span', { class: 'gate-badge', text: '🔒 设备网门禁' })
     ),
     el('h1', { class: 'gate-title', text: title }),
     desc ? el('p', { class: 'gate-desc', text: desc }) : null
@@ -628,14 +628,6 @@ export function currentEnv() {
   return env;
 }
 
-function readWorkCache() {
-  try {
-    return JSON.parse(localStorage.getItem(LS_WORK_CACHE) || 'null');
-  } catch {
-    return null;
-  }
-}
-
 /** work 环境快照：仅在局域网模式（公司服）页面里写入本机 localStorage，绝不经过任何网络 */
 let workCacheTimer = null;
 export function saveWorkCache() {
@@ -664,7 +656,7 @@ function writeWorkCacheNow() {
   }
   try {
     localStorage.setItem(
-      LS_WORK_CACHE,
+      cacheKeyFor(normalizeOrigin(location.origin)),
       JSON.stringify({ updatedAt: Date.now(), devices, messages })
     );
   } catch {
@@ -672,150 +664,260 @@ function writeWorkCacheNow() {
   }
 }
 
-// 环境清单（存在 localStorage：可增删、改名、换图标；不再写死两个）
-const LS_ENVS = 'locallink_envs';
+// 环境（设备网）清单：成员资格唯一来自本机 agent 自报，不再预置、不再读服务端配置
+const LS_ENV_META = 'locallink_env_meta'; // 只存显示名/图标（用户可改名），不含成员资格
+const LS_ENVS_LEGACY = 'locallink_envs'; // 旧版自己编的清单，仅用于一次性迁移
 
-function defaultEnvs() {
-  const origin = location.origin;
-  return [
-    { id: 'personal', icon: '🏠', label: '我的设备网', origin },
-    { id: 'work', icon: '🏢', label: '公司设备网', origin: 'https://192.168.11.15:8100' },
-  ];
-}
-
-function readEnvs() {
+function normalizeOrigin(url) {
+  const s = String(url || '').trim();
+  if (!/^https?:\/\//i.test(s)) return '';
   try {
-    const raw = JSON.parse(localStorage.getItem(LS_ENVS) || 'null');
-    if (Array.isArray(raw) && raw.length) return raw;
+    return new URL(s).origin;
   } catch {
-    // 配置损坏时回落默认值
+    return '';
   }
-  const init = defaultEnvs();
-  writeEnvs(init);
-  return init;
 }
 
-function writeEnvs(list) {
+const PRIVATE_HOST_RE = /^(localhost|127\.\d|10\.\d|192\.168\.\d|172\.(1[6-9]|2\d|3[01])\.\d|\[?::1\]?)/i;
+function isPrivateOrigin(origin) {
   try {
-    localStorage.setItem(LS_ENVS, JSON.stringify(list));
+    return PRIVATE_HOST_RE.test(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function readEnvMeta() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_ENV_META) || 'null');
+    if (raw && typeof raw === 'object') return raw;
+  } catch {
+    // 配置损坏当作没有
+  }
+  return {};
+}
+
+function writeEnvMeta(meta) {
+  try {
+    localStorage.setItem(LS_ENV_META, JSON.stringify(meta));
   } catch {
     // ignore
   }
 }
 
-/** 当前页面连着的服务器属于哪个环境：按 origin 匹配，匹配不到就新建一个 */
-function resolveLiveEnvId() {
-  const envs = readEnvs();
-  const origin = location.origin;
-  const hit = envs.find((e) => e.origin && e.origin.replace(/\/+$/, '') === origin);
-  if (hit) return hit.id;
-  const id = `host-${origin.replace(/[^a-z0-9]+/gi, '-')}`;
-  envs.push({ id, icon: '🖥️', label: origin.replace(/^https?:\/\//, ''), origin });
-  writeEnvs(envs);
-  return id;
+/** 一个设备网在本机的显示名/图标（没改过就用默认：内网 🏢 / 公网 ☁️ + 域名） */
+export function netDisplay(origin) {
+  const meta = readEnvMeta()[origin] || {};
+  let host = origin;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    // 保持原字符串
+  }
+  return {
+    icon: meta.icon || (isPrivateOrigin(origin) ? '🏢' : '☁️'),
+    label: meta.label || host,
+  };
 }
 
-/** 环境切换：一个下拉框 + 管理（新增 / 改名 / 删除） */
-function mountEnvSwitcher() {
+/**
+ * 本机 agent 自报的「已加入设备网」（按 origin 去重）。
+ * 唯一依据是 127.0.0.1 自证服务里的 { profile, baseUrl }：每加入一个网就多一个 profile。
+ * 没跑 Agent / Agent 老到不报 baseUrl → 返回空数组（没有成员证据，入口就不显示，绝不编）。
+ */
+export function joinedNets() {
+  const agents = Array.isArray(store.state.localAgents) ? store.state.localAgents : [];
+  const map = new Map();
+  for (const a of agents) {
+    const origin = normalizeOrigin(a && a.baseUrl);
+    if (!origin) continue;
+    const prev = map.get(origin) || { origin, profiles: [], deviceIds: [], ports: [] };
+    const profile = String((a && a.profile) || '');
+    if (profile && !prev.profiles.includes(profile)) prev.profiles.push(profile);
+    if (a.deviceId && !prev.deviceIds.includes(a.deviceId)) prev.deviceIds.push(a.deviceId);
+    if (a.identityPort && !prev.ports.includes(a.identityPort)) prev.ports.push(a.identityPort);
+    map.set(origin, prev);
+  }
+  const live = normalizeOrigin(location.origin);
+  return [...map.values()].sort((a, b) =>
+    a.origin === live ? -1 : b.origin === live ? 1 : a.origin.localeCompare(b.origin)
+  );
+}
+
+/** 每个设备网一份本机快照（按 origin 分键，切网不串） */
+function cacheKeyFor(origin) {
+  return origin ? `locallink_cache_${origin}` : 'locallink_cache_unknown';
+}
+
+/**
+ * 旧版状态迁移（只跑一次，跑完就删旧键）：
+ *  - 旧 `locallink_envs` 里自编的清单 → 只继承显示名/图标到 LS_ENV_META（成员资格不再继承）；
+ *  - 旧固定键 `locallink_work_cache` → 搬到它那个 origin 名下（否则切网后旧快照会丢）；
+ *  - 旧 env id（'personal'/'work'）→ 新 id（origin）。
+ */
+function migrateLegacyEnvState() {
+  let legacy = null;
+  try {
+    legacy = JSON.parse(localStorage.getItem(LS_ENVS_LEGACY) || 'null');
+  } catch {
+    legacy = null;
+  }
+  if (Array.isArray(legacy) && legacy.length) {
+    const meta = readEnvMeta();
+    for (const item of legacy) {
+      const origin = normalizeOrigin(item && item.origin);
+      if (!origin || meta[origin]) continue;
+      meta[origin] = { icon: item.icon || '', label: item.label || '' };
+    }
+    writeEnvMeta(meta);
+    try {
+      const legacyWorkOrigin = normalizeOrigin((legacy.find((e) => e && e.id === 'work') || {}).origin);
+      const raw = localStorage.getItem(LS_WORK_CACHE);
+      if (legacyWorkOrigin && raw && !localStorage.getItem(cacheKeyFor(legacyWorkOrigin))) {
+        localStorage.setItem(cacheKeyFor(legacyWorkOrigin), raw);
+      }
+      const savedEnv = localStorage.getItem(LS_ENV);
+      const hit = legacy.find((e) => e && e.id === savedEnv);
+      if (hit) localStorage.setItem(LS_ENV, normalizeOrigin(hit.origin) || '');
+    } catch {
+      // ignore
+    }
+    try {
+      localStorage.removeItem(LS_ENVS_LEGACY);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    localStorage.removeItem(LS_WORK_CACHE);
+  } catch {
+    // ignore
+  }
+}
+
+/** 给某个设备网改名/换图标（只改本机显示，不影响网本身、不影响成员资格） */
+function renameNet(origin) {
+  const { icon, label } = netDisplay(origin);
+  const next = window.prompt('这个设备网在本机的显示名（可加 emoji，例如「☁️ 我的云端」）', `${icon} ${label}`.trim());
+  if (next === null) return false;
+  const m = next.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
+  const meta = readEnvMeta();
+  meta[origin] = {
+    icon: m ? m[1] : icon,
+    label: m ? m[2].trim() || label : next.trim() || label,
+  };
+  writeEnvMeta(meta);
+  return true;
+}
+
+/** 移动端「我的」面板里的设备网下拉：同样只列本机真加入过的网 */
+function renderMobileEnvSelect() {
+  const sel = $('v2-mobile-env');
+  if (!sel) return;
+  const field = sel.closest('label') || sel;
+  const nets = joinedNets();
+  sel.innerHTML = '';
+  for (const net of nets) {
+    const { icon, label } = netDisplay(net.origin);
+    sel.append(el('option', { value: net.origin, text: `${icon} ${label}` }));
+  }
+  sel.value = env || normalizeOrigin(location.origin);
+  field.classList.toggle('hidden', nets.length < 2);
+}
+
+/**
+ * 设备网入口（两种模式共用）：只列本机「真加入过」的网。
+ *  - 除了当前页没别的网 → 隐藏（不预置、不猜、不读 config.cloudOrigin）；
+ *  - 内网页 / 只加入过一个别的网 → 纯跳转按钮（不读写数据）；
+ *  - 个人页且加入过多个网 → 下拉框（可切到本机只读缓存）+ 改名。
+ */
+function mountEnvBox() {
   const host = $('v2-env-switch');
   if (!host || host.dataset.bound === '1') return;
   host.dataset.bound = '1';
+  migrateLegacyEnvState();
   host.innerHTML = '';
 
   const render = () => {
-    const envs = readEnvs();
-    const live = resolveLiveEnvId();
+    const live = normalizeOrigin(location.origin);
+    const nets = joinedNets();
+    const others = nets.filter((n) => n.origin !== live);
     host.innerHTML = '';
 
-    const select = el('select', { class: 'env-select', title: '切换设备网' });
-    for (const item of envs) {
-      const opt = el('option', { value: item.id, text: `${item.icon} ${item.label}` });
-      if (item.id === env) opt.selected = true;
+    if (!nets.length || !others.length) {
+      host.classList.add('hidden');
+      if (env && env !== live) setEnv(live, { silent: true });
+      renderMobileEnvSelect();
+      return;
+    }
+
+    if (!isPersonal() || nets.length < 2) {
+      for (const net of others) {
+        const { icon, label } = netDisplay(net.origin);
+        host.append(
+          el('button', {
+            class: 'env-cloud-jump',
+            type: 'button',
+            title: `打开 ${net.origin}（本机已加入这个设备网${net.profiles.length ? '：' + net.profiles.join(' / ') : ''}）`,
+            text: `${icon} 去 ${label} ↗`,
+            onclick: () => {
+              window.location.href = net.origin;
+            },
+          })
+        );
+      }
+      host.classList.remove('hidden');
+      renderMobileEnvSelect();
+      return;
+    }
+
+    const current = env || live;
+    const select = el('select', { class: 'env-select', title: '切换设备网（只列本机真加入过的网）' });
+    for (const net of nets) {
+      const { icon, label } = netDisplay(net.origin);
+      const opt = el('option', { value: net.origin, text: `${icon} ${label}` });
+      if (net.origin === current) opt.selected = true;
       select.append(opt);
     }
     select.onchange = () => setEnv(select.value);
-    // 状态点：实时环境=绿；有缓存=琥珀；无缓存=灰
-    const current = envs.find((e) => e.id === env) || envs[0];
-    const isLive = current && current.id === live;
-    const cache = isLive ? null : readEnvCache(current ? current.id : '');
+    const isLive = current === live;
+    const cache = isLive ? null : readEnvCache(current);
     const dot = el('span', {
       class: `dot ${isLive ? 'dot-green' : cache ? 'dot-amber' : 'dot-gray'}`,
       title: isLive ? '实时连接' : cache ? '本机只读缓存' : '无缓存',
     });
-
-    const addBtn = el('button', {
-      class: 'env-edit',
-      type: 'button',
-      title: '添加设备网',
-      text: '＋',
-      onclick: () => addEnvDialog(),
-    });
     const editBtn = el('button', {
       class: 'env-edit',
       type: 'button',
-      title: '改名 / 删除当前设备网',
+      title: '给这个设备网改名 / 换图标（只改本机显示）',
       text: '✎',
-      onclick: () => editEnvDialog(),
+      onclick: () => {
+        if (renameNet(current)) {
+          render();
+          ctx.toast('已保存（只改本机显示，不影响设备网本身）', 'info');
+        }
+      },
     });
-
-    host.append(dot, select, addBtn, editBtn);
+    host.append(dot, select, editBtn);
     host.classList.remove('hidden');
-  };
-
-  const addEnvDialog = () => {
-    const envs = readEnvs();
-    const name = window.prompt('新设备网名称（可加 emoji，例如「🏫 实验室」）');
-    if (!name) return;
-    const origin = window.prompt('这个网的地址（可留空，之后在它的地址打开一次自动补上）', '') || '';
-    const m = name.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
-    const id = `env-${Date.now().toString(36)}`;
-    envs.push({
-      id,
-      icon: m ? m[1] : '🖥️',
-      label: (m ? m[2] : name).trim() || name,
-      origin: origin.trim() || '',
-    });
-    writeEnvs(envs);
-    render();
-    ctx.toast('已添加设备网。在它的地址打开一次后，这里就有只读缓存', 'info');
-  };
-
-  const editEnvDialog = () => {
-    const envs = readEnvs();
-    const cur = envs.find((e) => e.id === env) || envs[0];
-    const next = window.prompt('设备网名称（留空则删除这个设备网）', `${cur.icon} ${cur.label}`.trim());
-    if (next === null) return;
-    if (!next.trim()) {
-      if (envs.length <= 1) return ctx.toast('至少保留一个设备网', 'error');
-      if (!window.confirm(`删除「${cur.icon} ${cur.label}」这个设备网入口？只删本页入口，不影响设备与数据。`)) return;
-      const idx = envs.findIndex((e) => e.id === cur.id);
-      envs.splice(idx, 1);
-      writeEnvs(envs);
-      setEnv(envs[0].id);
-      render();
-      return;
-    }
-    const m = next.match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
-    cur.icon = m ? m[1] : cur.icon;
-    cur.label = (m ? m[2] : next).trim() || cur.label;
-    writeEnvs(envs);
-    render();
-    ctx.toast('已保存', 'info');
+    renderMobileEnvSelect();
   };
 
   store.on('devices', render);
+  store.on('localAgents', render); // 本机 agent 清单可能页面起来之后才探测到 / 刚装好
   const back = $('v2-offline-back');
-  if (back) back.onclick = () => setEnv(resolveLiveEnvId());
-  const envs = readEnvs();
-  const saved = localStorage.getItem(LS_ENV);
-  const ids = envs.map((e) => e.id);
-  setEnv(ids.includes(saved) ? saved : resolveLiveEnvId(), { silent: true });
-  render();
-}
+  if (back) {
+    // 按钮写“切回 <实时那个网的名字>”：以前写死“我的设备网”，在别人/公司服上也这么写就是胡说
+    const { icon, label } = netDisplay(normalizeOrigin(location.origin));
+    back.textContent = `切回 ${icon} ${label}`;
+    back.onclick = () => setEnv(normalizeOrigin(location.origin));
+  }
 
-/** 每个环境一份本机缓存（旧 key 兼容 work） */
-function cacheKeyFor(id) {
-  return id === 'work' ? LS_WORK_CACHE : `locallink_cache_${id}`;
+  const live = normalizeOrigin(location.origin);
+  const saved = localStorage.getItem(LS_ENV) || '';
+  const joined = joinedNets().map((n) => n.origin);
+  setEnv(joined.includes(saved) ? saved : live, { silent: true });
+  render();
 }
 
 function readEnvCache(id) {
@@ -856,19 +958,25 @@ function setOfflineStrip(visible, text) {
 }
 
 function setEnv(next, { silent = false } = {}) {
-  if (env === next) return;
-  const live = resolveLiveEnvId();
+  const live = normalizeOrigin(location.origin);
+  const target = normalizeOrigin(next) || live;
+  if (env === target) return;
   if (env === live && !liveSnapshot) takeLiveSnapshot();
-  env = next;
-  localStorage.setItem(LS_ENV, next);
+  env = target;
+  store.state.envId = target;
+  try {
+    localStorage.setItem(LS_ENV, target);
+  } catch {
+    // ignore
+  }
 
-  if (next === live) {
+  if (target === live) {
     store.state.readonly = false;
     if (!restoreLiveSnapshot()) ctx.refreshDevices?.();
     setOfflineStrip(false);
     ctx.renderAll?.();
   } else {
-    const cache = readEnvCache(next);
+    const cache = readEnvCache(target);
     store.state.readonly = true;
     if (cache && Array.isArray(cache.devices) && cache.devices.length) {
       store.setDevices(
@@ -884,8 +992,7 @@ function setEnv(next, { silent = false } = {}) {
       );
     } else {
       store.setDevices([]);
-      const target = readEnvs().find((e) => e.id === next) || {};
-      const where = target.origin ? target.origin.replace(/^https?:\/\//, '') : '这个设备网的服务器';
+      const where = target.replace(/^https?:\/\//, '') || '这个设备网的服务器';
       setOfflineStrip(
         true,
         `📴 <strong>还没有这个网的缓存</strong> · 在能访问 ${where} 的网络里打开一次就有了`
@@ -894,7 +1001,7 @@ function setEnv(next, { silent = false } = {}) {
     ctx.renderAll?.();
   }
   store.emit('devices');
-  if (!silent) ctx.toast(next === live ? '已切换到实时连接' : '已切换到本机缓存（只读）', 'info');
+  if (!silent) ctx.toast(target === live ? '已切换到实时连接' : '已切换到本机缓存（只读）', 'info');
 }
 
 const fmtSize = (n) => {
@@ -931,7 +1038,10 @@ function renderApprovalUi() {
   if (mobileBadge) mobileBadge.classList.toggle('visible', !!pendingRequests.length);
 
   strip.innerHTML = '';
-  strip.classList.toggle('visible', !!pendingRequests.length && currentEnv() !== 'work');
+  strip.classList.toggle(
+    'visible',
+    !!pendingRequests.length && currentEnv() === normalizeOrigin(location.origin)
+  );
   for (const req of pendingRequests) {
     const row = el('div', { class: 'approval-row' });
     const info = el('div', { class: 'approval-info' });
@@ -1084,7 +1194,7 @@ async function createQr(qrBox, meta) {
     });
     meta.append(
       countdown,
-      el('div', { class: 'qr-lead', text: '用手机相机扫码，直接连入我的设备网' }),
+      el('div', { class: 'qr-lead', text: '用手机相机扫码，直接连入这个设备网' }),
       el('div', { class: 'qr-badges' },
         el('span', { class: 'tag tag-online', text: '扫码即连' }),
         el('span', { class: 'tag tag-safe', text: '免装 App' }),
@@ -1131,20 +1241,22 @@ export function platformLabel(platform) {
 
 /** 设备行补充：平台微标 + 状态标签（📴 缓存快照 / 💤 休眠可唤醒 / 📱 手机·可收发） */
 export function decorateDeviceRow(dev, topNode) {
-  // 多设备网时设备行带归属网徽标（R4：单网不显示，避免噪音）；当前列表即当前网，如实标注
+  // 多设备网时设备行带归属网徽标（R4：单网不显示，避免噪音）；当前列表即当前网，如实标注。
+  // 设备网清单只来自本机 agent 自报的「已加入网」，不再读 localStorage 预置。
   try {
-    const envs = readEnvs();
-    if (envs.length > 1) {
-      const cur = envs.find((e) => e.id === env) || envs[0];
-      if (cur && cur.icon) {
+    const nets = joinedNets();
+    if (nets.length > 1) {
+      const current = currentEnv() || normalizeOrigin(location.origin);
+      const { icon, label } = netDisplay(current);
+      if (icon) {
         topNode.insertBefore(
-          el('span', { class: 'micro-tag micro-net', text: cur.icon, title: `设备网：${cur.label}` }),
+          el('span', { class: 'micro-tag micro-net', text: icon, title: `设备网：${label}` }),
           topNode.firstChild
         );
       }
     }
   } catch {
-    // 读不到环境清单就不显示（宁缺勿假）
+    // 读不到设备网清单就不显示（宁缺勿假）
   }
   // 离线只读（缓存快照）：优先说明「这是本机快照，当前不在该网」，不叠加实时平台/休眠标签，
   // 避免出现「本机 + 离线」这种自相矛盾的呈现（G8）
@@ -1291,7 +1403,7 @@ function mountMobileNav() {
   if (envSel) {
     envSel.addEventListener('change', () => setEnv(envSel.value));
     store.on('devices', () => {
-      envSel.value = currentEnv() || 'personal';
+      envSel.value = currentEnv() || normalizeOrigin(location.origin);
     });
   }
 }
@@ -1421,42 +1533,28 @@ function mountOwnerActions() {
   refresh();
 }
 
-// ================================================================ 云端跳转（内网页，配置驱动）
+// ================================================================ 设备网入口（见上方 mountEnvBox）
 
-/** 内网页「🏠 去我的云端」：纯跳转、无缓存。地址来自服务端 config.cloudOrigin（脱敏下发），
- *  未配置 / 非法 / 与当前同源时一律不显示。挂在环境胶囊同一位置，与公网页环境切换入口对齐。 */
-function mountCloudJump() {
-  const host = $('v2-env-switch');
-  if (!host) return;
-  const target = String(store.state.serverInfo?.cloudOrigin || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(target) || target === location.origin) return;
-  host.innerHTML = '';
-  const btn = el('button', {
-    class: 'env-cloud-jump',
-    type: 'button',
-    title: `打开我的设备网 ${target}（过门禁 / 主口令认领）`,
-    text: '🏠 去我的云端 ↗',
-    onclick: () => {
-      window.location.href = target;
-    },
-  });
-  host.append(btn);
-  host.classList.remove('hidden');
-}
+/**
+ * 已下线：「🏠 去我的云端」不再由服务端 config.cloudOrigin 驱动。
+ * 那个地址是被人手填进 config.json 的，于是连一台从没加入过该网的机器也会挂着指路牌，
+ * 把主人的私人云端地址泄露给内网所有访问者（2026-12-08 实跳 door.break.ccwu.cc 的现场）。
+ * 现在统一交给 mountEnvBox：只有本机 agent 真自报过那个网，才会出现入口。
+ */
 
 export function initV2(appCtx) {
   mountComposerResize(); // 两种模式都要能调整输入框高度
   ctx = appCtx;
   if (!isPersonal()) {
-    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源）+ 云端跳转，界面其余保持原样；
+    // 局域网模式：只挂「公司快照写入本机缓存」（离线只读数据源）+ 设备网入口，界面其余保持原样；
     // 但移动端底部导航两种模式都要挂（否则内网手机端没有任何设备/聊天入口）
     store.on('devices', saveWorkCache);
     store.on('messages', saveWorkCache);
-    mountCloudJump();
+    mountEnvBox();
     mountMobileNav();
     return;
   }
-  mountEnvSwitcher();
+  mountEnvBox();
   mountAddDevice();
   mountOwnerActions();
   mountMobileNav();

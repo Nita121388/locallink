@@ -89,7 +89,7 @@
     <div class="offline-strip-inner">
       <span>📴 <strong>离线只读模式</strong> · 正在浏览本机缓存的公司历史与文件，公司数据绝不上传公网</span>
     </div>
-    <button id="v2-offline-back" class="btn btn-secondary small" type="button">切回 🏠 我的设备网</button>
+    <button id="v2-offline-back" class="btn btn-secondary small" type="button">切回实时连接</button>
   </div>
   <!-- v2-personal:end -->
 
@@ -97,12 +97,14 @@
     <!-- 左：设备栏 -->
     <aside class="sidebar" id="left-sidebar">
       <!-- v2-personal:begin -->
-      <!-- 环境切换（个人公网模式）内嵌占位；内网模式下 v2.js 会在这里挂「🏠 去我的云端」纯跳转入口（需服务端配置 cloudOrigin） -->
+      <!-- 设备网入口：只列本机 agent 真加入过的网（v2.js mountEnvBox）；没有别的已加入网就整个隐藏 -->
       <div id="v2-env-switch" class="env-box hidden"></div>
       <!-- v2-personal:end -->
       <div class="sidebar-head">
         <div class="sidebar-title-group">
-          <span class="sidebar-title">我的设备网</span>
+          <!-- 不再写死「我的设备网」：这里列的只是“当前正在看的那个设备网的设备”，
+               网名本身已经在上方的设备网入口里（v2.js mountEnvBox），写两遍既重复又容易说错。-->
+          <span class="sidebar-title">设备</span>
           <span id="device-count" class="sidebar-member-count">0 台在线</span>
         </div>
         <div class="sidebar-head-actions">
@@ -331,9 +333,9 @@
   <section id="v2-m-me" class="v2-m-sheet v2-sheet-me">
     <h3>👤 我的</h3>
     <label class="v2-m-field">设备网
+      <!-- 选项由 v2.js renderMobileEnvSelect() 按本机 agent 自报的已加入网填充；只有一个网就隐藏 -->
       <select id="v2-mobile-env" class="input">
-        <option value="personal">🏠 我的设备网</option>
-        <option value="work">🏢 公司设备网（本机缓存）</option>
+        <option value="">（未检测到本机加入过多个设备网）</option>
       </select>
     </label>
     <button id="v2-emergency-exec-off" class="btn btn-danger-soft v2-m-btn" type="button">🛑 紧急关闭本机远程执行</button>

@@ -82,12 +82,21 @@ function friendlyError(action, err) {
 
 // ---------------------------------------------------------------- 本机 agent 探测 + 设备免登录
 
-const IDENTITY_PORTS = [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
+/**
+ * 探测端口清单。默认 8137-8146；自动化测试可用 `window.LOCALLINK_IDENTITY_PORTS = [18137]`
+ * 在页面加载前覆盖，避免被本机真实跑着的 Agent 干扰（测试确定性）。
+ */
+const IDENTITY_PORTS = (() => {
+  const override = globalThis.LOCALLINK_IDENTITY_PORTS;
+  if (Array.isArray(override) && override.length) return override.map((p) => Number(p)).filter(Boolean);
+  return [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
+})();
 
 /**
  * 探测同机全部 agent（只监听 127.0.0.1）。命中即可拿到 deviceId + webLoginKey，
  * 这是唯一不被 NAT 干扰的「本机」证据，也是免登录凭据。
  * 同机可能跑多个 agent 实例（连不同服务端）：全部探测出来，逐个尝试 device-login。
+ * 每个实例还会自报 profile/baseUrl —— 这就是「这台机器加入过哪些设备网」的唯一依据（v2 的环境入口用它）。
  */
 async function probeLocalAgents() {
   const probes = IDENTITY_PORTS.map(async (port) => {
@@ -110,6 +119,12 @@ async function probeLocalAgents() {
 
 /** 已探测到的同机 agent 身份列表（端口顺序） */
 let localAgentIdentities = [];
+
+/** 把本机自证清单同步给 store：v2 的「设备网」入口只认这份证据 */
+function publishLocalAgents() {
+  store.state.localAgents = localAgentIdentities;
+  store.emit('localAgents');
+}
 
 /** 逐个尝试用同机 agent 换会话；返回 device-login 成功的那个身份（即连到本服务端的「本机」） */
 async function deviceLoginAnyAgent() {
@@ -284,6 +299,7 @@ async function detectAgent() {
     store.state.agentPresent = true;
     if (!store.state.agentIdentity) store.state.agentIdentity = localAgentIdentities[0];
   }
+  publishLocalAgents();
   return localAgentIdentities;
 }
 
@@ -368,6 +384,7 @@ function startGuestUpgradeWatch() {
       return;
     }
     localAgentIdentities = await probeLocalAgents();
+    publishLocalAgents();
     if (!localAgentIdentities.length) return;
     const hit = await deviceLoginAnyAgent();
     if (!hit) return;

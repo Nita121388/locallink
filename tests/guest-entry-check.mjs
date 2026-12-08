@@ -9,6 +9,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,23 @@ const check = (name, cond, detail = '') => {
   }
 };
 const sha256Hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
+// 测试服务端用自签证书：页面侧已 --ignore-certificate-errors，Node 侧显式跳过验证
+const getJson = (url) =>
+  new Promise((resolve, reject) => {
+    https
+      .get(url, { rejectUnauthorized: false }, (res) => {
+        let d = '';
+        res.on('data', (c) => (d += c));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(d));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      })
+      .on('error', reject);
+  });
 
 // --- 证书
 const certPath = path.join(root, 'server.crt');
@@ -69,8 +87,8 @@ const cfg = {
   transferTokenTtlSec: 300,
   apiTokens: [],
   devices: [{ deviceId: fakeId, label: 'OTHER-PC', tokenSha256: sha256Hex('x') }],
-  // 内网页「🏠 去我的云端」跳转入口：配置了才显示（纯跳转、无缓存）
-  cloudOrigin: 'https://103.232.95.102:8100',
+  // 内网页「🏠 去我的云端」入口：本机 agent 自己报的已加入网（旧的 config.cloudOrigin 已不再生效）
+  cloudOrigin: 'https://config-leak.example.com',
 };
 const cfgPath = path.join(root, 'server-config.json');
 fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
@@ -79,6 +97,26 @@ await new Promise((r) => srv.httpsServer.listen(0, '127.0.0.1', r));
 const port = srv.httpsServer.address().port;
 const BASE = `https://127.0.0.1:${port}`;
 srv.config.publicBaseUrl = BASE;
+
+// --- 假的本机 Agent 自证服务（只监听 loopback）：模拟「这台机器加入过哪些设备网」。
+// 设备网入口的唯一依据就是它的 { profile, baseUrl }，与 config.cloudOrigin 无关。
+const CLOUD_ORIGIN = 'https://my-cloud.example.com';
+let identityPayload = {
+  deviceId: 'OTHER-NET-PC',
+  hostname: 'OTHER-NET-PC',
+  label: 'OTHER-NET-PC',
+  platform: 'windows',
+  agentVer: '0.1.0',
+  webLoginKey: 'x'.repeat(64),
+  profile: 'personal',
+  baseUrl: CLOUD_ORIGIN,
+};
+const fakeIdentity = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ ...identityPayload, identityPort: fakeIdentity.address().port }));
+});
+await new Promise((r) => fakeIdentity.listen(0, '127.0.0.1', r));
+const fakeIdentityPort = fakeIdentity.address().port;
 
 // --- Chromium (CDP)
 const profile = path.join(root, 'profile');
@@ -154,6 +192,10 @@ try {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // 固定探测端口到假自证服务，避免被本机真实在跑的 Agent 干扰（确定性）
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.LOCALLINK_IDENTITY_PORTS = [${fakeIdentityPort}];`,
+  });
   await send('Page.navigate', { url: BASE + '/' });
   await waitFor(`!!document.getElementById('auth-badge') && !document.getElementById('auth-badge').classList.contains('hidden')`, 20000, '身份徽标');
 
@@ -162,7 +204,7 @@ try {
     const visible = (id) => { const n = q(id); return !!n && !n.classList.contains('hidden') && getComputedStyle(n).display !== 'none'; };
     return {
       badge: q('auth-badge').textContent,
-      addSelf: visible('btn-add-self'),
+      addSelf: !!document.getElementById('btn-add-self'), // R4 侧栏入口合并后该按钮已移除
       guestJoin: visible('btn-guest-join'),
       guestJoinText: q('btn-guest-join')?.textContent || '',
       toggleSelf: visible('btn-toggle-self-visible'),
@@ -173,7 +215,7 @@ try {
   })()`);
   console.log('  state =', JSON.stringify(state));
   check('访客身份（本机 Agent 连的是别的服务器）', /访客/.test(state.badge), state.badge);
-  check('侧栏 ＋（让本机加入）可见', state.addSelf, JSON.stringify(state));
+  check('旧侧栏 ＋ 已下线（入口合并到底部 CTA）', state.addSelf === false, JSON.stringify(state));
   check('侧栏底部「🛡️ 让这台电脑加入」可见', state.guestJoin && /加入/.test(state.guestJoinText), JSON.stringify(state));
   check('没有伪造本机（🙈 隐藏本机不显示）', !state.toggleSelf, JSON.stringify(state));
 
@@ -183,15 +225,34 @@ try {
   const modalOpen = await evaluate(`!document.getElementById('enable-receive-overlay').classList.contains('hidden')`);
   check('点击入口能打开「让这台电脑能收发」引导', modalOpen);
   check(
-    '内网页显示「🏠 去我的云端」纯跳转入口（地址来自 config.cloudOrigin）',
-    state.cloudJump && state.cloudJumpTitle.includes('103.232.95.102:8100'),
+    '内网页显示「去别的设备网」入口（地址来自本机 agent 自报的已加入网）',
+    state.cloudJump && state.cloudJumpTitle.includes('my-cloud.example.com'),
     JSON.stringify(state)
   );
+  check(
+    'config.cloudOrigin 不再被当成指路牌（不向访客泄露配置里的地址）',
+    !state.cloudJumpTitle.includes('config-leak.example.com'),
+    JSON.stringify(state)
+  );
+  const infoJson = await getJson(`${BASE}/api/server/info`).catch(() => ({}));
+  check('/api/server/info 不再下发 cloudOrigin', !('cloudOrigin' in infoJson), JSON.stringify(infoJson));
+
+  // 反向场景：本机 Agent 报的就是「当前正在看的这个网」→ 没有别的网可去 → 入口整块隐藏
+  identityPayload = { ...identityPayload, baseUrl: BASE, profile: 'work' };
+  await send('Page.navigate', { url: BASE + '/' });
+  await waitFor(`!!document.getElementById('auth-badge') && !document.getElementById('auth-badge').classList.contains('hidden')`, 20000, '身份徽标（第二次）');
+  await sleep(500);
+  const second = await evaluate(`(() => {
+    const n = document.getElementById('v2-env-switch');
+    return { hidden: !n || n.classList.contains('hidden') || getComputedStyle(n).display === 'none', html: n?.innerHTML || '' };
+  })()`);
+  check('只加入了当前这个网时，设备网入口整块隐藏', second.hidden, JSON.stringify(second));
   check('零 JS 错误', errors.length === 0, errors.join(' | '));
 } finally {
   try { ws.close(); } catch {}
   try { chrome.kill(); } catch {}
   try { srv.httpsServer.close(); } catch {}
+  try { fakeIdentity.close(); } catch {}
 }
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

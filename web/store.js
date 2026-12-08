@@ -45,6 +45,9 @@ export const state = {
   loopbackDeviceId: '', // 同机 agent 通过 127.0.0.1 自证（唯一、自动的本机识别依据）
   agentPresent: false,
   agentIdentity: null,
+  // 本机 agent 自证清单（每个加入过的设备网一条，含 profile/baseUrl）：
+  // 「设备网」入口的唯一成员证据，v2.joinedNets() 只读这份
+  localAgents: [],
   deviceLogin: false,
   viewMode: localStorage.getItem(LS_VIEW_MODE) || 'chat',
   // 只读模式（切到本机缓存环境时）：输入区置灰，不可发送

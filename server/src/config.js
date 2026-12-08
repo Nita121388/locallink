@@ -23,7 +23,10 @@ export function loadConfig(configPathArg) {
     host: process.env.LOCALLINK_HOST || raw.host || '0.0.0.0',
     port: Number(process.env.LOCALLINK_PORT || raw.port || 8100),
     publicBaseUrl: (process.env.LOCALLINK_PUBLIC_URL || raw.publicBaseUrl || `https://127.0.0.1:${raw.port || 8100}`).replace(/\/+$/, ''),
-    // 内网页「🏠 去我的云端」跳转地址（纯跳转、无缓存）：留空则不显示该入口；公网 cloudcone 地址由部署方填写
+    // 已废弃（2026-12-08）：不再通过任何接口下发，也不再驱动前端「去我的云端」入口。
+    // 原因：那只是个被人手填进配置的地址，连从没加入过该网的机器也会挂上入口，
+    // 把主人云端地址泄露给内网所有访问者。现在入口按「本机 agent 真加入过哪个网」判断。
+    // 保留解析仅为兼容旧 config.json 不报错；新部署可直接删除该字段。
     cloudOrigin: String(raw.cloudOrigin || '').trim().replace(/\/+$/, ''),
     tls: {
       certPath: resolveRel(raw.tls?.certPath, './certs/server.crt'),

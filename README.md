@@ -75,17 +75,27 @@ loginctl enable-linger "$USER"
 
 数据资产边界（红线）：`work` 通道历史只落本机磁盘 `cache/work/` 与浏览器 localStorage，**没有任何接口会把它推到 personal 服务端**；离线只读由 `ll.mjs history --offline` 与前端「🏢 公司内网」胶囊呈现。
 
-### 内网页「🏠 去我的云端」入口（`cloudOrigin`）
+### 设备网入口：只认「这台机器真加入过」
 
-内网（`serverMode: "lan"`）页面在设备栏顶部显示一个跳转按钮，用一个新页面打开个人云端（过云端门禁/主口令）。
-纯跳转、不带任何内网数据；**地址来自服务端配置**，未配置则不显示入口：
+设备栏顶部的设备网入口（个人页下拉框 / 内网页跳转按钮）**不预置任何网、也不读服务端配置**，
+唯一依据是本机 agent 在 `127.0.0.1:8137-8146` 的 `/identity` 里自报的 `{ profile, baseUrl }`
+（每加入一个设备网 = agent 配置里多一个 profile = 一个自证端口）：
 
-```json
-{ "cloudOrigin": "https://103.232.95.102:8100" }
-```
+| 本机实际情况 | 界面 |
+|---|---|
+| 没跑 Agent / 只加入了当前正在看的这个网 | 整块入口隐藏 |
+| 加入了另一个网（如内网页上看到「☁️ 去 my-cloud ↗」） | 单个纯跳转按钮，不读写任何数据 |
+| 加入了多个网（个人页） | 下拉框 + 状态点 + 改名（只改本机显示） |
 
-- 改 `config.json` 后需重启服务端（配置只在启动时读取）；`GET /api/server/info` 与 `GET /api/auth/me` 会以 `cloudOrigin` 字段脱敏下发；
-- 前端只接受 `http(s)` 且与当前页不同源的地址，避免自跳转死循环。
+- 收口原因（2026-12-08）：旧版把 `config.json` 的 `cloudOrigin` 直挂成「🏠 去我的云端」按钮，
+  于是**从没加入过该网的机器**（如公司内网服）也在向所有访问者展示主人的私人云端地址，实跳 `door.break.ccwu.cc`。
+- 现在 `cloudOrigin` 已不再通过 `/api/server/info`、`/api/auth/me` 下发，也不再驱动任何界面；新部署可删掉该字段。
+- 旧版 localStorage 痕迹（`locallink_envs` 自编清单、固定键 `locallink_work_cache`）会在页面首次加载时一次性迁移到
+  `locallink_env_meta`（显示名/图标）与按 origin 分键的缓存，不会丢旧快照。
+- 给这个能力加字段：`agent-node/src/identity.js` 的 payload（`profile` / `baseUrl` / `lanGroup`）与 `web/app.js` 的探测。
+- 开发期验证不用装真 Agent：`node scripts/dev-identity.mjs --port 8137 --profile personal --base-url https://my-cloud.example.com`
+  起两个端口（两个 profile）就是「加入了两个网」，刷新页面即可看到入口的出现/消失。
+  自动化回归：`node tests/guest-entry-check.mjs`（内网页 + 隐藏）、`node tests/personal-browser-check.mjs`（下拉 + 离线只读）。
 
 ### 跨平台 Agent（`agent-node/`）
 
