@@ -19,14 +19,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
 const TMP = path.join(ROOT, 'tmp', 'polish-shot');
 const SHOTS_ROOT = path.join(ROOT, 'docs', 'polish', 'screenshots');
-const { createServerApp } = await import(path.join(ROOT, 'server/src/server.js'));
-const { sha256Hex } = await import(path.join(ROOT, 'server/src/auth.js'));
+// Windows 上绝对路径必须转成 file:// URL，否则 ESM loader 报 ERR_UNSUPPORTED_ESM_URL_SCHEME
+const { createServerApp } = await import(pathToFileURL(path.join(ROOT, 'server/src/server.js')).href);
+const { sha256Hex } = await import(pathToFileURL(path.join(ROOT, 'server/src/auth.js')).href);
 
 // ---------------- CLI ----------------
 const argv = process.argv.slice(2);
@@ -39,6 +40,8 @@ const argValue = (name, def = null) => {
 const ROUND = argValue('--round', 'R00');
 const PHASE = argValue('--phase', 'before');
 const ONLY = argValue('--scenes', '').split(',').map((s) => s.trim()).filter(Boolean);
+// --seed-chat：给「本机」会话播种几条 CLI 身份的消息，让参与者条/名片统计有对象可拍
+const SEED_CHAT = argv.includes('--seed-chat');
 const OUT_DIR = path.join(SHOTS_ROOT, ROUND, PHASE);
 
 // ---------------- 场景定义（同一场景前后必须完全一致） ----------------
@@ -216,6 +219,52 @@ const SCENES = [
     })()`,
   },
   {
+    // 参与者筛选：点别人的 chip → 时间线只剩 TA 的消息，chip 高亮 + 出现「取消筛选」
+    name: 'participant-filter',
+    viewport: DESKTOP,
+    waitFor: `document.querySelectorAll('#participants .participant-chip:not(.clear)').length >= 2`,
+    setup: `(async () => {
+      // 先切到「有往来记录」的那台设备（--seed-chat 播种在某个具体设备上）
+      for (const item of [...document.querySelectorAll('#device-list .device-item')]) {
+        item.click();
+        await new Promise(r => setTimeout(r, 350));
+        if (document.querySelectorAll('#timeline .bubble-wrap').length) break;
+      }
+      const chips = [...document.querySelectorAll('#participants .participant-chip:not(.clear)')];
+      if (chips.length < 2) return false;
+      chips[1].click();
+      await new Promise(r => setTimeout(r, 400));
+      return document.querySelectorAll('#participants .participant-chip.active').length === 1;
+    })()`,
+    reset: `(async () => {
+      document.querySelector('#participants .participant-chip.clear')?.click();
+      await new Promise(r => setTimeout(r, 300));
+      return true;
+    })()`,
+  },
+  {
+    // 名片真实统计：首次出现 / 最近活跃 / 消息数 / 文本·文件·命令构成
+    name: 'name-card-stats',
+    viewport: DESKTOP,
+    waitFor: `document.querySelectorAll('#timeline .bubble-wrap .avatar').length >= 1`,
+    setup: `(async () => {
+      // 同上：先定位到有消息的设备，再点第一条消息的头像
+      for (const item of [...document.querySelectorAll('#device-list .device-item')]) {
+        if (document.querySelectorAll('#timeline .bubble-wrap .avatar').length) break;
+        item.click();
+        await new Promise(r => setTimeout(r, 350));
+      }
+      document.querySelector('#timeline .bubble-wrap .avatar')?.click();
+      for (let i = 0; i < 40; i++) {
+        await new Promise(r => setTimeout(r, 100));
+        const rows = [...document.querySelectorAll('.name-card-row')];
+        if (rows.length >= 5 && rows[3].lastElementChild.textContent.includes('条')) return true;
+      }
+      return false;
+    })()`,
+    reset: `document.body.click(); true`,
+  },
+  {
     name: 'exec-confirm-danger', // 高危命令仍保留一次确认
     viewport: DESKTOP,
     waitFor: `!!document.getElementById('composer-text')`,
@@ -313,6 +362,8 @@ const DEVICES = [
   { deviceId: crypto.randomUUID(), label: 'NUC-ROOM', local: false },
 ];
 const tokens = DEVICES.map(() => crypto.randomBytes(32).toString('hex'));
+// 第二个参与者身份（CLI），用于参与者筛选 / 名片统计截图
+const CLI_TOKEN = crypto.randomBytes(32).toString('hex');
 
 const serverCfg = {
   host: '127.0.0.1',
@@ -330,7 +381,7 @@ const serverCfg = {
   heartbeatSec: 5,
   rpcTimeoutMs: 20000,
   transferTokenTtlSec: 300,
-  apiTokens: [],
+  apiTokens: [{ name: 'shot-cli', tokenSha256: sha256Hex(CLI_TOKEN), scopes: ['read', 'transfer', 'exec'] }],
   devices: DEVICES.map((d, i) => ({ deviceId: d.deviceId, label: d.label, tokenSha256: sha256Hex(tokens[i]) })),
 };
 const serverCfgPath = path.join(TMP, 'server-config.json');
@@ -378,14 +429,19 @@ for (let i = 0; i < DEVICES.length; i++) {
 }
 
 // 等服务端就绪
-const httpsReq = (method, urlPath, headers = {}) =>
+const httpsReq = (method, urlPath, headers = {}, body = null) =>
   new Promise((resolve, reject) => {
-    const req = https.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false, rejectUnauthorized: false, headers }, (res) => {
+    const payload = body == null ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    const finalHeaders = payload
+      ? { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...headers }
+      : headers;
+    const req = https.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false, rejectUnauthorized: false, headers: finalHeaders }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('error', reject);
+    if (payload) req.write(payload);
     req.end();
   });
 let ready = false;
@@ -396,10 +452,31 @@ for (let i = 0; i < 80 && !ready; i++) {
 if (!ready) throw new Error('服务端未就绪');
 await sleep(2500); // 等 agent 上线
 
+// 播种：本机会话里放几条「CLI 身份」的消息（参与者条/点击筛选/名片统计需要有别人）
+if (SEED_CHAT) {
+  const localDevice = DEVICES.find((d) => d.local) || DEVICES[0];
+  const auth = { Authorization: `Bearer ${CLI_TOKEN}` };
+  const lines = ['来自 CLI 的第一条消息', 'CLI 再补一条（同一人，只占一个参与者 chip）'];
+  for (const text of lines) {
+    const r = await httpsReq('POST', `/api/devices/${localDevice.deviceId}/text`, auth, { text });
+    if (r.status >= 400) console.warn(`播种文本失败：${r.status} ${r.body.slice(0, 120)}`);
+    await sleep(150);
+  }
+}
+
 // ---------------- 3. 无头 Chrome（CDP） ----------------
-const CHROME =
-  process.env.CHROME_PATH ||
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+// 跨平台找 Chrome：CHROME_PATH > Playwright 自带 chromium > 系统安装路径
+const chromeCandidates = [
+  process.env.CHROME_PATH,
+  path.join(process.env.LOCALAPPDATA || '', 'ms-playwright/chromium-1255/chrome-win64/chrome.exe'),
+  path.join(process.env.LOCALAPPDATA || '', 'ms-playwright/chromium-1243/chrome-win64/chrome.exe'),
+  process.env['PROGRAMFILES'] ? path.join(process.env['PROGRAMFILES'], 'Google/Chrome/Application/chrome.exe') : null,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+].filter(Boolean);
+const CHROME = chromeCandidates.find((p) => fs.existsSync(p));
+if (!CHROME) throw new Error('找不到 Chrome：设置 CHROME_PATH 指向可执行文件');
 const cdpPort = 9300 + Math.floor(Math.random() * 400);
 const profileDir = path.join(TMP, 'chrome-profile');
 fs.rmSync(profileDir, { recursive: true, force: true });

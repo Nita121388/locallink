@@ -801,6 +801,7 @@ function connectSse() {
   });
   es.addEventListener('device.message', (ev) => {
     const msg = JSON.parse(ev.data);
+    participantStatsCache.delete(msg.deviceId);
     store.upsertMessage(msg);
     // 乐观回显的文本收到服务器确认：移除本地「发送中」气泡
     if (msg.kind === 'text' && msg.direction === 'outbound') consumeLocalText(msg.deviceId, msg.data?.text);
@@ -813,6 +814,7 @@ function connectSse() {
   });
   es.addEventListener('device.message.update', (ev) => {
     const msg = JSON.parse(ev.data);
+    participantStatsCache.delete(msg.deviceId);
     store.upsertMessage(msg);
     if (msg.deviceId === store.state.selectedDeviceId) {
       renderTimeline();
@@ -822,6 +824,7 @@ function connectSse() {
   });
   es.addEventListener('device.message.deleted', (ev) => {
     const { deviceId, msgId } = JSON.parse(ev.data);
+    participantStatsCache.delete(deviceId);
     store.removeMessage(deviceId, msgId);
     if (deviceId === store.state.selectedDeviceId) {
       renderTimeline();
@@ -831,6 +834,7 @@ function connectSse() {
   });
   es.addEventListener('device.messages.cleared', (ev) => {
     const { deviceId } = JSON.parse(ev.data);
+    participantStatsCache.delete(deviceId);
     store.clearMessages(deviceId);
     if (deviceId === store.state.selectedDeviceId) {
       renderTimeline();
@@ -884,6 +888,45 @@ document.addEventListener('click', (ev) => {
   if (nameCardNode && !nameCardNode.contains(ev.target)) closeNameCard();
 });
 
+/** 参与者真实统计缓存：deviceId -> { at, byId: Map<id, stats> } */
+const participantStatsCache = new Map();
+const PARTICIPANT_STATS_TTL = 8000;
+
+async function fetchParticipantStats(deviceId) {
+  if (!deviceId) return null;
+  const hit = participantStatsCache.get(deviceId);
+  if (hit && Date.now() - hit.at < PARTICIPANT_STATS_TTL) return hit.byId;
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(deviceId)}/participants`);
+    const byId = new Map((data.participants || []).map((p) => [p.id, p]));
+    participantStatsCache.set(deviceId, { at: Date.now(), byId });
+    return byId;
+  } catch {
+    // 拉不到就退到「—」，不伪造成绩单
+    return hit ? hit.byId : null;
+  }
+}
+
+const fmtTs = (ts) => (ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—');
+
+/** 名片统计异步填充：真实首次出现/最近活跃/消息数与消息构成 */
+async function hydrateNameCardStats(sender, rowEls) {
+  const deviceId = store.state.selectedDeviceId;
+  const my = mySenderId();
+  const byId = await fetchParticipantStats(deviceId);
+  const s = (byId && byId.get(sender.id)) || null;
+  if (!s) {
+    // 本人尚未发言或无任何记录：真实值为空，不编造
+    for (let i = 1; i < rowEls.length; i++) rowEls[i].textContent = '—';
+    if (sender.id === my) rowEls[3].textContent = '0（还没发过消息）';
+    return;
+  }
+  rowEls[1].textContent = fmtTs(s.firstSeenAt);
+  rowEls[2].textContent = fmtTs(s.lastActiveAt);
+  rowEls[3].textContent = `${s.sentCount} 条`;
+  rowEls[4].textContent = `文本 ${s.textCount} · 文件 ${s.fileCount} · 命令 ${s.execCount}`;
+}
+
 function showNameCard(sender, ev) {
   closeNameCard();
   const card = el('div', { class: 'name-card' });
@@ -895,21 +938,33 @@ function showNameCard(sender, ev) {
       el('div', { class: 'name-card-title', text: sender.name || sender.id }),
       el('span', {
         class: `trust-badge ${sender.trust || ''}`,
-        text: isGuest ? '未验证访客' : sender.trust === 'device' ? '设备' : sender.trust === 'verified' ? '已验证' : '系统',
+        text: isGuest
+          ? '未验证访客'
+          : sender.trust === 'device'
+            ? '设备'
+            : sender.trust === 'verified'
+              ? '已验证'
+              : sender.trust === 'token'
+                ? 'CLI Token'
+                : '系统',
       }),
     ])
   );
   card.appendChild(head);
-  const info = sender.info || {};
   const rows = [
     ['身份', sender.id],
-    ['首次出现', info.firstSeenAt ? new Date(info.firstSeenAt).toLocaleString('zh-CN', { hour12: false }) : '—'],
-    ['最近活跃', info.lastActiveAt ? new Date(info.lastActiveAt).toLocaleString('zh-CN', { hour12: false }) : '—'],
-    ['发送次数', info.sentCount != null ? String(info.sentCount) : '—'],
+    ['首次出现', '…'],
+    ['最近活跃', '…'],
+    ['消息数', '…'],
+    ['文本·文件·命令', '…'],
   ];
+  const rowEls = [];
   for (const [k, v] of rows) {
-    card.appendChild(el('div', { class: 'name-card-row' }, [el('span', { text: k }), el('span', { text: v })]));
+    const vEl = el('span', { text: v });
+    rowEls.push(vEl);
+    card.appendChild(el('div', { class: 'name-card-row' }, [el('span', { text: k }), vEl]));
   }
+  hydrateNameCardStats(sender, rowEls);
   if (isGuest && store.state.isAdmin) {
     const actions = el('div', { class: 'name-card-actions' });
     const block = el('button', { class: 'btn-danger small', type: 'button', text: '阻止此人' });
@@ -1048,6 +1103,8 @@ function renderDevices() {
     info.appendChild(sub);
     node.appendChild(info);
     const selectDeviceRow = () => {
+      // 换设备即清除参与者筛选，避免带着上一个会话的过滤进来
+      if (dev.deviceId !== store.state.selectedDeviceId) timelineFilter = null;
       store.selectDevice(dev.deviceId);
       loadMessages(dev.deviceId);
       renderAll();
@@ -1470,6 +1527,9 @@ function addPendingFiles(list) {
   store.state.pendingFiles = [...(store.state.pendingFiles || []), ...files];
   if (store.state.execMode !== 'file') store.setComposerMode('file');
   renderPendingFiles();
+  // 已在「文件」方式时 setComposerMode 不会触发事件：必须自己重算一次，
+  // 否则待发区停在 hidden，用户看不到刚加的文件，也找不到「发送」按钮。
+  renderComposerMode();
   toast(`已加入待发列表 ${files.length} 个文件`, 'info');
 }
 
@@ -1660,7 +1720,10 @@ async function getPreviewUrl(msg) {
 
 // ---------------------------------------------------------------- 聊天时间线
 
-function renderParticipants(messages) {
+/** 点击参与者筛选：{ deviceId, senderId }；null = 看全部 */
+let timelineFilter = null;
+
+function renderParticipants(dev, messages) {
   const bar = $('participants');
   if (!bar) return;
   bar.innerHTML = '';
@@ -1684,15 +1747,36 @@ function renderParticipants(messages) {
   }
   bar.classList.remove('hidden');
   bar.appendChild(el('span', { class: 'muted', text: '参与者' }));
+  const activeId = timelineFilter && timelineFilter.deviceId === dev.deviceId ? timelineFilter.senderId : null;
   const list = [...seen.values()].sort((a, b) => (a.id === my ? -1 : b.id === my ? 1 : 0));
   for (const s of list.slice(0, 12)) {
     const isMe = s.id === my;
-    const chip = el('span', { class: `participant-chip${isMe ? ' me' : ''}` });
+    const active = s.id === activeId;
+    const name = isMe ? '我' : s.name || s.id;
+    const chip = el('button', {
+      class: `participant-chip${isMe ? ' me' : ''}${active ? ' active' : ''}`,
+      type: 'button',
+      title: active ? `取消筛选，看全部消息` : `只看 ${name} 的消息`,
+      'aria-pressed': active ? 'true' : 'false',
+    });
+    // 头像仍可点开名片（stopPropagation，不触发筛选）
     chip.append(avatarNode(s.avatar, { clickable: true, sender: s }));
     // 我的 chip：只标「我」，不再重复显示自己的设备名
     if (isMe) chip.append(el('span', { class: 'me-tag', text: '我' }));
     else chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
+    chip.onclick = () => {
+      timelineFilter = active ? null : { deviceId: dev.deviceId, senderId: s.id };
+      renderTimeline();
+    };
     bar.appendChild(chip);
+  }
+  if (activeId) {
+    const clear = el('button', { class: 'participant-chip clear', type: 'button', title: '显示全部消息', text: '× 取消筛选' });
+    clear.onclick = () => {
+      timelineFilter = null;
+      renderTimeline();
+    };
+    bar.appendChild(clear);
   }
 }
 
@@ -1700,9 +1784,22 @@ function renderTimeline() {
   const dev = store.selectedDevice();
   const box = $('timeline');
   if (!dev) return;
-  const messages = store.state.messages.get(dev.deviceId) || [];
-  renderParticipants(messages);
+  const allMessages = store.state.messages.get(dev.deviceId) || [];
+  renderParticipants(dev, allMessages);
+  // 参与者筛选：只影响聊天时间线，不影响列表/文件视图
+  const filteredBy = timelineFilter && timelineFilter.deviceId === dev.deviceId ? timelineFilter : null;
+  const filtering = !!filteredBy;
+  const messages = filtering ? allMessages.filter((m) => senderOf(m).id === filteredBy.senderId) : allMessages;
   box.innerHTML = '';
+  if (filtering && !messages.length) {
+    box.appendChild(
+      el('div', { class: 'timeline-empty muted small-text' }, [
+        el('div', { text: 'TA 在现有记录里还没有消息' }),
+        el('div', { text: '取消筛选可看全部往来记录。' }),
+      ])
+    );
+    return;
+  }
   if (!messages.length) {
     const loadErr = messageLoadErrors.get(dev.deviceId);
     if (loadErr) {
@@ -1731,7 +1828,8 @@ function renderTimeline() {
   }
   for (const msg of messages) box.appendChild(renderMessage(msg));
   // 本地乐观回显（发送中/失败）追加末尾：服务器已有记录时自愈移除，绝不重复渲染
-  const locals = (localTextSends.get(dev.deviceId) || []).filter((e) => {
+  // 筛选他人时不展示自己的本地回显
+  const locals = (!filtering || filteredBy.senderId === mySenderId() ? localTextSends.get(dev.deviceId) || [] : []).filter((e) => {
     if (e.status === 'failed') return true;
     if (hasServerTextSince(dev.deviceId, e.text, e.ts - 5000)) {
       removeLocalText(dev.deviceId, e.tempId);
@@ -1814,6 +1912,7 @@ function renderMessage(msg) {
         onSave: (d) => saveInboundFile(d),
         onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
         getPreviewUrl,
+        myId: mySenderId(),
       })
     );
     wrap.appendChild(holder);
@@ -1834,16 +1933,26 @@ function renderMessage(msg) {
   const sname = el('div', { class: 'bubble-sender' });
   sname.append(
     el('span', { class: 'name', text: sender.name || '匿名' }),
-    // 身份标签：设备/访客/已验证（不再出现「账号」这类去账号化前的旧词）
+    // 身份标签：设备/访客/已验证/CLI Token（不再出现「账号」这类去账号化前的旧词）
     el('span', {
-      text: sender.trust === 'guest' ? '访客' : sender.trust === 'device' ? '设备' : sender.trust === 'verified' ? '已验证' : '系统',
+      text:
+        sender.trust === 'guest'
+          ? '访客'
+          : sender.trust === 'device'
+            ? '设备'
+            : sender.trust === 'verified'
+              ? '已验证'
+              : sender.trust === 'token'
+                ? 'CLI Token'
+                : '系统',
     })
   );
   bubble.appendChild(sname);
   bubble.appendChild(el('div', { class: 'bubble-text', text: msg.data?.text || '' }));
   const foot = el('div', { class: 'bubble-foot muted small-text' });
-  // 脚注只留「我/对方」：解析不出人话名字时退回当前会话设备名，原始 actor 串收进 title，不再直接渲染
-  const who = outbound ? '我' : displaySenderName(sender, dev);
+  // 脚注注释人：真正是「我」（sender id 对得上）才写「我」，
+  // 否则用真实名字——CLI/其他身份发到这台设备的消息方向也是 outbound，不能都说成我。
+  const who = sender.id === mySenderId() ? '我' : displaySenderName(sender, dev);
   foot.append(el('span', { text: fmtTime(msg.ts) }), el('span', { text: who, title: msg.actor || '' }));
   // 离线手机的文本会先暂存：诚实标注「已暂存」，不伪装成已送达
   if (msg.data?.mobileStaged) foot.append(el('span', { class: 'delivery-queued', text: '🕘 已暂存，待手机查看' }));

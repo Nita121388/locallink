@@ -106,16 +106,34 @@ foreach ($t in $targets) {
 if (-not (Test-Path $CredDir)) { New-Item -ItemType Directory -Force -Path $CredDir | Out-Null }
 [IO.File]::WriteAllBytes($CredFile, [Convert]::FromBase64String($CfgB64))
 try {
-    icacls $CredFile /inheritance:r /grant:r ("$env:USERNAME:(F)") "SYSTEM:(F)" | Out-Null
+    $grantSelf = "$env:USERNAME" + ':(F)'
+    icacls $CredFile /inheritance:r /grant:r $grantSelf "SYSTEM:(F)" | Out-Null
 } catch {
     Warn "凭证文件 ACL 收紧失败（不影响使用）"
 }
 Ok "凭证已写入（仅当前用户可读）"
 
-# 4) 同步到 Codex / Claude Code 的技能目录（优先 Junction，失败则复制）
+# 4) 同步到 Codex / Claude Code 的技能目录（优先 Junction，失败则复制；同源 Junction 自动跳过避免自删）
+function Resolve-RealDir([string]$p) {
+    try {
+        $it = Get-Item -LiteralPath $p -ErrorAction Stop
+        if ($it.LinkType -and $it.Target) {
+            $t = @($it.Target)[0]
+            if ($t) { return [IO.Path]::GetFullPath($t).TrimEnd('\\') }
+        }
+        return [IO.Path]::GetFullPath($it.FullName).TrimEnd('\\')
+    } catch {
+        return [IO.Path]::GetFullPath($p).TrimEnd('\\')
+    }
+}
+$realAgentsSkills = Resolve-RealDir (Split-Path -Parent $SkillRoot)
 foreach ($vendor in @('.codex', '.claude')) {
     $vendorSkills = Join-Path $env:USERPROFILE ($vendor + "\\skills")
     if (-not (Test-Path $vendorSkills)) { continue }
+    if ((Resolve-RealDir $vendorSkills) -ieq $realAgentsSkills) {
+        Ok ($vendor + " 与 .agents 共用同一技能目录，无需重复同步")
+        continue
+    }
     $linkPath = Join-Path $vendorSkills "${SKILL_NAME}"
     if (Test-Path $linkPath) { Remove-Item -Recurse -Force $linkPath -ErrorAction SilentlyContinue }
     $made = $false
@@ -221,10 +239,15 @@ printf '%s' "$CFG_B64" | base64 -d > "$CRED_FILE"
 chmod 600 "$CRED_FILE"
 ok "凭证已写入（600）"
 
-# 4) 同步到 .codex / .claude
+# 4) 同步到 .codex / .claude（同源软链自动跳过，避免自删）
+REAL_AGENTS_DIR="$(cd "$(dirname "$SKILL_ROOT")" && pwd -P)"
 for vendor in .codex .claude; do
   vdir="$HOME/$vendor/skills"
   [ -d "$vdir" ] || continue
+  if [ "$(cd "$vdir" && pwd -P)" = "$REAL_AGENTS_DIR" ]; then
+    ok "$vendor 与 .agents 共用同一技能目录，无需重复同步"
+    continue
+  fi
   rm -rf "$vdir/${SKILL_NAME}"
   ln -sfn "$SKILL_ROOT" "$vdir/${SKILL_NAME}" && ok "$vendor 已建立 symlink" || warn "$vendor 同步失败"
 done
@@ -253,20 +276,18 @@ export function buildSkillOneLiners({ config, setupToken }) {
   const ps1Url = `${config.publicBaseUrl}/skill-setup/${setupToken}/install.ps1`;
   const shUrl = `${config.publicBaseUrl}/skill-setup/${setupToken}/install.sh`;
 
-  const psStatements = [
+  const psBodyStatements = [
     `$ErrorActionPreference='Stop'`,
     `$fp='${certSha256}'`,
     `$url='${ps1Url}'`,
     `$tmp=Join-Path $env:TEMP ('locallink-skill-'+(Get-Random)+'.ps1')`,
     `[Net.ServicePointManager]::SecurityProtocol=3072`,
     `[Net.ServicePointManager]::ServerCertificateValidationCallback={param($s,$c,$ch,$e) if($e -eq 0){return $true}; if($null -eq $c){return $false}; $sha=[Security.Cryptography.SHA256]::Create(); $h=($sha.ComputeHash($c.GetRawCertData())|ForEach-Object{$_.ToString('x2')})-join''; return $h -eq $fp}`,
-    `(New-Object Net.WebClient).DownloadFile($url,$tmp)`,
-    `& powershell -NoProfile -ExecutionPolicy Bypass -File $tmp`,
-    `$ec=$LASTEXITCODE`,
-    `Remove-Item -Force -ErrorAction SilentlyContinue $tmp`,
-    `exit $ec`,
+    `try { (New-Object Net.WebClient).DownloadFile($url,$tmp); & powershell -NoProfile -ExecutionPolicy Bypass -File $tmp } finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }`,
   ];
-  const psOneLiner = psStatements.map((s) => s.trim()).join('; ');
+  // 可直接粘贴到 PowerShell 执行（不包双引号，避免 $var 被 PowerShell 提前展开；不调用 exit，避免关闭用户终端）
+  const psOneLiner = `& { ${psBodyStatements.map((s) => s.trim()).join('; ')} }`;
+  const psCmdBody = [...psBodyStatements, `exit $LASTEXITCODE`].map((s) => s.trim()).join('; ');
   // .cmd/一行命令必须纯 ASCII：中文提示一律放在被下载的 .ps1 里
   const nonAscii = [...psOneLiner].find((ch) => ch.charCodeAt(0) > 0x7f);
   if (nonAscii) throw new Error('Skill 安装一行命令包含非 ASCII 字符: ' + nonAscii);
@@ -276,7 +297,7 @@ export function buildSkillOneLiners({ config, setupToken }) {
   return {
     psOneLiner,
     shOneLiner,
-    psCommandLine: `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psOneLiner}"`,
+    psCommandLine: `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCmdBody}"`,
     shCommandLine: shOneLiner,
   };
 }

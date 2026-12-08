@@ -4,7 +4,12 @@
 import { el, fmtBytes, fmtTime, toast } from './ui.js';
 
 /** 脚注署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
-function fileFootActor(msg) {
+function fileFootActor(msg, myId = '') {
+  // 有发送者身份就按身份判定：CLI / 他人发到这台设备的文件方向也是 outbound，不能都说成「我」
+  if (msg.sender?.id && myId) {
+    if (msg.sender.id === myId) return '我';
+    return msg.sender.name || '对方';
+  }
   if (msg.direction === 'outbound') return '我';
   if (msg.sender?.name) return msg.sender.name;
   const actor = String(msg.actor || '');
@@ -200,7 +205,7 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
   return fig;
 }
 
-export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRemove, getPreviewUrl } = {}) {
+export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRemove, getPreviewUrl, myId = '' } = {}) {
   const d = msg.data || {};
   // 预览来源：手机暂存直取 / transfer 暂存 / 演示数据。
   // 没有来源（如被控端 inbox 主动上行、只有 finalPath）时不渲染图片气泡，
@@ -282,7 +287,7 @@ export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRem
   if (d.errorMsg) metaBits.push(`${d.errorCode || 'E_ERROR'}: ${d.errorMsg}`);
   if (d.finalPath) metaBits.push(d.finalPath);
   card.appendChild(el('div', { class: 'file-meta muted small-text', text: metaBits.filter(Boolean).join(' · ') }));
-  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${fileFootActor(msg)}` }));
+  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${fileFootActor(msg, myId)}` }));
   return card;
 }
 

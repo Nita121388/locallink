@@ -1421,7 +1421,8 @@ export function createServerApp(configPathArg) {
       skillSetupToken,
       expiresAt,
       installPageUrl: `/skill-setup/${skillSetupToken}`,
-      psOneLiner: oneLiners.psCommandLine,
+      psOneLiner: oneLiners.psOneLiner,
+      psCommandLine: oneLiners.psCommandLine,
       shOneLiner: oneLiners.shCommandLine,
       zipDownloadUrl: `/skill-setup/${skillSetupToken}/package.zip`,
     });
@@ -2193,6 +2194,29 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       ok: true,
       messages: messages.map((m) => visibleMessageFor(req.auth, m) || m).filter(Boolean),
     });
+  });
+
+  // 参与者真实统计（名片数据源）：消息聚合 + 访客名录/设备档案补齐首次出现与最近活跃
+  app.get('/api/devices/:deviceId/participants', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    const stats = messageStore.senderStats(deviceId, (m) => !!visibleMessageFor(req.auth, m));
+    const participants = [];
+    for (const s of stats.values()) {
+      const out = { ...s };
+      if (s.id.startsWith('guest:')) {
+        const g = auth.getGuest(s.id.slice('guest:'.length));
+        if (g) {
+          if (g.createdAt && g.createdAt < out.firstSeenAt) out.firstSeenAt = g.createdAt;
+          if (g.lastActiveAt && g.lastActiveAt > out.lastActiveAt) out.lastActiveAt = g.lastActiveAt;
+        }
+      } else if (s.id.startsWith('device:')) {
+        const d = (config.devices || []).find((x) => x.deviceId === s.id.slice('device:'.length));
+        if (d && d.lastSeenAt && d.lastSeenAt > out.lastActiveAt) out.lastActiveAt = d.lastSeenAt;
+      }
+      participants.push(out);
+    }
+    res.json({ ok: true, participants });
   });
 
   // 手机端接收文件下载（服务端暂存；仅本设备会话或主人可下）

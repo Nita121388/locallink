@@ -230,6 +230,32 @@ export class MessageStore {
     return out.reverse();
   }
 
+  /**
+   * 会话参与者真实统计（名片展示）：按发送者聚合该设备的全部内存消息。
+   * 统计范围不止 list() 的 limit 条；可见性与消息接口同口径（viewerFilter）。
+   */
+  senderStats(deviceId, viewerFilter = null) {
+    const bySender = new Map();
+    for (const m of this.messages) {
+      if (m.deviceId !== deviceId) continue;
+      if (viewerFilter && !viewerFilter(m)) continue;
+      const id = (m.sender && m.sender.id) || `actor:${m.actor}`;
+      let s = bySender.get(id);
+      if (!s) {
+        s = { id, firstSeenAt: m.ts, lastActiveAt: m.ts, sentCount: 0, textCount: 0, fileCount: 0, execCount: 0 };
+        bySender.set(id, s);
+      }
+      if (m.ts < s.firstSeenAt) s.firstSeenAt = m.ts;
+      const lastAt = Math.max(m.ts, m.updatedAt || 0);
+      if (lastAt > s.lastActiveAt) s.lastActiveAt = lastAt;
+      s.sentCount += 1;
+      if (m.kind === 'text') s.textCount += 1;
+      else if (m.kind === 'file') s.fileCount += 1;
+      else if (m.kind === 'exec') s.execCount += 1;
+    }
+    return bySender;
+  }
+
   latestPerDevice() {
     const map = new Map();
     for (const m of this.messages) {

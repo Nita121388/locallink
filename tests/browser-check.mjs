@@ -65,6 +65,8 @@ const execFileAsync = promisify(execFile);
 // ---------- 1. 起服务端 + Agent ----------
 const deviceId = crypto.randomUUID();
 const deviceToken = crypto.randomBytes(32).toString('hex');
+// 第二个参与者：CLI Token 身份（验证参与者条/点击筛选/名片真实统计）
+const cliToken = crypto.randomBytes(32).toString('hex');
 const cfg = {
   host: '127.0.0.1',
   port: 0,
@@ -84,7 +86,7 @@ const cfg = {
   // 旧账号体系残留字段：去账号化后应被忽略（兼容测试）
   users: [{ username: 'legacy', salt: 'x', hash: 'y', scopes: ['admin'] }],
   admin: { username: 'legacy', passwordSalt: 'x', passwordHash: 'y', sessionTtlHours: 12 },
-  apiTokens: [],
+  apiTokens: [{ name: 'browser-check-cli', tokenSha256: sha256Hex(cliToken), scopes: ['read', 'transfer', 'exec'] }],
   devices: [{ deviceId, label: 'BROWSER-PC', tokenSha256: sha256Hex(deviceToken) }],
 };
 fs.writeFileSync(path.join(root, 'server-config.json'), JSON.stringify(cfg, null, 2));
@@ -552,7 +554,7 @@ try {
   );
   check('聊天/列表切换状态完整保留', true);
 
-  // ---------- 9. 整区拖拽发文件 ----------
+  // ---------- 9. 整区拖拽发文件（现行交互：拖入先入待发列表，确认后再发） ----------
   await evaluate(`(() => {
     const file = new File(['browser-drag-file'], 'browser-drop.txt', { type: 'text/plain' });
     const dt = new DataTransfer();
@@ -560,15 +562,22 @@ try {
     document.getElementById('chat-view').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
     return true;
   })()`);
+  await waitFor(
+    `[...document.querySelectorAll('#pending-file-list .pending-file-item .file-name')].some(n => n.textContent === 'browser-drop.txt')`,
+    8000,
+    '文件进待发列表'
+  );
+  check('整区拖拽文件先进待发列表（不静默直接发）', true);
+  await evaluate(`document.querySelector('#btn-composer-send').click(); true`);
   await waitFor(`document.querySelectorAll('.file-card').length > 0`, 15000, '文件卡片出现');
   const fileBubble = await evaluate(`document.querySelector('.file-card .file-name')?.textContent || ''`);
-  check('整区拖拽文件即发送（文件卡片出现）', fileBubble === 'browser-drop.txt', fileBubble);
+  check('确认发送后文件卡片出现', fileBubble === 'browser-drop.txt', fileBubble);
 
   // ---------- 10. 右侧 Skill 引导 ----------
   await evaluate(`(() => {
     document.getElementById('skill-token-name').value = 'browser-check-token';
     [...document.querySelectorAll('.scope-row input')].forEach(c => { c.checked = true; });
-    document.querySelector('.guide-step .btn.primary').click();
+    document.querySelector('.guide-step .btn-primary').click();
     return true;
   })()`);
   await waitFor(`(document.querySelector('.guide-cmd')?.textContent || '').length > 40`, 12000, '安装命令生成');
@@ -621,6 +630,20 @@ try {
   // 重新进入设备（刷新后需重新选中）
   await waitFor(`document.querySelectorAll('.device-item').length > 0`, 10000, '刷新后设备列表');
 
+  // 造一条 CLI 身份的历史消息：保证会话里有「别人」，参与者条/筛选才有对象
+  {
+    const r = await httpsReq('POST', `/api/devices/${deviceId}/text`, {
+      headers: { Authorization: `Bearer ${cliToken}` },
+      body: { text: '来自 CLI 的旁证消息' },
+    });
+    check('CLI Token 身份写入文本（第二个参与者就位）', r.status === 200 || r.status === 202, `${r.status} ${JSON.stringify(r.json).slice(0, 120)}`);
+    await waitFor(
+      `[...document.querySelectorAll('.bubble-text')].some(n => n.textContent.includes('来自 CLI 的旁证消息'))`,
+      10000,
+      'CLI 消息出现在时间线'
+    );
+  }
+
   // ---------- 11b. 头像 / 参与者条 / 名片浮层 ----------
   const avatarCount = await evaluate(`document.querySelectorAll('.device-item .avatar').length`);
   check('设备列表带头像', avatarCount >= 1, String(avatarCount));
@@ -643,7 +666,54 @@ try {
     };
   })()`);
   check('点头像弹出名片（名字/信息行/身份标签）', !!cardInfo && cardInfo.rows >= 3 && cardInfo.title.length > 0, JSON.stringify(cardInfo));
+
+  // 名片统计必须落到真实数据（不再是「—」）：第一次出现/最近活跃/消息数/构成
+  await waitFor(
+    `(() => { const rows = [...document.querySelectorAll('.name-card-row')]; return rows.length >= 5 && !/…/.test(rows.map(r => r.lastElementChild.textContent).join('')) && rows[3].lastElementChild.textContent.includes('条'); })()`,
+    8000,
+    '名片真实统计'
+  );
+  const cardStats = await evaluate(`([...document.querySelectorAll('.name-card-row')].map(r => [r.firstElementChild.textContent, r.lastElementChild.textContent]))`);
+  check(
+    '名片统计为真实数据（时间/条数/构成）',
+    cardStats.length >= 5 &&
+      /\d{4}\/\d{1,2}\/\d{1,2}/.test(cardStats[1][1]) &&
+      /条/.test(cardStats[3][1]) &&
+      /文本 \d+ · 文件 \d+ · 命令 \d+/.test(cardStats[4][1]),
+    JSON.stringify(cardStats)
+  );
   await evaluate(`document.body.click(); true`);
+
+  // ---------- 11c. 点击参与者筛选 ----------
+  const chipCount = await evaluate(`document.querySelectorAll('#participants .participant-chip:not(.clear)').length`);
+  check('参与者 chip 大于 1（此环境有多人参与）', chipCount > 1, String(chipCount));
+  if (chipCount > 1) {
+    const headerLabel = '参与者';
+    const before = await evaluate(`document.querySelectorAll('#timeline .tl-row').length`);
+    // 点第二个 chip（非「我」）进行筛选
+    await evaluate(`document.querySelectorAll('#participants .participant-chip:not(.clear)')[1].click(); true`);
+    await sleep(300);
+    const filtered = await evaluate(`({
+      active: document.querySelectorAll('#participants .participant-chip.active').length,
+      rows: document.querySelectorAll('#timeline .tl-row').length,
+      clearBtn: !!document.querySelector('#participants .participant-chip.clear'),
+      aria: document.querySelector('#participants .participant-chip.active')?.getAttribute('aria-pressed')
+    })`);
+    check(
+      '点参与者 chip 进入筛选（chip 激活 + 出现取消筛选）',
+      filtered.active === 1 && filtered.clearBtn === true && filtered.aria === 'true',
+      JSON.stringify(filtered)
+    );
+    check('筛选后消息条数不多于全部', filtered.rows <= before, `${filtered.rows} <= ${before}`);
+    // 再点同一个 chip = 取消筛选
+    await evaluate(`document.querySelectorAll('#participants .participant-chip.active')[0].click(); true`);
+    await sleep(300);
+    const after = await evaluate(`({
+      active: document.querySelectorAll('#participants .participant-chip.active').length,
+      rows: document.querySelectorAll('#timeline .tl-row').length
+    })`);
+    check('再点同一 chip 取消筛选，消息恢复全部', after.active === 0 && after.rows === before, JSON.stringify(after));
+  }
 
   // 命令卡片（设计 2026-12-07 方案 A）：自己发起的居右，他人发起的居左，不再整行左对齐
   const execAlign = await evaluate(`(() => {
@@ -731,12 +801,11 @@ try {
     await evaluate(`[...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'file').click(); true`);
     await sleep(200);
     const fileZone = await evaluate(`({
+      mode: [...document.querySelectorAll('#mode-switch button')].find(b => b.classList.contains('active'))?.dataset.value,
       zoneVisible: !document.getElementById('composer-file-zone').classList.contains('hidden'),
-      boxHidden: document.querySelector('.composer-box').classList.contains('hidden'),
-      sendDisabled: document.getElementById('btn-send-files').disabled,
     })`);
-    check('文件模式显示待发区并隐藏文本框', fileZone.zoneVisible && fileZone.boxHidden, JSON.stringify(fileZone));
-    check('没有待发文件时发送按钮禁用', fileZone.sendDisabled === true);
+    // 现行交互：没有附件时不铺开待选区，输入区仍在（不能把「先选方式」错当成「已选文件」）
+    check('切到「文件」发送方式（无附件时不铺开待发区）', fileZone.mode === 'file' && fileZone.zoneVisible === false, JSON.stringify(fileZone));
 
     await evaluate(`(() => {
       const input = document.getElementById('composer-file');
@@ -750,10 +819,12 @@ try {
     await sleep(400);
     const pending = await evaluate(`({
       count: document.querySelectorAll('.pending-file-item').length,
+      zoneVisible: !document.getElementById('composer-file-zone').classList.contains('hidden'),
       sendDisabled: document.getElementById('btn-send-files').disabled,
       label: document.getElementById('btn-send-files').textContent,
     })`);
     check('选择文件后进入待发列表（可批量）', pending.count === 2 && pending.sendDisabled === false, JSON.stringify(pending));
+    check('有待发文件时才铺开待发区', pending.zoneVisible === true, JSON.stringify(pending));
     check('发送按钮显示待发数量', /2/.test(pending.label), pending.label);
 
     await evaluate(`document.getElementById('btn-send-files').click(); true`);
@@ -766,13 +837,13 @@ try {
     check('批量发送后待发列表清空', clearedPending === 0, String(clearedPending));
     await evaluate(`[...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'text').click(); true`);
 
-    // ---------- 左侧列表：＋ 与 🙈 ----------
+    // ---------- 左侧列表：加入本机入口 与 🙈 ----------
     const sidebar = await evaluate(`({
-      addHidden: document.getElementById('btn-add-self').classList.contains('hidden'),
+      joinHidden: document.getElementById('btn-guest-join').classList.contains('hidden'),
       toggleHidden: document.getElementById('btn-toggle-self-visible').classList.contains('hidden'),
       isLocalVisible: !!document.querySelector('.device-item .tag-self'),
     })`);
-    check('本机已有身份时「＋」隐藏、「🙈」可用', sidebar.addHidden && !sidebar.toggleHidden && sidebar.isLocalVisible, JSON.stringify(sidebar));
+    check('本机已有身份时「让这台电脑加入」隐藏、「🙈」可用', sidebar.joinHidden && !sidebar.toggleHidden && sidebar.isLocalVisible, JSON.stringify(sidebar));
 
     await evaluate(`document.getElementById('btn-toggle-self-visible').click(); true`);
     await sleep(400);
@@ -815,7 +886,7 @@ try {
         modalHidden: document.getElementById('enable-receive-overlay').classList.contains('hidden'),
         modes: modes.map(b => b.dataset.value),
         psCmdHidden: modes.filter(b => ['powershell','cmd'].includes(b.dataset.value)).every(b => b.classList.contains('hidden')),
-        addVisible: !document.getElementById('btn-add-self').classList.contains('hidden'),
+        addVisible: !document.getElementById('btn-guest-join').classList.contains('hidden'),
         hideSelfHidden: document.getElementById('btn-toggle-self-visible').classList.contains('hidden'),
         hint: document.getElementById('composer-hint').textContent,
         bodyHasJieru: /接入/.test(document.body.innerText),
@@ -826,12 +897,12 @@ try {
     check('访客没有「本机收件状态」开关（那属于本机自己的聊天框）', guestUi.headerSwitchHidden === true);
     check('访客默认不弹任何安装弹窗', guestUi.modalHidden === true);
     check('访客输入区只有 文本 / 文件（无 PS / CMD）', guestUi.modes.join(',') === 'text,file' && guestUi.psCmdHidden, JSON.stringify(guestUi.modes));
-    check('左侧列表出现「＋」（加入/让这台电脑能被发内容）', guestUi.addVisible === true);
+    check('未装组件时出现「让这台电脑加入」入口', guestUi.addVisible === true);
     check('未加入本机时没有「🙈 隐藏本机」', guestUi.hideSelfHidden === true);
     check('访客可直接发文本（发送按钮可用）', (await evaluate(`document.getElementById('btn-composer-send').disabled`)) === false);
 
     // 点「＋」才弹出一次性安装引导
-    await evaluate(`document.getElementById('btn-add-self').click(); true`);
+    await evaluate(`document.getElementById('btn-guest-join').click(); true`);
     await sleep(400);
     const modal = await evaluate(`({
       visible: !document.getElementById('enable-receive-overlay').classList.contains('hidden'),
@@ -839,7 +910,7 @@ try {
       downloadLabel: document.getElementById('btn-enable-download').textContent,
       hasJieru: /接入/.test(document.getElementById('enable-receive-overlay').innerText),
     })`);
-    check('点左侧「＋」才弹出一次性安装引导', modal.visible === true);
+    check('点「让这台电脑加入」才弹出一次性安装引导', modal.visible === true);
     check('引导弹窗文案不含「接入」且说明一次性安装', modal.hasJieru === false && /一次/.test(modal.desc), modal.desc.slice(0, 40));
     check('引导弹窗提供本机组件安装入口', /⬇️/.test(modal.downloadLabel) && /本机/.test(modal.downloadLabel), modal.downloadLabel);
 
