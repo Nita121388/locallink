@@ -506,6 +506,7 @@ export class DeviceHub extends EventEmitter {
       online: true,
       status: DEVICE_STATUS.ONLINE,
       deviceKind: entry.deviceKind || 'desktop',
+      agentless: entry.agentless === true,
       platform: conn.platform || normalizePlatform(conn.os) || entry.platform || '',
       platformLabel: PLATFORM_LABELS[conn.platform || normalizePlatform(conn.os) || entry.platform] || '',
       macAddresses: conn.macAddresses || entry.macAddresses || [],
@@ -558,6 +559,8 @@ export class DeviceHub extends EventEmitter {
       online: isMobile ? sseActive : false,
       status,
       deviceKind: cfg.deviceKind || 'desktop',
+      // 无代理身份（CI / 外部项目）：只有身份，没有 Agent，不能作为被操作目标
+      agentless: cfg.agentless === true,
       platform,
       platformLabel: PLATFORM_LABELS[platform] || '',
       macAddresses: normalizeMacList(cfg.macAddresses),

@@ -1,7 +1,7 @@
 using System;
 using System.Text;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     /// <summary>
     /// ADR-006: 原始字节流 -> 严格 UTF-8 探测 -> 失败按 GBK(CP936) 解码 -> 合法 UTF-8

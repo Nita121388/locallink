@@ -104,19 +104,21 @@ export function buildZipBuffer(entries) {
 
 export function getAgentExePath() {
   const projectRoot = path.resolve(SERVER_ROOT, '..');
-  return path.join(projectRoot, 'agent', 'bin', 'LocalLinkAgent.exe');
+  return path.join(projectRoot, 'agent', 'bin', 'AnyDoorAgent.exe');
 }
 
 /**
- * 默认安装目录（2026-12-08 改）：以前写死 `C:\primary\project\locallink`——那是开发机路径，
- * 装到别人机器上很莫明其妙。改成中性的 `C:\LocalLink`，并且允许用户在网页里自选。
+ * 默认安装目录（2026-12-08 改）：统一使用 %LOCALAPPDATA%\AnyDoor，
+ * 避免写死 C:\LocalLink 或开发机路径，且可在设置菜单的弹窗里随时查看、复制或修改。
  */
-export const DEFAULT_INSTALL_DIR = 'C:\\LocalLink';
+export const DEFAULT_INSTALL_DIR = '%LOCALAPPDATA%\\AnyDoor';
+
+const KNOWN_WIN_ENV_PREFIX = /^%(LOCALAPPDATA|APPDATA|USERPROFILE|PROGRAMDATA)%\\([^\\].*)$/i;
 
 /**
  * 校验并归一化安装目录。
- * 只接受 Windows 绝对路径（盘符开头），拒绝一切会被拼进 PowerShell 脚本的元字符。
- * 不合法就抛出，由调用方转成 400/页面提示——绝不静默兼容一个奇怪的路径。
+ * 接受 Windows 盘符绝对路径（如 C:\LocalLink）或常见 Windows 环境变量路径（如 %LOCALAPPDATA%\AnyDoor），
+ * 拒绝一切会被拼进 PowerShell 脚本的元字符。
  */
 export function normalizeInstallDir(input, fallback = DEFAULT_INSTALL_DIR) {
   const raw = String(input == null ? '' : input)
@@ -124,16 +126,21 @@ export function normalizeInstallDir(input, fallback = DEFAULT_INSTALL_DIR) {
     .replace(/^["']+|["']+$/g, '');
   if (!raw) return fallback;
   const p = raw.replace(/\//g, '\\').replace(/\\+$/, '');
-  if (!/^[A-Za-z]:\\[^\\]/.test(p)) {
-    throw new Error('安装目录必须是 Windows 绝对路径，例如 C:\\LocalLink');
+  const envMatch = p.match(KNOWN_WIN_ENV_PREFIX);
+  const normalized = envMatch ? `%${envMatch[1].toUpperCase()}%\\${envMatch[2]}` : p;
+  if (!envMatch && !/^[A-Za-z]:\\[^\\]/.test(normalized)) {
+    throw new Error('安装目录必须是 Windows 绝对路径（如 C:\\LocalLink）或 %LOCALAPPDATA%\\AnyDoor');
   }
-  if (/["'`$;&|<>*?\r\n\t]/.test(p)) {
+  if (!envMatch && normalized.includes('%')) {
+    throw new Error('仅支持 %LOCALAPPDATA%、%APPDATA%、%USERPROFILE%、%PROGRAMDATA% 环境变量前缀');
+  }
+  if (/["'`$;&|<>*?\r\n\t]/.test(normalized)) {
     throw new Error('安装目录不能包含引号、$、通配符等特殊字符');
   }
-  if (/\.\.(\\|$)/.test(p)) throw new Error('安装目录不能包含 ..');
-  if (p.length > 100) throw new Error('安装目录太长（超过 100 字符）');
-  if (/\\(CON|PRN|AUX|NUL|COM\d|LPT\d)(\\|$)/i.test(p)) throw new Error('安装目录含 Windows 保留名');
-  return p;
+  if (/\.\.(\\|$)/.test(normalized)) throw new Error('安装目录不能包含 ..');
+  if (normalized.length > 100) throw new Error('安装目录太长（超过 100 字符）');
+  if (/\\(CON|PRN|AUX|NUL|COM\d|LPT\d)(\\|$)/i.test(normalized)) throw new Error('安装目录含 Windows 保留名');
+  return normalized;
 }
 
 export function computeServerCertSha256(certPath) {
@@ -236,7 +243,7 @@ export function buildAgentInstallZip({
   const safeFolder = `LocalLink-${(label || 'agent').replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, '_')}`;
 
   const entries = [
-    { name: `${safeFolder}/LocalLinkAgent.exe`, data: fs.readFileSync(agentExePath) },
+    { name: `${safeFolder}/AnyDoorAgent.exe`, data: fs.readFileSync(agentExePath) },
     { name: `${safeFolder}/config.json`, data: Buffer.from(JSON.stringify(agentConfig, null, 2) + '\n', 'utf8') },
     { name: `${safeFolder}/install.ps1`, data: withBom(installPs1) },
     { name: `${safeFolder}/uninstall.ps1`, data: withBom(uninstallPs1) },
@@ -255,7 +262,7 @@ export function buildAgentInstallZip({
 
 /**
  * 在线自举 PowerShell 脚本（供网页单文件 .cmd 和单行 PowerShell 命令调用）：
- * 自动提权（并等待子进程退出）-> 校验服务端证书指纹下载 LocalLinkAgent.exe -> 写入 config.json -> 锁 ACL -> 关休眠 -> 注册服务 -> 验证上线 -> 失败自动复制完整诊断日志
+ * 自动提权（并等待子进程退出）-> 校验服务端证书指纹下载 AnyDoorAgent.exe -> 写入 config.json -> 锁 ACL -> 关休眠 -> 注册服务 -> 验证上线 -> 失败自动复制完整诊断日志
  */
 export function buildOnlineInstallPs1({
   config,
@@ -282,6 +289,13 @@ export function buildOnlineInstallPs1({
 #   powershell -ExecutionPolicy Bypass -File 本脚本.ps1 -InstallDir "D:\\LocalLink"
 param([switch]$NoPause, [string]$InstallDir)
 $ErrorActionPreference = "Stop"
+
+# 在 UAC 提权前就展开环境变量（避免提权到另一位管理员账号时 %LOCALAPPDATA% 跑偏）
+if (-not $InstallDir) {
+    $InstallDir = [Environment]::ExpandEnvironmentVariables("${normalizedBase}")
+} else {
+    $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir)
+}
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -315,7 +329,7 @@ function Export-Diagnostic([string]$logsDir, [string]$reason) {
     foreach ($l in $script:DiagLines) { [void]$sb.AppendLine($l) }
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("--- Windows 服务状态 ---")
-    try { [void]$sb.AppendLine((sc.exe query LocalLinkAgent 2>&1 | Out-String).Trim()) } catch { [void]$sb.AppendLine($_.Exception.Message) }
+    try { [void]$sb.AppendLine((sc.exe query AnyDoorAgent 2>&1 | Out-String).Trim()) } catch { [void]$sb.AppendLine($_.Exception.Message) }
     $todayLog = Join-Path $logsDir ("agent-" + (Get-Date -Format "yyyy-MM-dd") + ".log")
     if (Test-Path $todayLog) {
         [void]$sb.AppendLine("")
@@ -354,16 +368,15 @@ function Pause-Exit([int]$code) {
     exit $code
 }
 
-$BaseDir = if ($InstallDir) { $InstallDir } else { "${normalizedBase}" }
-$BaseDir = $BaseDir.Trim().TrimEnd('\')
+$BaseDir = [Environment]::ExpandEnvironmentVariables($(if ($InstallDir) { $InstallDir } else { "${normalizedBase}" })).Trim().TrimEnd('\')
 if ($BaseDir -notmatch '^[A-Za-z]:\\') {
-    Write-Host "安装目录不合法: $BaseDir（需要形如 C:\\LocalLink）" -ForegroundColor Red
+    Write-Host "安装目录不合法: $BaseDir（需要形如 C:\\LocalLink 或 %LOCALAPPDATA%\\AnyDoor）" -ForegroundColor Red
     Pause-Exit 1
 }
 $logsDir = Join-Path $BaseDir "logs"
 
 try {
-    $ServiceName = "LocalLinkAgent"
+    $ServiceName = "AnyDoorAgent"
     $ExpectedFp = "${certSha256}"
     $AgentUrl = "${agentExeUrl}"
     $HealthUrl = "${healthUrl}"
@@ -385,7 +398,7 @@ try {
     sc.exe stop $ServiceName 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 
-    Write-Diag "[3/6] 检测中心服务器连通性并拉取 LocalLinkAgent.exe..." "White"
+    Write-Diag "[3/6] 检测中心服务器连通性并拉取 AnyDoorAgent.exe..." "White"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     [Net.ServicePointManager]::ServerCertificateValidationCallback = {
         param($s, $cert, $chain, $errs)
@@ -400,7 +413,7 @@ try {
     $healthRaw = $wc.DownloadString($HealthUrl)
     Write-Diag "  中心服务器连通正常: $healthRaw" "DarkGray"
 
-    $dstExe = Join-Path $agentDir "LocalLinkAgent.exe"
+    $dstExe = Join-Path $agentDir "AnyDoorAgent.exe"
     $dstCfg = Join-Path $agentDir "config.json"
     try {
         $wc.DownloadFile($AgentUrl, $dstExe)
@@ -409,7 +422,7 @@ try {
         try { $ex = $_.Exception; if (-not $ex.Response -and $ex.InnerException) { $ex = $ex.InnerException }; if ($ex.Response) { $code = [int]$ex.Response.StatusCode } } catch {}
         if ($code -eq 404) {
             Write-Diag "  服务器上找不到 agent 安装包（agent.exe 404）" "Red"
-            Write-Diag "  这不是本机网络问题：服务器的 agent/bin/LocalLinkAgent.exe 缺失，需在服务器上放好后再试" "Yellow"
+            Write-Diag "  这不是本机网络问题：服务器的 agent/bin/AnyDoorAgent.exe 缺失，需在服务器上放好后再试" "Yellow"
         } else {
             Write-Diag "  下载 agent.exe 失败（HTTP $code）: $($_.Exception.Message)" "Red"
         }
@@ -417,10 +430,14 @@ try {
         Pause-Exit 1
     }
     $exeLen = (Get-Item $dstExe).Length
-    Write-Diag "  已下载 LocalLinkAgent.exe ($exeLen bytes)" "DarkGray"
+    Write-Diag "  已下载 AnyDoorAgent.exe ($exeLen bytes)" "DarkGray"
 
-    $cfgBytes = [Convert]::FromBase64String($ConfigB64)
-    [IO.File]::WriteAllBytes($dstCfg, $cfgBytes)
+    $cfgJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ConfigB64))
+    $cfgObj = $cfgJson | ConvertFrom-Json
+    $cfgObj.inboxDir = $inboxDir
+    $cfgObj.logsDir = $logsDir
+    $cfgObj.allowedRoots = @($inboxDir, $scriptsDir)
+    [IO.File]::WriteAllText($dstCfg, ($cfgObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
 
     Write-Diag "[4/6] 收紧 config.json 权限（仅 SYSTEM 与 Administrators 可读）..." "White"
     $aclOut = (icacls $dstCfg /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" 2>&1 | Out-String)
@@ -431,10 +448,27 @@ try {
     powercfg /change monitor-timeout-ac 15 2>&1 | Out-Null
 
     Write-Diag "[6/6] 注册开机自启与崩溃恢复服务..." "White"
+    # ---- 升级兼容：清理旧服务名 LocalLinkAgent（2026-12-08 改名 AnyDoorAgent）----
+    # 不清理会让新旧两个服务同时跑，抢同一个 config.json 与同一份 deviceId。
+    if ($ServiceName -ne "LocalLinkAgent") {
+      $legacyQ = (sc.exe query "LocalLinkAgent" 2>&1 | Out-String)
+      if ($legacyQ -match "SERVICE_NAME") {
+        Write-Diag "  检测到旧服务 LocalLinkAgent，停止并删除..." "Yellow"
+        sc.exe stop "LocalLinkAgent" 2>&1 | Out-Null
+        for ($i=0; $i -lt 15; $i++) {
+          if (((sc.exe query "LocalLinkAgent" 2>&1 | Out-String) -notmatch "RUNNING")) { break }
+          Start-Sleep -Milliseconds 1000
+        }
+        sc.exe delete "LocalLinkAgent" 2>&1 | Out-Null
+        Start-Sleep -Milliseconds 800
+      }
+      try { Remove-NetFirewallRule -DisplayName "*LocalLink*" -ErrorAction SilentlyContinue } catch {}
+    }
+
     sc.exe delete $ServiceName 2>&1 | Out-Null
     Start-Sleep -Milliseconds 600
     $binPath = "\`"$dstExe\`" --config \`"$dstCfg\`""
-    $scCreate = (sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= "LocalLink Device Agent" 2>&1 | Out-String)
+    $scCreate = (sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= "AnyDoor Device Agent" 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { throw "sc create 失败 ($LASTEXITCODE): $scCreate" }
     sc.exe description $ServiceName "LocalLink 内网出站自连通道被控端服务" 2>&1 | Out-Null
     sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/restart/30000 2>&1 | Out-Null
@@ -490,8 +524,27 @@ catch {
  *   因为外层 "..." 一旦被内嵌双引号截断，PowerShell 就会报 MissingEndCurlyBrace（2026-12-03 实测）。
  * - 禁止使用 -EncodedCommand：base64 脚本块会被火绒直接当作木马查杀（实测运行即被删）。
  */
-function buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl }) {
+function buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl, pickDir = false, defaultDir = '' }) {
   // 全部使用单引号，保证同一份脚本既能 base64 下发、也能作为可读单行命令粘贴执行
+  // 注：cmd 安装器要求纯 ASCII（assertAscii），这里的提示文案必须用英文
+  const safeDefault = String(defaultDir || '').replace(/['"`$;&|<>*?\r\n\t]/g, '');
+  const pickStatements = pickDir
+    ? [
+        `Add-Type -AssemblyName System.Windows.Forms`,
+        `$fb=New-Object System.Windows.Forms.FolderBrowserDialog`,
+        `$fb.Description='Choose the AnyDoor install folder'`,
+        `$initDir=[Environment]::ExpandEnvironmentVariables('${safeDefault || '%LOCALAPPDATA%\\AnyDoor'}')`,
+        `if(-not (Test-Path $initDir)){$initDir=$env:LOCALAPPDATA}`,
+        `$fb.SelectedPath=$initDir`,
+        `$fb.ShowNewFolderButton=$true`,
+        `if($fb.ShowDialog() -ne 'OK'){ Write-Host '[CANCELLED] Installation cancelled at folder picker.' -ForegroundColor Yellow; exit 0 }`,
+        `$dir=$fb.SelectedPath`,
+        `if(-not $dir){ Write-Host '[CANCELLED] No folder selected.' -ForegroundColor Yellow; exit 0 }`,
+      ]
+    : [];
+  const runInstaller = pickDir
+    ? `& powershell -NoProfile -ExecutionPolicy Bypass -File $tmp -InstallDir $dir`
+    : `& powershell -NoProfile -ExecutionPolicy Bypass -File $tmp`;
   return [
     `$ErrorActionPreference='Stop'`,
     `$fp='${certSha256}'`,
@@ -502,9 +555,10 @@ function buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl }) {
     `Write-Host '[1/2] Connecting to ${publicBaseUrl} ...' -ForegroundColor Cyan`,
     `[Net.ServicePointManager]::SecurityProtocol=3072`,
     `[Net.ServicePointManager]::ServerCertificateValidationCallback={param($s,$c,$ch,$e) if($e -eq 0){return $true}; if($null -eq $c){return $false}; $sha=[Security.Cryptography.SHA256]::Create(); $h=($sha.ComputeHash($c.GetRawCertData())|ForEach-Object{$_.ToString('x2')})-join''; return $h -eq $fp}`,
+    ...pickStatements,
     `(New-Object Net.WebClient).DownloadFile($url,$tmp)`,
     `Write-Host '[2/2] Running installer (UAC may prompt)...' -ForegroundColor Cyan`,
-    `& powershell -NoProfile -ExecutionPolicy Bypass -File $tmp`,
+    runInstaller,
     `$ec=$LASTEXITCODE`,
     `Remove-Item -Force -ErrorAction SilentlyContinue $tmp`,
     `exit $ec`,
@@ -526,12 +580,18 @@ function buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl }) {
   ];
 }
 
-export function buildSingleFileCmd({ config, setupToken, label }) {
+export function buildSingleFileCmd({ config, setupToken, label, pickDir = false, installBaseDir = '' }) {
   const certSha256 = computeServerCertSha256(config.tls.certPath);
   const ps1Url = `${config.publicBaseUrl}/setup/${setupToken}.ps1`;
   const safeName = (label || 'agent').replace(/[^a-zA-Z0-9._-]/g, '_');
 
-  const statements = buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl: config.publicBaseUrl });
+  const statements = buildBootstrapStatements({
+    certSha256,
+    ps1Url,
+    publicBaseUrl: config.publicBaseUrl,
+    pickDir: Boolean(pickDir),
+    defaultDir: installBaseDir || DEFAULT_INSTALL_DIR,
+  });
   const psBootstrap = statements.map((s) => s.trim()).join('; ');
   if (psBootstrap.includes('"')) {
     throw new Error('引导脚本不得包含双引号：会被外层 -Command "..." 截断导致 PowerShell 解析失败');

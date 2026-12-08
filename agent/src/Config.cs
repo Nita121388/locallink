@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     public class AgentConfig
     {
@@ -26,6 +26,7 @@ namespace LocalLinkAgent
         // 身份记文件与 Profile 名（多网时按 Profile 分开存）
         public string IdentityFile { get; set; }
         public string ProfileName { get; set; }
+        public string ConfigPath { get; set; }
 
         public static AgentConfig Load(string configPath)
         {
@@ -43,6 +44,7 @@ namespace LocalLinkAgent
             }
 
             var cfg = new AgentConfig();
+            cfg.ConfigPath = Path.GetFullPath(configPath);
             cfg.ServerWssUrl = GetString(raw, "serverWssUrl", "wss://192.168.11.15:8100/agent");
             cfg.DeviceId = GetString(raw, "deviceId", "");
             cfg.DeviceToken = GetString(raw, "deviceToken", "");
@@ -62,7 +64,7 @@ namespace LocalLinkAgent
             string identityEnv = Environment.GetEnvironmentVariable("LOCALLINK_IDENTITY_FILE");
             cfg.IdentityFile = !string.IsNullOrEmpty(identityEnv)
                 ? identityEnv
-                : GetString(raw, "identityFile", IdentityStore.DefaultPath());
+                : GetString(raw, "identityFile", IdentityStore.ResolveReadablePath());
             cfg.ProfileName = GetString(raw, "profile", "default");
             string rememberedId;
             string rememberedToken;

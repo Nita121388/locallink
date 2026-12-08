@@ -6,8 +6,8 @@ description: 通过 LocalLink 自连通道跨机操作设备（公司内网 Wind
 # LocalLink Skill
 
 **禁止 SSH**、被控机**入站端口不可用**，LocalLink 是被控端主动出站到中心服务器的自建通道：
-- 🏢 公司内网：`https://192.168.11.15:8100`（Profile：`work`）
-- 🏠 我的云端：`https://103.232.95.102:8100`（Profile：`personal`）
+- 🏢 公司内网：`https://192.168.1.100:8100`（Profile：`work`）
+- 🏠 我的云端：`https://203.0.113.10:8100`（Profile：`personal`）
 
 本 Skill 用零依赖 CLI `scripts/ll.mjs` 操作这些机器；支持**多环境自动路由**——直接说设备名，CLI 自己找环境。
 
@@ -32,8 +32,33 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 | 下载文件（校验 sha256） | `ll.mjs pull <设备> <远端路径> [本地目录]` |
 | 执行命令 | `ll.mjs exec <设备> '<脚本>' --shell bash --timeout 30000` |
 | 查历史消息（含离线本机缓存） | `ll.mjs history <设备> [--offline]` |
+| 我现在是什么身份 | `ll.mjs whoami` |
+| 申请操作别人的设备 | `ll.mjs grant request <设备> --scopes exec --days 3 --reason "为什么要用" --wait` |
+| 看我的授权 / 待审批 | `ll.mjs grant list` |
 
 `<设备>` 可以写 deviceId，也可以写 label（如 `cloudcone`、`DESKTOP-S09MO6O`，唯一模糊匹配生效）。
+
+## 遇到「没有权限」时（设备授权）
+
+操作**别人的**设备（读文件 / 下载 / 删除 / 唤醒 / 执行）需要一条**设备授权**：由人批准，N 天有效，可随时吊销。
+命令返回 `E_NO_GRANT` / `E_EXPIRED` / `E_REVOKED` 时，按顺序做：
+
+1. `ll.mjs grant list --json` 看是否已有授权（可能只是过期）。
+2. 没有就申请：
+   ```bash
+   ll.mjs grant request <设备> --scopes <需要的动作> --days 3 --reason "<你为什么需要它>" --wait
+   ```
+   `--scopes` 取 `read`（读收件箱/列目录/看消息）/ `transfer`（上传下载删除）/ `exec`（执行命令），可组合。
+3. 把命令打印的**校验码**和理由原样转述给用户，请他批准（手机网页也能批）。
+4. `--wait` 的退出码：`0` 已获批 → 直接重跑原命令；`3` 被拒（**不要立刻重新申请**，先问用户）；`4` 超时 → 稍后 `ll.mjs grant wait` 继续等。
+
+纪律：
+
+- **永远不要**尝试用 admin Token 绕过授权，也不要自己批准自己的申请（服务端会拒 `E_SELF_APPROVE`）。
+- 被拒后 10 分钟内同一对设备不能重复申请（`E_COOLDOWN`）——不要循环重试骚扰人。
+- 本机自己的设备不需要授权；只对「别人的设备」才需要。
+
+CLI 在 `E_NO_GRANT` 时会直接打印一条可复制的申请命令，但**不会自动执行**——申请会打扰人，由你或用户决定。
 
 ## 多环境自动路由（双环境用户必读）
 
@@ -130,6 +155,12 @@ ll.mjs exec LAB-PC-01 'hostname & whoami & echo --- & ipconfig | findstr IPv4' -
 | `E_OFFLINE` | 设备离线 | 报告并提示用户检查被控机电源/网络/服务 |
 | `E_TIMEOUT` | 设备或传输超时 | 报告；必要时调大 `--timeout` 重试一次 |
 | `E_LIMIT` | 超出大小/频率限制 | 切分或改走 `push`/`pull` |
-| `E_EXISTS` | 目标文件已存在且策略为 reject | 让用户选覆盖或改名 |
+| `E_EXISTS` | 目标文件已存在且策略为 reject；或已有覆盖这些动作的授权 | 让用户选覆盖或改名；授权已够用就别重复申请 |
+| `E_NO_GRANT` | 没有操作这台设备的授权 | 按「遇到没有权限时」一节申请，不要绕过 |
+| `E_EXPIRED` | 授权已到期 | 重新申请一次 |
+| `E_REVOKED` | 授权被管理员或目标机主人吊销 | 停止操作并报告；是否重新申请由用户决定 |
+| `E_SELF_APPROVE` | 试图批准自己发起的申请 | 这是被禁止的，交给真正的审批人 |
+| `E_COOLDOWN` | 刚被拒，冷却中 | 不要重试；先问用户 |
+| `E_DENY_DEVICE` | 当前身份不是设备身份 | 本机装有 Agent 时会自动取得；否则让管理员执行 `device provision --agentless` 后 `login --device` |
 
 更多细节见 `references/api.md`。

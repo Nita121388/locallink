@@ -127,6 +127,33 @@ input, textarea, select { font-family: inherit; color: inherit; }
 
 .topbar-right { display: flex; align-items: center; gap: 10px; }
 
+/* 顶栏连接状态点（2026-12-08）：取代原「实时连接」胶囊——一个点比一颗胶囊省约 70px 顶栏宽度。
+   文字信息全部进 title / aria-label：鼠标悬停或屏幕阅读器仍能读到「实时连接 / 正在重连」。 */
+.sse-dot {
+  --dot: var(--green);
+  --halo: var(--green-soft);
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--dot);
+  box-shadow: 0 0 0 3px var(--halo);
+  flex: 0 0 auto; cursor: default;
+  transition: background 0.2s ease, opacity 0.2s ease, box-shadow 0.2s ease;
+  animation: sseBreath 2.4s ease-in-out infinite;
+}
+.sse-dot.offline { background: var(--text-muted); box-shadow: none; opacity: 0.45; animation: none; }
+.sse-dot.retrying { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); animation: sseBlink 1s ease-in-out infinite; }
+@keyframes sseBreath {
+  0%, 100% { box-shadow: 0 0 0 3px var(--halo); }
+  50% { box-shadow: 0 0 0 5px transparent; }
+}
+@keyframes sseBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sse-dot, .sse-dot.retrying { animation: none; }
+}
+
+/* 旧胶囊样式：sse-status 已改用 .sse-dot，此处无引用；保留以防第三方主题/旧缓存页面复用。 */
 .status-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: var(--radius-pill);
   font-size: 12px; font-weight: 500; background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border);
@@ -337,6 +364,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .tag-exec { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
 .tag-safe { background: var(--bg-subtle); color: var(--text-secondary); border-color: var(--border); }
 .tag-paused { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
+/* 无代理身份（CI / 外部项目）：有身份、没有 Agent，不能作为被操作目标 */
+.tag-agentless { background: var(--bg-subtle); color: var(--text-secondary); border-color: var(--border); }
 /* 历史徽标类兼容 */
 .pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: var(--radius-pill); font-size: 11px; line-height: 18px; background: var(--bg-subtle); color: var(--text-muted); border: 1px solid var(--border); }
 
@@ -611,6 +640,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .isolation-file { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .isolation-sub { color: var(--text-muted); font-size: 12px; margin-top: 1px; }
 .isolation-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.isolation-empty { color: var(--text-muted); font-size: 13px; padding: 2px 2px 4px; }
 
 /* ---------------- 右侧抽屉：AI Skill 引导 ---------------- */
 .drawer {
@@ -701,6 +731,57 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .check-row input { margin-top: 3px; accent-color: var(--brand); }
 .check-row:has(input:disabled) { opacity: 0.6; cursor: default; }
 .check-sub { font-size: 12px; color: var(--text-muted); margin-top: 1px; }
+
+/* 安装目录快捷 chips（2026-12-08）：浏览器拿不到远程磁盘，点击只是填入常用 Windows 路径 */
+.dir-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.dir-chips.is-disabled { opacity: 0.4; pointer-events: none; }
+/* 容器类控件被禁用（内部按钮 disabled 已由 .btn:disabled 置灰，这里只整体降透明度） */
+.segmented.is-disabled { opacity: 0.55; }
+.dir-chip {
+  font: inherit; font-size: 12px; line-height: 1; padding: 6px 9px; cursor: pointer;
+  color: var(--text-secondary); background: var(--bg-surface);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.dir-chip:hover { background: var(--bg-subtle); border-color: var(--brand-border); color: var(--brand); }
+.dir-chip.active { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand); font-weight: 600; }
+.dir-chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+
+/* 目录设置中心弹窗与复制粘贴行（2026-12-08） */
+.input-action-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.input-action-row .input { flex: 1 1 auto; min-width: 0; }
+.input-action-row .btn { flex: 0 0 auto; white-space: nowrap; }
+.dir-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.dir-card-head h4 { margin: 0; }
+.dir-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.dir-meta-box {
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; margin-bottom: 8px;
+  border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border); font-size: 12px;
+}
+.dir-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dir-meta-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; color: var(--text-primary); }
+.dir-field { margin-top: 10px; }
+.dir-field-label { display: block; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 2px; }
+.dir-roots-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; max-height: 150px; overflow-y: auto; }
+.dir-root-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border);
+}
+.dir-root-path { flex: 1 1 auto; min-width: 0; font-size: 12px; word-break: break-all; }
+.dir-root-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.picker-dir-list {
+  display: flex; flex-direction: column; gap: 4px; min-height: 200px; max-height: 280px;
+  overflow-y: auto; padding: 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-subtle);
+}
+.picker-dir-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid transparent;
+  background: var(--bg-surface); color: var(--text-primary); cursor: pointer; font-size: 13px;
+}
+.picker-dir-item:hover { border-color: var(--brand-border); background: var(--brand-soft); }
+.picker-dir-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-dir-path { font-size: 11px; color: var(--text-muted); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .clean-checks { display: flex; flex-direction: column; gap: 8px; }
 .check-title { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
 

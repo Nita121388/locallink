@@ -116,7 +116,7 @@ const agentCfg = {
 };
 fs.writeFileSync(path.join(root, 'agent-config.json'), JSON.stringify(agentCfg, null, 2));
 const agent = spawn(
-  path.resolve('agent/bin/LocalLinkAgent.exe'),
+  path.resolve('agent/bin/AnyDoorAgent.exe'),
   ['--console', '--config', path.join(root, 'agent-config.json'), '--mutex', `BrowserCheck-${process.pid}`],
   { stdio: 'ignore' }
 );

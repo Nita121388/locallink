@@ -447,6 +447,8 @@ export class AuthManager {
     if (payload.d) {
       const device = (this.config.devices || []).find((x) => x.deviceId === payload.d);
       if (!device) return null;
+      // 令牌轮换（deviceSessionEpoch）：轮换后旧会话立即失效，否则「轮换」只是换了张纸
+      if ((payload.e || 0) !== (device.sessionEpoch || 0)) return null;
       return {
         username: `device:${payload.d}`,
         isDevice: true,
@@ -603,10 +605,15 @@ export class AuthManager {
     const hours = remember ? this.config.auth.rememberTtlDays * 24 : this.config.auth.sessionTtlHours;
     const iat = Date.now();
     const exp = iat + hours * 3600 * 1000;
+    // 服务端本机设备（init-config 生成的 builtin 记录）＝ 管理员：
+    // 登录前提仍是「能读到本机 127.0.0.1:8137/identity 的 webLoginKey」，
+    // 不是按请求 IP 判断，所以反向代理伪造 X-Forwarded-For 拿不到这个身份。
+    const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
+    const scopes = entry && entry.builtin === true ? MASTER_SCOPES.slice() : policy.scopes;
     return {
-      token: this._sign({ d: deviceId, iat, exp, s: policy.scopes }),
+      token: this._sign({ d: deviceId, iat, exp, s: scopes, e: entry?.sessionEpoch || 0 }),
       maxAgeSec: Math.floor(hours * 3600),
-      scopes: policy.scopes,
+      scopes,
       actor: `device:${deviceId}`,
     };
   }

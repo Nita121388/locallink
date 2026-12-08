@@ -1,9 +1,10 @@
 ﻿param(
-    [string]$BaseDir = "C:\LocalLink",
-    [string]$ServiceName = "LocalLinkAgent",
+    [string]$BaseDir = "%LOCALAPPDATA%\AnyDoor",
+    [string]$ServiceName = "AnyDoorAgent",
     [switch]$NoPause
 )
 $ErrorActionPreference = "Continue"
+$BaseDir = [Environment]::ExpandEnvironmentVariables($BaseDir).Trim().TrimEnd('\')
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

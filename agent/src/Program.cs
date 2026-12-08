@@ -4,7 +4,7 @@ using System.ServiceProcess;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     public class LocalLinkService : ServiceBase
     {
@@ -15,7 +15,7 @@ namespace LocalLinkAgent
 
         public LocalLinkService(string configPath)
         {
-            ServiceName = "LocalLinkAgent";
+            ServiceName = "AnyDoorAgent";
             _configPath = configPath;
         }
 
@@ -25,7 +25,7 @@ namespace LocalLinkAgent
             {
                 AgentConfig cfg = AgentConfig.Load(_configPath);
                 _log = new AgentLogger(cfg.LogsDir, false);
-                _log.Info("LocalLinkAgent Windows 服务启动，版本 " + AgentCore.AgentVersion + "，配置: " + _configPath);
+                _log.Info("AnyDoorAgent Windows 服务启动，版本 " + AgentCore.AgentVersion + "，配置: " + _configPath);
                 _cts = new CancellationTokenSource();
                 var core = new AgentCore(cfg, _log);
                 _runner = Task.Run(() => core.RunAsync(_cts.Token));
@@ -56,7 +56,7 @@ namespace LocalLinkAgent
 
         protected override void OnStop()
         {
-            if (_log != null) _log.Info("LocalLinkAgent Windows 服务收到停止指令");
+            if (_log != null) _log.Info("AnyDoorAgent Windows 服务收到停止指令");
             if (_cts != null)
             {
                 _cts.Cancel();
@@ -71,7 +71,7 @@ namespace LocalLinkAgent
         {
             bool consoleMode = false;
             string configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
-            string mutexName = @"Global\LocalLinkAgentSingleInstance";
+            string mutexName = @"Global\AnyDoorAgentSingleInstance";
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -95,7 +95,7 @@ namespace LocalLinkAgent
             {
                 if (!createdNew)
                 {
-                    if (consoleMode) Console.Error.WriteLine("LocalLinkAgent 已在运行（单实例互斥锁冲突）");
+                    if (consoleMode) Console.Error.WriteLine("AnyDoorAgent 已在运行（单实例互斥锁冲突）");
                     return 2;
                 }
 
@@ -103,7 +103,7 @@ namespace LocalLinkAgent
                 {
                     AgentConfig cfg = AgentConfig.Load(configPath);
                     var log = new AgentLogger(cfg.LogsDir, true);
-                    log.Info("LocalLinkAgent 控制台模式启动，配置: " + configPath);
+                    log.Info("AnyDoorAgent 控制台模式启动，配置: " + configPath);
 
                     using (var cts = new CancellationTokenSource())
                     {

@@ -20,6 +20,9 @@ const AGENT_NODE_FILES = [
   'agent-node/src/power.js',
   'agent-node/src/wol.js',
   'agent-node/src/identity.js',
+  // 2026-12-08 修复：config.js 第一行就 import identityStore.js，
+  // 漏了它会导致合体安装后 agent-node 启动即 ERR_MODULE_NOT_FOUND。
+  'agent-node/src/identityStore.js',
   'agent-node/src/cache.js',
   'agent-node/src/tls.js',
 ];

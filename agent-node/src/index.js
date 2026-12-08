@@ -3,7 +3,7 @@
  * LocalLink agent-node（macOS / Linux 通用被控端，Node >= 22）
  *
  * 用法：
- *   node src/index.js --config ~/.locallink/agent-node/config.json [--profile personal]
+ *   node src/index.js --config ~/.anydoor/agent-node/config.json [--profile personal]
  *
  * 特性（设计 09 §4.2 / §5）：
  *  - 多 Profile 独立连接 / 独立收件箱 / 独立 presence；
@@ -14,6 +14,7 @@
  */
 
 import path from 'node:path';
+import fs from 'node:fs';
 import { loadAgentConfig } from './config.js';
 import { ProfileAgent } from './agent.js';
 
@@ -25,12 +26,22 @@ const argValue = (name) => {
   return withEq ? withEq.slice(name.length + 1) : null;
 };
 
-const configPath = argValue('--config') || process.env.LOCALLINK_AGENT_CONFIG || path.join(process.env.HOME || '~', '.locallink', 'agent-node', 'config.json');
+const HOME = process.env.HOME || '~';
+// 路径统一（2026-12-08）：新装 ~/.anydoor；旧装 ~/.locallink 继续认，避免升级断连
+const configPath =
+  argValue('--config') ||
+  process.env.ANYDOOR_AGENT_CONFIG ||
+  process.env.LOCALLINK_AGENT_CONFIG ||
+  (fs.existsSync(path.join(HOME, '.anydoor', 'agent-node', 'config.json'))
+    ? path.join(HOME, '.anydoor', 'agent-node', 'config.json')
+    : fs.existsSync(path.join(HOME, '.locallink', 'agent-node', 'config.json'))
+      ? path.join(HOME, '.locallink', 'agent-node', 'config.json')
+      : path.join(HOME, '.anydoor', 'agent-node', 'config.json'));
 const profileFilter = argValue('--profile') || null;
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log('用法: node src/index.js --config <config.json> [--profile <name>] [--print-ports]');
-  console.log('  --config   配置文件路径（默认 ~/.locallink/agent-node/config.json）');
+  console.log('  --config   配置文件路径（默认 ~/.anydoor/agent-node/config.json（旧 ~/.locallink 自动沿用））');
   console.log('  --profile 只运行指定 Profile（缺省运行全部）');
   process.exit(0);
 }
@@ -45,7 +56,7 @@ const byName = new Map();
 
 const startAll = async () => {
   for (const [name, profile] of Object.entries(cfg.profiles)) {
-    const agent = new ProfileAgent(profile, {});
+    const agent = new ProfileAgent(profile, { configPath: cfg.configPath });
     byName.set(name, agent);
     agents.push(agent);
     agent.on('state', () => applyConnectPolicy());

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256Hex, hashMasterPassphrase } from '../src/auth.js';
+import { randomName } from '../src/names.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(__dirname, '..');
@@ -32,13 +33,16 @@ if (fs.existsSync(targetPath) && !hasFlag('--force')) {
 // 去账号化（设计 07）：不再生成任何管理员用户名/密码。
 // 电脑即用户：装 Agent 的电脑自动是管理员，没装的默认访客。
 const deviceId = process.env.DEVICE_ID || crypto.randomUUID();
-const deviceLabel = process.env.DEVICE_LABEL || (mode === 'personal' ? 'cloudcone' : 'DESKTOP-S09MO6O');
+// 首台设备（服务端本机）的名字：一律随机「形容词+名词」，和后来加入的设备同源。
+// 2026-12-08 改：以前 personal 固定 'cloudcone'、lan 固定 'DESKTOP-S09MO6O'，
+// 导致内网部署页面上出现一台叫「服务器主机名」却标着 windows 的幽灵设备。
+const deviceLabel = process.env.DEVICE_LABEL || randomName();
 const deviceToken = crypto.randomBytes(32).toString('hex');
 const apiToken = crypto.randomBytes(32).toString('hex');
 const publicBaseUrl =
   publicUrlArg ||
   process.env.PUBLIC_URL ||
-  (mode === 'personal' ? 'https://103.232.95.102:8100' : 'https://192.168.11.15:8100');
+  (mode === 'personal' ? 'https://203.0.113.10:8100' : 'https://192.168.1.100:8100');
 
 const config = {
   // 运行模式（设计 09 §3.1）：缺省 lan，公司内网版行为不变
@@ -84,9 +88,10 @@ const config = {
       deviceId,
       label: deviceLabel,
       tokenSha256: sha256Hex(deviceToken),
-      // 首台设备：cloudcone 自身（Linux + agent-node）
-      platform: mode === 'personal' ? 'linux' : 'windows',
+      // 首台设备 = 服务端这台机器自己。platform 按真实系统写，不再两种模式各写死一个值。
+      platform: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
       deviceKind: 'desktop',
+      builtin: true,
     },
   ],
 };

@@ -1,6 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+
+const MAX_LOCAL_BODY = 64 * 1024;
+
+function sameKey(expected, provided) {
+  const a = Buffer.from(String(expected || ''), 'utf8');
+  const b = Buffer.from(String(provided || ''), 'utf8');
+  return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 /**
  * 本机自证服务（127.0.0.1:8137-8146）
@@ -11,6 +20,9 @@ import os from 'node:os';
  * 唯一的机器可读证据（每加入一个网 = 一个 profile = 一个自证端口）。
  * 前端据此决定设备网下拉框 / 「去我的云端」入口显示什么——不再靠 localStorage 预置，
  * 也不再读服务端 config，避免「从没加入过这个网的机器也在给别人指路」。
+ *
+ * 2026-12-08 新增 /local/*（需 X-Web-Login-Key 鉴权）：
+ * 仅允许本机浏览器读取/修改实际文件位置（inboxDir / allowedRoots）及浏览本机文件夹。
  */
 export class IdentityServer {
   constructor({
@@ -23,6 +35,7 @@ export class IdentityServer {
     profileName = '',
     baseUrl = '',
     lanGroup = '',
+    localHandler = null,
   }) {
     this.deviceId = deviceId;
     this.webLoginKey = webLoginKey;
@@ -34,6 +47,7 @@ export class IdentityServer {
     this.profileName = String(profileName || '');
     this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
     this.lanGroup = String(lanGroup || '');
+    this.localHandler = typeof localHandler === 'function' ? localHandler : null;
     this.server = null;
     this.port = 0;
   }
@@ -69,26 +83,65 @@ export class IdentityServer {
 
   _tryListen(port) {
     return new Promise((resolve) => {
-      const server = http.createServer((req, res) => {
+      const server = http.createServer(async (req, res) => {
         const headers = {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
           'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
           'Access-Control-Allow-Headers': '*',
           'Access-Control-Allow-Private-Network': 'true',
           'Access-Control-Max-Age': '600',
+        };
+        const send = (status, obj) => {
+          res.writeHead(status, headers);
+          res.end(typeof obj === 'string' ? obj : JSON.stringify(obj));
         };
         if (req.method === 'OPTIONS') {
           res.writeHead(204, headers);
           return res.end();
         }
-        if (!req.url || !req.url.startsWith('/identity')) {
-          res.writeHead(404, headers);
-          return res.end('{"ok":false}');
+        let urlObj;
+        try {
+          urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+        } catch {
+          return send(400, { ok: false, msg: '无效请求地址' });
         }
-        res.writeHead(200, headers);
-        res.end(this.payload());
+        if (urlObj.pathname === '/identity' || urlObj.pathname === '/identity/') {
+          return send(200, this.payload());
+        }
+        if (urlObj.pathname.startsWith('/local/') && this.localHandler) {
+          let body = {};
+          if (req.method === 'POST') {
+            try {
+              const chunks = [];
+              let size = 0;
+              for await (const chunk of req) {
+                size += chunk.length;
+                if (size > MAX_LOCAL_BODY) {
+                  return send(413, { ok: false, msg: '请求体过大' });
+                }
+                chunks.push(chunk);
+              }
+              const raw = Buffer.concat(chunks).toString('utf8').trim();
+              body = raw ? JSON.parse(raw) : {};
+            } catch {
+              return send(400, { ok: false, msg: 'JSON 格式非法' });
+            }
+          }
+          const providedKey =
+            req.headers['x-web-login-key'] || urlObj.searchParams.get('key') || body?.key || '';
+          if (!sameKey(this.webLoginKey, providedKey)) {
+            return send(401, { ok: false, code: 'E_AUTH', msg: '缺少或无效的本机密钥' });
+          }
+          try {
+            const result = await this.localHandler(urlObj.pathname, req.method, body);
+            return send(result?.status || 200, result?.body || { ok: true });
+          } catch (err) {
+            return send(err.status || 400, { ok: false, code: err.code || 'E_BAD_REQ', msg: err.message });
+          }
+        }
+        return send(404, { ok: false, msg: 'Not Found' });
       });
       server.once('error', () => resolve(false));
       server.listen(port, '127.0.0.1', () => {

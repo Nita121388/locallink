@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     /// <summary>
     /// 长传输/长任务期间防止 Windows 自动进入系统睡眠

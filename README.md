@@ -8,6 +8,8 @@
 内网禁 SSH、入站端口被封前提下的**被控端主动出站自连通道**（WSS 控制面 + HTTPS 文件数据面 + Web/CLI 操作 + 被控端傻瓜式一键安装包）。
 
 - 完整架构设计、协议规范、安全模型与 ADR 决策记录：见 `E:\primary\work\2026-12-设备自连通道\`
+- **设备授权（Grant）开发设计文档（待实施）**：[`docs/design/2026-12-08-设备授权-grant.md`](docs/design/2026-12-08-设备授权-grant.md)
+  —— 设备即身份，操作他人设备需申请 N 天授权、到期自动失效、随时可吊销；含接口契约、安全红线与分期验收。
 - 推荐统一部署位置：
   - Linux 中心服务器：`~/primary/projects/locallink`
   - Windows 被控机：**默认 `C:\LocalLink`**，安装时可在网页上自选（⚙️ → 📁 本机组件安装目录），
@@ -25,15 +27,38 @@
 | `agent-node/` | 跨平台低功耗被控端（macOS + Linux，Node >= 22；多 Profile / WoL / launchd+systemd / 离线只读缓存） |
 | `tests/` | 自动化全链路端到端联调测试（`e2e-test.mjs` + `personal-e2e-test.mjs`） |
 
-## 生产部署（极简流程）
+## 生产部署（推荐：统一脚本）
 
-### 1. 中心服务器（`192.168.11.15`，部署到 `~/primary/projects/locallink`）
+三种场景一个入口，免 sudo、幂等可重跑。完整说明见 [`deploy/README.md`](deploy/README.md)。
+
+```bash
+bash deploy/anydoor.sh lan                  # ① 局域网主机（本机 / 内网某台机器当服务器）
+bash deploy/anydoor.sh lan --service        #    同上 + 开机自启
+bash deploy/anydoor.sh add-device --label 客厅电脑   # ② 签发加入码
+bash deploy/anydoor.sh agent --join 'lc1.xxx'        # ③ 另一台机器加入
+bash deploy/anydoor.sh cloud                # ④ 公网云服务器（SSH 远程）
+bash deploy/anydoor.sh status               # ⑤ 状态 + 在线设备
+```
+
+| 脚本 | 职责 |
+|---|---|
+| `deploy/anydoor.sh` | 统一入口 + `add-device` / `status` / `start\|stop` / `show-join` |
+| `deploy/setup-lan.sh` | 局域网主机：签 IP 证书 → 初始化配置 → 起服务 → 打印加入方式 |
+| `deploy/setup-agent.sh` | 被控端：解析加入码 → 合并写配置 → 证书指纹自检 → 起 Agent |
+| `deploy/lib.sh` | 共享函数库（IP 探测 / 证书 / JSON / launchd+systemd / HTTPS 指纹自检） |
+| `deploy/deploy-cloudcone.sh` | 公网服务器 SSH 远程部署（原有） |
+
+> 只想在本机看界面、不搭真实环境：`node scripts/run-mock.mjs`（见下文「一键演示」）。
+
+## 生产部署（手工流程，供排障参考）
+
+### 1. 中心服务器（`192.168.1.100`，部署到 `~/primary/projects/locallink`）
 ```bash
 mkdir -p ~/primary/projects/locallink
 # 同步代码后：
 cd ~/primary/projects/locallink/server
 npm install --registry=https://registry.npmmirror.com
-bash ../deploy/gen-certs.sh ./certs 192.168.11.15
+bash ../deploy/gen-certs.sh ./certs 192.168.1.100
 npm run init-config
 
 # 配置 systemd --user 常驻（无需 sudo）
@@ -45,7 +70,7 @@ loginctl enable-linger "$USER"
 ```
 
 ### 2. 被控端 Windows（傻瓜式 1 步上线，零手改配置）
-1. 在任一已装 Agent 的电脑浏览器打开 `https://192.168.11.15:8100`（本机连服即自动管理员，无需登录），直接把生成的 `LocalLink-<机器名>.zip` 发给目标电脑（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
+1. 在任一已装 Agent 的电脑浏览器打开 `https://192.168.1.100:8100`（本机连服即自动管理员，无需登录），直接把生成的 `LocalLink-<机器名>.zip` 发给目标电脑（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
 2. 把该 `.zip` 拷到目标 Windows 电脑解压，**直接双击 `一键安装.bat`**（若弹管理员确认点“是”）。
 3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到默认的 `C:\LocalLink`（可在安装弹窗/⚙️ 里改）、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
 
@@ -56,8 +81,8 @@ loginctl enable-linger "$USER"
 
 | 模式 | 用途 | 关键差异 |
 |---|---|---|
-| `lan`（默认） | 公司内网 `192.168.11.15:8100` | 匿名访客可发消息；心跳 15s；本机 Agent 免登 |
-| `personal` | 个人云端 `cloudcone` / `103.232.95.102:8100` | **彻底关闭匿名访客**；主口令（scrypt）认领；6 位码反向审批；手机扫码入网；心跳 60s；手机协议层禁 `exec` |
+| `lan`（默认） | 公司内网 `192.168.1.100:8100` | 匿名访客可发消息；心跳 15s；本机 Agent 免登 |
+| `personal` | 个人云端 `cloudcone` / `203.0.113.10:8100` | **彻底关闭匿名访客**；主口令（scrypt）认领；6 位码反向审批；手机扫码入网；心跳 60s；手机协议层禁 `exec` |
 
 ### 个人模式新接口（§6 / §9.2）
 
@@ -126,7 +151,7 @@ bash deploy/deploy-cloudcone.sh                # 预演
 bash deploy/deploy-cloudcone.sh --apply        # 同步代码 + personal 初始化 + 证书 + 服务端/Agent 常驻 + Skill
 ```
 
-脚本只允许目标为个人公网服务器；**不会**触碰 `192.168.11.15`。
+脚本只允许目标为个人公网服务器；**不会**触碰 `192.168.1.100`。
 
 ### v2 验收
 
@@ -162,7 +187,7 @@ node tests/guest-entry-check.mjs         # 访客加入入口回归：本机 Age
 管理员合并重复身份（把旧记录的聊天与传输并进要保留的那条）：
 
 ```bash
-curl -X POST https://192.168.11.15:8100/api/devices/<旧deviceId>/merge-into/<保留deviceId> \
+curl -X POST https://192.168.1.100:8100/api/devices/<旧deviceId>/merge-into/<保留deviceId> \
   -H "Authorization: Bearer <admin token>" -H "Content-Type: application/json" -d '{}'
 ```
 

@@ -1,6 +1,6 @@
 # LocalLink API / CLI 速查
 
-服务端默认：`https://192.168.11.15:8100`（自签证书，客户端按 SHA-256 指纹固定校验，不导入系统信任库）。
+服务端默认：`https://192.168.1.100:8100`（自签证书，客户端按 SHA-256 指纹固定校验，不导入系统信任库）。
 
 ## 1 认证
 
@@ -81,7 +81,26 @@ node ll.mjs ls <dev> [路径] [-p '*.log'] [--limit 100]
 node ll.mjs push <dev> <本地文件> [目标路径] [--overwrite|--rename]
 node ll.mjs pull <dev> <远端路径> [本地目录]
 node ll.mjs exec <dev> <脚本|@文件> [--shell cmd|powershell] [--timeout 30000] [--workdir <白名单目录>]
+node ll.mjs history <dev> [--offline]
+
+# 设备授权（操作别人的设备：agent 申请、人审批、N 天到期、可吊销）
+node ll.mjs grant request <dev...> --reason "..." [--scopes read,transfer,exec] [--days 3] [--wait|--no-wait] [--json]
+node ll.mjs grant wait [requestId] [--timeout 600000] [--json]
+node ll.mjs grant list [--json]
+node ll.mjs grant revoke <grantId> [--json]
+node ll.mjs grant pending [--json]                    # 管理员
+node ll.mjs grant approve <requestId> [--days 3] [--scopes read]   # 管理员
+node ll.mjs grant deny <requestId> --note "理由"       # 管理员
+node ll.mjs whoami [--json]
+node ll.mjs login --device <deviceId> --device-token <token> [--profile <name>]
+node ll.mjs device provision --agentless --device <名字>   # 管理员：签发无代理身份
+node ll.mjs device rotate <deviceId>                       # 管理员：轮换设备令牌
 ```
+
+`grant request` / `grant wait` 的退出码：`0` 已获批、`2` 待审批、`3` 被拒、`4` 超时——便于 agent 直接分支。
+
+授权相关接口：`POST /api/grants/request`、`GET /api/grants/status/:id?secret=`（免 Cookie，凭 pollSecret）、`GET /api/grants/self`、`GET|POST /api/grants...`（admin）、`DELETE /api/grants/:grantId`。
+无 Agent 的机器用 `POST /api/auth/device-token-login { deviceId, deviceToken }` 换设备会话（等价于本机自证那条路，只能拿到 read/transfer/exec）。
 
 全局：`--config <path>`（默认 `~/.locallink/config.json`）、`--json`、`--device <name>`。
 
@@ -89,7 +108,7 @@ node ll.mjs exec <dev> <脚本|@文件> [--shell cmd|powershell] [--timeout 3000
 
 ```json
 {
-  "baseUrl": "https://192.168.11.15:8100",
+  "baseUrl": "https://192.168.1.100:8100",
   "certSha256": "91d6…35c2",
   "token": "（Bearer Token，600 权限，勿外传）",
   "defaultDevice": "DESKTOP-S09MO6O"

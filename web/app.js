@@ -1,5 +1,5 @@
 /**
- * LocalLink Web 入口（零构建 ES Modules）
+ * AnyDoor Web 入口（零构建 ES Modules）
  *
  * 三栏：设备栏 / 工作区（聊天 · 列表双视图）/ AI Skill 引导侧栏
  * 状态与组件复用：store.js + components/*
@@ -25,6 +25,37 @@ import {
   segmentedTabs,
   toast,
 } from './components/ui.js';
+
+// ---------------------------------------------------------------- 可见性工具（设计 §9.1）
+//
+// 规则：按钮为什么不可用，只有两种原因，必须分开处理——
+//   静态无权（这个身份永远不能做）      → 不渲染，DOM 里就没有
+//   状态不满足（离线/暂停/未授权/未选择）→ 渲染但禁用，并在 title 里说清原因
+//
+// 反例（历史 bug）：「移除设备」只看在线状态、不看 isAdmin，
+// 于是非管理员在别人的离线设备上看到按钮，点了 403。成因就是把两者塞进同一个布尔。
+
+/** 静态无权：直接不渲染 */
+export function gateRender(node, allowed) {
+  if (!node) return;
+  node.classList.toggle('hidden', !allowed);
+}
+
+/** 有权但状态不满足：渲染 + 禁用 + 原因（enabled 时 reason 仍会作为 title 保留） */
+export function gateState(node, enabled, reason = '') {
+  if (!node) return;
+  node.disabled = !enabled;
+  if (reason) node.title = reason;
+  node.classList.toggle('is-disabled', !enabled);
+}
+
+/** 容器类控件（如分段开关）：权限靠 gateRender，状态禁用所有子按钮 */
+export function gateStateGroup(container, enabled, reason = '') {
+  if (!container) return;
+  container.classList.toggle('is-disabled', !enabled);
+  if (reason) container.title = reason;
+  for (const child of container.querySelectorAll('button')) child.disabled = !enabled;
+}
 
 // ---------------------------------------------------------------- API
 
@@ -62,10 +93,17 @@ export async function api(url, opts = {}) {
 /** 底层错误 → {原因, 下一步}，供三段式错误文案使用 */
 function classifyError(err) {
   const m = String(err?.message || err || '').trim();
+  const code = err?.code || '';
   if (err?.name === 'TypeError' || /failed to fetch|network ?error|load failed/i.test(m)) {
     return { reason: '连不上服务器', next: '检查网络后重试' };
   }
   if (/\b401\b|会话已失效|unauthorized/i.test(m)) return { reason: '登录状态已过期', next: '刷新页面即可恢复' };
+  // 设备授权（Grant）：跨设备敏感操作现在会返回 E_NO_GRANT / E_EXPIRED / E_REVOKED 三种
+  if (code === 'E_NO_GRANT' || /需要先向管理员申请|授权不含/.test(m)) {
+    return { reason: '你对这台设备还没有操作授权', next: '向管理员申请（CLI 可执行 ll.mjs grant request）' };
+  }
+  if (code === 'E_EXPIRED') return { reason: '你对这台设备的授权已到期', next: '重新申请一次授权' };
+  if (code === 'E_REVOKED') return { reason: '你对这台设备的授权已被吊销', next: '如仍需要，请联系管理员重新授权' };
   if (/本机身份只能操作本机设备/.test(m)) return { reason: '本机身份只能看自己这台设备', next: '切回本机设备，或到 ⚙️ 里认证管理员后再看其他设备' };
   if (/\b403\b|权限|forbidden/i.test(m)) return { reason: '当前身份没有权限', next: '需要管理员身份时可在 ⚙️ 里认证' };
   if (/离线|offline|不在线|未上线/.test(m)) return { reason: '对方设备离线', next: '等它上线后再试' };
@@ -106,7 +144,7 @@ async function probeLocalAgents() {
       const res = await fetch(`http://127.0.0.1:${port}/identity`, { cache: 'no-store', signal: ctrl.signal });
       if (!res.ok) return null;
       const data = await res.json();
-      return data && data.deviceId ? data : null;
+      return data && data.deviceId ? { ...data, identityPort: data.identityPort || port } : null;
     } catch {
       return null;
     } finally {
@@ -751,10 +789,14 @@ let es = null;
 function connectSse() {
   if (es) es.close();
   es = new EventSource('/api/events');
-  const setSse = (ok, text) => {
+  const setSse = (state, text) => {
     const node = $('sse-status');
-    node.textContent = text;
-    node.className = `status-pill ${ok ? 'online' : 'offline'}`;
+    if (!node) return;
+    // 顶栏只留一个状态点（原「实时连接」胶囊太占位）：文字进 title / aria-label
+    const kind = state === true || state === 'online' ? 'online' : state === 'retrying' ? 'retrying' : 'offline';
+    node.className = `sse-dot ${kind}`;
+    node.title = text;
+    node.setAttribute('aria-label', `连接状态：${text}`);
   };
   es.addEventListener('init', async (ev) => {
     const data = JSON.parse(ev.data);
@@ -876,7 +918,7 @@ function connectSse() {
       setTimeout(() => location.reload(), 1500);
     }
   });
-  es.onerror = () => setSse(false, '重连中…');
+  es.onerror = () => setSse('retrying', '连接已断开，正在重连…');
 }
 
 // ---------------------------------------------------------------- 头像 / 名片
@@ -1096,6 +1138,10 @@ function renderDevices() {
     const top = el('div', { class: 'device-top' });
     top.append(el('span', { class: 'device-name', text: dev.label || dev.name || dev.deviceId }));
     if (isLocal) top.append(el('span', { class: 'tag tag-self', text: '本机' }));
+    // 无代理身份（CI / 外部项目）：它永远不会上线，不要让人误以为掉线了
+    if (dev.agentless) {
+      top.append(el('span', { class: 'tag tag-agentless', text: '🤖 无代理身份', title: '只作为申请方存在，不收发内容、不能被远程操作' }));
+    }
     // 平台微标 + 💤 休眠可唤醒 / 📱 手机·仅收发（设计 09 §4.1）
     v2.decorateDeviceRow(dev, top);
     if (dev.online && (dev.presence || 'receive-only') === 'available') {
@@ -1348,12 +1394,30 @@ function renderWorkspaceHead() {
     presenceBtnOff.classList.add('hidden');
   } else {
     $('presence-switch').classList.add('hidden');
-    const canForceOff = dev.online && presence === 'available' && store.state.isAdmin && !isOwnDeviceSession;
-    presenceBtnOff.classList.toggle('hidden', !canForceOff);
+    // 权限：只有管理员能替别人关；本机自己的开关在上面那个分支
+    gateRender(presenceBtnOff, store.state.isAdmin && !isOwnDeviceSession);
+    // 状态：对方开着「允许远程」才有「关闭」的意义
+    const canForceOff = dev.online && presence === 'available';
+    gateState(
+      presenceBtnOff,
+      canForceOff,
+      canForceOff
+        ? '替它切回「可收发」（安全阀：不能替对方开启执行）'
+        : dev.online
+          ? '对方当前不是「允许远程」，无需关闭执行'
+          : '设备离线，无需关闭执行'
+    );
   }
 
+  // 移除设备：权限决定渲染（仅管理员），状态决定禁用（在线设备不能移除）
+  // 服务端 DELETE /api/devices/:id 也要求 admin，这里必须提前对齐，否则点了才 403
   const rm = $('btn-remove-device');
-  rm.classList.toggle('hidden', dev.online);
+  gateRender(rm, store.state.isAdmin);
+  gateState(
+    rm,
+    !dev.online,
+    dev.online ? '设备在线，不能移除。请先停止它的被控端。' : '删除这台设备的登记记录（不影响本机文件）'
+  );
 
   // 全信任开关（按设备记忆）：只在「这台设备允许执行 + 在线 + 非缓存」时显示
   // 设备自己没开「允许远程」时执行根本不可用，也就没必要展示信任开关
@@ -1374,7 +1438,21 @@ function renderWorkspaceHead() {
     trustWrap.appendChild(trustSwitchEl);
   }
   if (trustWrap) {
-    trustWrap.classList.toggle('hidden', !canExecNow || store.state.me?.actorKind === 'guest');
+    // 权限：访客永远没有执行能力 → 不渲染
+    const isGuestNow = store.state.me?.actorKind === 'guest';
+    gateRender(trustWrap, !isGuestNow);
+    if (!isGuestNow) {
+      // 状态：这台设备现在能不能执行，决定开关可用与否，不决定是否展示
+      gateStateGroup(
+        trustWrap,
+        canExecNow,
+        canExecNow
+          ? '执行确认方式（只影响你这边，不会越过对方的接单状态）'
+          : dev.online
+            ? '这台设备当前不是「允许远程」，执行不可用'
+            : '设备离线，执行不可用'
+      );
+    }
     const trusted = isTrusted(dev.deviceId);
     for (const btn of trustSwitchEl.children) {
       btn.classList.toggle('active', (btn.dataset.value === 'trust') === trusted);
@@ -2489,6 +2567,26 @@ function renderTransferList(dev) {
 async function browse(path, pattern) {
   const dev = store.selectedDevice();
   if (!dev) return;
+  // 访客读不了设备文件系统（服务端红线：403「访客不能读取设备内容」）。
+  // 以前这里照样发请求，于是访客每次进列表都弹「加载文件列表失败」，看起来像坏了。
+  // 现在直接渲染空态并说明原因，一次网络请求都不发。
+  if (store.state.me?.actorKind === 'guest') {
+    store.state.files = [];
+    store.state.browsePath = '';
+    renderBrowse();
+    const body = $('file-list-body');
+    if (body && !body.children.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'muted small-text';
+      td.style.padding = '18px 10px';
+      td.textContent = '访客不能浏览设备上的文件列表（可以发送文件，但不能读取对方磁盘）。装完本机组件并加入后即可浏览。';
+      tr.append(td);
+      body.append(tr);
+    }
+    return;
+  }
   if (browseLoading) return;
   browseLoading = true;
   const qs = new URLSearchParams();
@@ -2709,11 +2807,18 @@ async function refreshGuestIsolation() {
   if (!panel) return;
   const dev = store.selectedDevice();
   const isGuest = store.state.me?.actorKind === 'guest';
-  if (!dev || !store.state.isAdmin || isGuest || !dev.online) {
-    panel.classList.add('hidden');
+  // 权限决定是否渲染（访客与非管理员永远看不到隔离区）；没选中设备只是暂时状态
+  gateRender(panel, !!dev && store.state.isAdmin && !isGuest);
+  if (!dev || !store.state.isAdmin || isGuest) return;
+  const body = $('guest-isolation-body');
+  // 状态：设备离线时保留面板并说明原因，不要整块消失（否则用户以为功能没了）
+  if (!dev.online) {
+    body.innerHTML = '';
+    body.appendChild(
+      el('div', { class: 'isolation-empty', text: '设备离线，暂时无法读取访客隔离区。等它上线后点「刷新」。' })
+    );
     return;
   }
-  const body = $('guest-isolation-body');
   body.textContent = '加载中…';
   try {
     const top = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/files?path=guests`);
@@ -3129,9 +3234,22 @@ let enableReceiveTimer = null;
 // ---------------------------------------------------------------- 本机组件安装目录（可自选，记在本机）
 
 const LS_INSTALL_DIR = 'locallink_install_dir';
-const DEFAULT_INSTALL_DIR = 'C:\\LocalLink';
 
-/** 上次选过的安装目录（没有就给默认值 C:\LocalLink，不再写死开发机路径） */
+/** 当前浏览器所在平台：决定网页「加入」生成 PowerShell 还是 shell 命令 */
+function detectClientPlatform() {
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod|Android/i.test(ua)) return 'mobile';
+  if (/Windows/i.test(ua)) return 'windows';
+  if (/Mac OS X|Macintosh/i.test(ua)) return 'macos';
+  if (/Linux|X11/i.test(ua)) return 'linux';
+  return 'windows';
+}
+
+const IS_UNIX_CLIENT = ['macos', 'linux'].includes(detectClientPlatform());
+const DEFAULT_INSTALL_DIR = '%LOCALAPPDATA%\\AnyDoor';
+const WIN_ENV_DIR_RE = /^%(LOCALAPPDATA|APPDATA|USERPROFILE|PROGRAMDATA)%\\([^\\].*)$/i;
+
+/** 上次选过的安装目录（没有就给默认值 %LOCALAPPDATA%\AnyDoor） */
 function getInstallDir() {
   try {
     const v = localStorage.getItem(LS_INSTALL_DIR);
@@ -3149,10 +3267,17 @@ function saveInstallDir(input) {
     .replace(/^["']+|["']+$/g, '')
     .replace(/\/+$/, '');
   if (!raw) return getInstallDir();
-  if (!/^[A-Za-z]:\\/i.test(raw)) throw new Error('请填 Windows 绝对路径，例如 C:\\LocalLink');
-  if (/["'`$;&|<>*?]/.test(raw)) throw new Error('目录名不能包含引号、$、* ? 等特殊字符');
-  if (/\.\.(\\|$)/.test(raw)) throw new Error('目录名不能包含 ..');
-  const p = raw.replace(/\\+$/, '');
+  const winSlash = raw.replace(/\//g, '\\').replace(/\\+$/, '');
+  const envMatch = winSlash.match(WIN_ENV_DIR_RE);
+  const p = envMatch ? `%${envMatch[1].toUpperCase()}%\\${envMatch[2]}` : winSlash;
+  if (!envMatch && !/^[A-Za-z]:\\[^\\]/i.test(p)) {
+    throw new Error('请填 Windows 绝对路径（如 %LOCALAPPDATA%\\AnyDoor 或 D:\\AnyDoor）');
+  }
+  if (!envMatch && p.includes('%')) {
+    throw new Error('仅支持 %LOCALAPPDATA%、%APPDATA%、%USERPROFILE%、%PROGRAMDATA% 前缀');
+  }
+  if (/["'`$;&|<>*?]/.test(p)) throw new Error('目录名不能包含引号、$、* ? 等特殊字符');
+  if (/\.\.(\\|$)/.test(p)) throw new Error('目录名不能包含 ..');
   try {
     localStorage.setItem(LS_INSTALL_DIR, p);
   } catch {
@@ -3163,12 +3288,44 @@ function saveInstallDir(input) {
   return p;
 }
 
-/** 打开「让这台电脑能收发」时把目录填好，用户可当场改 */
+/** 打开「让这台电脑能收发」时渲染安装位置（2026-12-08 简化：不再可编辑） */
 function fillInstallDirInput() {
-  const el = $('enable-install-dir');
-  if (el) el.value = getInstallDir();
-  const sub = $('settings-install-dir');
-  if (sub) sub.textContent = getInstallDir();
+  const fixed = $('enable-install-dir-fixed');
+  const platform = detectClientPlatform();
+  if (fixed) {
+    fixed.textContent =
+      platform === 'macos' || platform === 'linux' ? '~/.anydoor' : '%LOCALAPPDATA%\\AnyDoor';
+  }
+  applyPlatformLayout();
+}
+
+/**
+ * 按浏览器平台切换「加入本机组件」面板：
+ *  - Windows：目录输入 + 快捷 chips + 弹窗选择（PowerShell 安装）
+ *  - macOS/Linux：隐藏 Windows 目录控件，显示 shell 一行命令（安装到 ~/.anydoor）
+ *  - 手机：提示无法安装组件，只能收发消息与文件
+ */
+function applyPlatformLayout() {
+  const platform = detectClientPlatform();
+  const isUnix = platform === 'macos' || platform === 'linux';
+  const isMobile = platform === 'mobile';
+  // 安装位置现在是只读展示（Windows %LOCALAPPDATA%\AnyDoor / macOS·Linux ~/.anydoor），
+  // 任何平台都显示，只是文案不同；不再有需要隐藏的 Windows 专属输入控件。
+  const hideWin = isUnix || isMobile;
+  const hint = $('enable-platform-hint');
+  if (hint) {
+    hint.classList.toggle('hidden', !hideWin);
+    hint.textContent = isMobile
+      ? '手机浏览器无法安装本机组件；手机用网页即可收发文字与文件（关页面后收到的内容会暂存在服务端，下次打开取）。'
+      : '这台是 macOS / Linux：生成的是终端一行命令，默认装到 ~/.anydoor，无需填 Windows 路径。';
+  }
+  // 命令说明文案：PowerShell 还是终端
+  const cmdHint = $('enable-cmd-hint');
+  if (cmdHint) {
+    cmdHint.innerHTML = isUnix
+      ? '把这行命令粘贴到<strong>终端</strong>里回车即可（自动下载并装到 ~/.anydoor）：'
+      : '把这行命令粘贴到目标电脑的 <strong>PowerShell</strong> 里回车即可（不会下载任何脚本文件）：';
+  }
 }
 
 function openEnableReceive() {
@@ -3177,6 +3334,7 @@ function openEnableReceive() {
   openOverlay('enable-receive-overlay');
   $('enable-receive-status').classList.add('hidden');
   fillInstallDirInput();
+  applyPlatformLayout();
   $('enable-receive-desc').textContent = needsSelfRegister()
     ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。生成一条加入命令重跑一次即可恢复收发。'
     : '这台电脑现在只能向外发，不收东西。装一次本机组件（生成一条命令，粘进 PowerShell 回车）就能接收文本、文件与远程命令。';
@@ -3209,6 +3367,7 @@ function closeEnableReceive() {
 }
 
 $('btn-enable-close').onclick = closeEnableReceive;
+
 $('btn-enable-later').onclick = () => {
   closeEnableReceive();
   toast('已保留「仅发送」；想收文件时再点「🛡️ 可收发」', 'info');
@@ -3224,17 +3383,20 @@ $('btn-enable-download').onclick = async () => {
   const prev = btn.textContent;
   btn.textContent = COPY.generating;
   try {
-    const installBaseDir = saveInstallDir($('enable-install-dir')?.value);
-    // 一台机器只要一个身份：先探测本机 Agent，把自证信息带给服务端；已有登记会被 409 拒绝
+    // 2026-12-08 简化：不再让用户选安装路径，服务端一律用各平台默认目录
+    // （Windows %LOCALAPPDATA%\AnyDoor / macOS·Linux ~/.anydoor）。
+    // 装好上线后再到 ⚙️「安装目录与文件位置」改实际收文件目录。
     const identities = await probeLocalAgents();
     const proof = identities.length ? { deviceId: identities[0].deviceId, key: identities[0].webLoginKey } : {};
+    const platform = detectClientPlatform();
     const data = await api('/api/devices/self-enroll', {
       method: 'POST',
-      body: JSON.stringify({ ...proof, installBaseDir }),
+      body: JSON.stringify({ ...proof, platform }),
     });
     store.state.provision = { deviceId: data.deviceId, label: data.label };
     // 首选路径：复制一行命令（不落地任何脚本文件，也不在目标机器留垃圾）
-    const cmd = data.psOneLiner || '';
+    // macOS/Linux 返回 installShCmd（curl | sh），Windows 返回 PowerShell 一行命令
+    const cmd = data.installShCmd || data.psOneLiner || '';
     const wrap = $('enable-cmd-wrap');
     const pre = $('enable-cmd');
     if (cmd && wrap && pre) {
@@ -3286,17 +3448,511 @@ $('btn-enable-copy')?.addEventListener('click', async () => {
 });
 $('btn-enable-regen')?.addEventListener('click', () => $('btn-enable-download').click());
 
-// 移除本机组件（原横幅里的「移除」收进 ⚙️ 菜单）
-$('btn-install-dir').onclick = () => {
-  const cur = getInstallDir();
-  const next = window.prompt('本机组件装到哪个目录？（下次安装生效，不影响已装好的组件）', cur);
-  if (next === null) return;
+// ---------------------------------------------------------------- 目录与本地文件位置中心弹窗
+
+async function pasteIntoInput(input, label = '路径') {
+  if (!input) return '';
   try {
-    const saved = saveInstallDir(next);
-    toast(`已记住安装目录：${saved}`, 'info');
+    const text = (await navigator.clipboard.readText()).trim();
+    if (!text) {
+      toast('剪贴板为空，请先复制路径再粘贴', 'info');
+      input.focus();
+      return '';
+    }
+    input.value = text;
+    input.focus();
+    input.select?.();
+    toast(`已粘贴${label}`, 'info');
+    return text;
+  } catch {
+    input.focus();
+    input.select?.();
+    toast('浏览器拦截了自动读取剪贴板，请直接按 Ctrl+V / Cmd+V 粘贴', 'info');
+    return '';
+  }
+}
+
+function getPreferredLocalAgent() {
+  const targetId = store.state.loopbackDeviceId || store.state.me?.deviceId;
+  if (targetId) {
+    const exact = localAgentIdentities.find((id) => id.deviceId === targetId && id.identityPort && id.webLoginKey);
+    if (exact) return exact;
+  }
+  return (
+    (store.state.agentIdentity?.identityPort && store.state.agentIdentity?.webLoginKey ? store.state.agentIdentity : null) ||
+    localAgentIdentities.find((id) => id.identityPort && id.webLoginKey) ||
+    null
+  );
+}
+
+async function callLocalAgent(identity, path, { method = 'GET', body = null } = {}) {
+  const port = Number(identity?.identityPort || 0);
+  if (!port || !identity?.webLoginKey) {
+    throw new Error('未检测到运行中的本机 Agent');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      cache: 'no-store',
+      signal: ctrl.signal,
+      headers: {
+        'X-Web-Login-Key': identity.webLoginKey,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.msg || `本机接口请求失败 (HTTP ${res.status})`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const dirModalState = {
+  identity: null,
+  roots: [],
+  logsDir: '',
+  inboxDir: '',
+};
+
+function highlightDirModalChips(curVal) {
+  const cur = String(curVal || '').trim().toLowerCase();
+  document.querySelectorAll('#dir-modal-install-chips .dir-chip').forEach((b) => {
+    b.classList.toggle('active', String(b.dataset.dir || '').toLowerCase() === cur);
+  });
+}
+
+function setDirAgentStatus(msg, cls = '') {
+  const st = $('dir-agent-status');
+  if (!st) return;
+  if (!msg) {
+    st.className = 'ssh-status hidden';
+    st.textContent = '';
+    return;
+  }
+  st.className = `ssh-status ${cls}`.trim();
+  st.textContent = msg;
+}
+
+function renderDirRootsList() {
+  const list = $('dir-modal-roots-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const curInbox = String($('dir-modal-inbox-input')?.value || dirModalState.inboxDir || '').trim().toLowerCase();
+  const logsDir = String(dirModalState.logsDir || '').trim().toLowerCase();
+  if (!dirModalState.roots.length) {
+    list.appendChild(el('div', { class: 'muted small-text', text: '暂未配置额外共享目录（默认会包含接收目录）。' }));
+    return;
+  }
+  dirModalState.roots.forEach((rootPath, idx) => {
+    const row = el('div', { class: 'dir-root-item' });
+    const pathEl = el('span', { class: 'dir-root-path mono-text', text: rootPath, title: rootPath });
+    const actions = el('div', { class: 'dir-root-actions' });
+    const lower = rootPath.toLowerCase();
+    if (lower === curInbox) actions.appendChild(el('span', { class: 'tag tag-self', text: '接收目录' }));
+    else if (logsDir && lower === logsDir) actions.appendChild(el('span', { class: 'tag tag-safe', text: '日志' }));
+
+    const copyBtn = el('button', {
+      class: 'btn btn-ghost small',
+      type: 'button',
+      text: '📋 复制',
+      title: '复制该目录路径',
+      onclick: async () => {
+        toast((await copyText(rootPath)) ? COPY.copyOk('目录路径') : COPY.copyFailed, 'info');
+      },
+    });
+    actions.appendChild(copyBtn);
+
+    const locked = lower === curInbox || (logsDir && lower === logsDir);
+    if (!locked) {
+      const rmBtn = el('button', {
+        class: 'btn btn-ghost small',
+        type: 'button',
+        text: '✕',
+        title: '从共享列表移除',
+        onclick: () => {
+          dirModalState.roots.splice(idx, 1);
+          renderDirRootsList();
+        },
+      });
+      actions.appendChild(rmBtn);
+    }
+    row.append(pathEl, actions);
+    list.appendChild(row);
+  });
+}
+
+function addRootToModal(rawPath) {
+  const p = String(rawPath || '').trim().replace(/^["']+|["']+$/g, '');
+  if (!p) return toast('先输入或选择一个目录路径', 'error');
+  const norm = p.toLowerCase();
+  if (dirModalState.roots.some((r) => r.toLowerCase() === norm)) {
+    return toast('该目录已在共享列表中', 'info');
+  }
+  dirModalState.roots.push(p);
+  renderDirRootsList();
+  return true;
+}
+
+function renderDirAgentMeta(cfg) {
+  const box = $('dir-agent-meta');
+  if (!box) return;
+  box.innerHTML = '';
+  const rows = [
+    ['当前安装位置', cfg.installDir || '—'],
+    ['配置文件路径', cfg.configPath || '—'],
+  ];
+  for (const [k, v] of rows) {
+    const row = el('div', { class: 'dir-meta-row' });
+    row.append(
+      el('span', { class: 'muted', text: `${k}：` }),
+      el('span', { class: 'dir-meta-val', text: v }),
+      el('button', {
+        class: 'btn btn-ghost small',
+        type: 'button',
+        text: '📋 复制',
+        onclick: async () => {
+          if (!v || v === '—') return;
+          toast((await copyText(v)) ? COPY.copyOk(k) : COPY.copyFailed, 'info');
+        },
+      })
+    );
+    box.appendChild(row);
+  }
+}
+
+async function openDirSettingsModal() {
+  closeSettingsMenu();
+  const overlay = $('dir-settings-overlay');
+  if (!overlay) return;
+  openOverlay('dir-settings-overlay', { focus: '#dir-modal-install-input' });
+
+  const installInput = $('dir-modal-install-input');
+  const curInstall = getInstallDir();
+  if (installInput) {
+    installInput.value = curInstall;
+    installInput.select?.();
+  }
+  highlightDirModalChips(curInstall);
+
+  const isUnix = ['macos', 'linux'].includes(detectClientPlatform());
+  const installHint = $('dir-modal-install-hint');
+  if (installHint) {
+    installHint.textContent = isUnix
+      ? '当前为 macOS / Linux（默认安装到 ~/.anydoor）；Windows 默认使用 %LOCALAPPDATA%\\AnyDoor。'
+      : 'Windows 默认使用 %LOCALAPPDATA%\\AnyDoor（会在目标电脑自动展开为当前用户的 AppData\\Local\\AnyDoor）。';
+  }
+
+  const badge = $('dir-agent-badge');
+  const offlineHint = $('dir-agent-offline-hint');
+  const onlinePanel = $('dir-agent-online-panel');
+  const saveAgentBtn = $('btn-dir-agent-save');
+  setDirAgentStatus('');
+
+  badge.className = 'tag tag-offline';
+  badge.textContent = '检测本机 Agent 中…';
+  offlineHint.classList.remove('hidden');
+  onlinePanel.classList.add('hidden');
+  saveAgentBtn.classList.add('hidden');
+
+  await detectAgent();
+  const identity = getPreferredLocalAgent();
+  dirModalState.identity = identity;
+  if (!identity) {
+    badge.textContent = '未检测到本机 Agent';
+    return;
+  }
+
+  try {
+    const cfg = await callLocalAgent(identity, '/local/config');
+    dirModalState.inboxDir = cfg.inboxDir || '';
+    dirModalState.logsDir = cfg.logsDir || '';
+    dirModalState.roots = Array.isArray(cfg.allowedRoots) ? [...cfg.allowedRoots] : [];
+
+    badge.className = 'tag tag-online';
+    badge.textContent = '已连接本机 Agent';
+    offlineHint.classList.add('hidden');
+    onlinePanel.classList.remove('hidden');
+    saveAgentBtn.classList.remove('hidden');
+
+    renderDirAgentMeta(cfg);
+    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.inboxDir;
+    renderDirRootsList();
+  } catch (err) {
+    badge.className = 'tag tag-offline';
+    badge.textContent = '本机 Agent 暂不支持';
+    offlineHint.textContent = `已检测到本机 Agent，但读取本机目录配置失败（${err.message}）。请更新本机组件后即可在此直接修改实际文件位置。`;
+    offlineHint.classList.remove('hidden');
+  }
+}
+
+function closeDirSettingsModal() {
+  closeOverlay('dir-settings-overlay');
+}
+
+// ---------------------------------------------------------------- 本机目录浏览器弹窗
+
+const pickerState = {
+  identity: null,
+  current: '',
+  parent: '',
+  onPick: null,
+};
+
+function setPickerStatus(msg, cls = '') {
+  const st = $('picker-status');
+  if (!st) return;
+  if (!msg) {
+    st.className = 'ssh-status hidden';
+    st.textContent = '';
+    return;
+  }
+  st.className = `ssh-status ${cls}`.trim();
+  st.textContent = msg;
+}
+
+async function loadPickerDirs(dirPath = '') {
+  if (!pickerState.identity) return;
+  setPickerStatus('');
+  $('picker-mkdir-row')?.classList.add('hidden');
+  const list = $('picker-dir-list');
+  const selectBtn = $('btn-picker-select');
+  const upBtn = $('btn-picker-up');
+  const pathInput = $('picker-path-input');
+  if (list) list.innerHTML = '<div class="muted small-text pad">读取目录中…</div>';
+  try {
+    const data = await callLocalAgent(pickerState.identity, '/local/list-dirs', {
+      method: 'POST',
+      body: { path: dirPath },
+    });
+    pickerState.current = data.current || '';
+    pickerState.parent = data.parent || '';
+    if (pathInput) pathInput.value = pickerState.current;
+    if (selectBtn) selectBtn.disabled = !pickerState.current;
+    if (upBtn) upBtn.disabled = !pickerState.current;
+
+    list.innerHTML = '';
+    const dirs = data.dirs || [];
+    if (!dirs.length) {
+      list.appendChild(el('div', { class: 'muted small-text pad', text: pickerState.current ? '这个文件夹下没有子目录，可直接点右下角「选择当前目录」。' : '没有可用的起始目录' }));
+      return;
+    }
+    for (const d of dirs) {
+      const btn = el('button', {
+        class: 'picker-dir-item',
+        type: 'button',
+        title: d.path,
+        onclick: () => loadPickerDirs(d.path),
+      });
+      btn.append(
+        el('span', { text: '📁' }),
+        el('span', { class: 'picker-dir-name', text: d.name }),
+        el('span', { class: 'picker-dir-path mono-text', text: d.path })
+      );
+      list.appendChild(btn);
+    }
+  } catch (err) {
+    setPickerStatus(err.message || '读取目录失败', 'error');
+    if (list) list.innerHTML = '';
+  }
+}
+
+function openLocalDirPicker({ title = '📂 选择本机目录', initialPath = '', onPick }) {
+  const identity = dirModalState.identity || getPreferredLocalAgent();
+  if (!identity) return toast('未检测到本机 Agent', 'error');
+  pickerState.identity = identity;
+  pickerState.onPick = onPick;
+  if ($('local-dir-picker-title')) $('local-dir-picker-title').textContent = title;
+  openOverlay('local-dir-picker-overlay', { focus: '#picker-path-input' });
+  loadPickerDirs(initialPath || '');
+}
+
+$('btn-picker-close')?.addEventListener('click', () => closeOverlay('local-dir-picker-overlay'));
+$('btn-picker-cancel')?.addEventListener('click', () => closeOverlay('local-dir-picker-overlay'));
+$('local-dir-picker-overlay')?.addEventListener('click', (ev) => {
+  if (ev.target.id === 'local-dir-picker-overlay') closeOverlay('local-dir-picker-overlay');
+});
+$('btn-picker-home')?.addEventListener('click', () => loadPickerDirs(''));
+$('btn-picker-up')?.addEventListener('click', () => loadPickerDirs(pickerState.parent || ''));
+$('btn-picker-go')?.addEventListener('click', () => loadPickerDirs($('picker-path-input')?.value?.trim() || ''));
+$('picker-path-input')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) {
+    ev.preventDefault();
+    loadPickerDirs($('picker-path-input')?.value?.trim() || '');
+  }
+});
+$('btn-picker-copy')?.addEventListener('click', async () => {
+  const val = $('picker-path-input')?.value?.trim() || pickerState.current;
+  if (!val) return toast('当前在常用位置列表，请先进入具体文件夹', 'info');
+  toast((await copyText(val)) ? COPY.copyOk('目录路径') : COPY.copyFailed, 'info');
+});
+$('btn-picker-mkdir')?.addEventListener('click', () => {
+  const base = pickerState.current;
+  if (!base) return toast('请先进入一个父目录再新建文件夹', 'info');
+  const row = $('picker-mkdir-row');
+  const input = $('picker-mkdir-input');
+  if (!row || !input) return;
+  row.classList.remove('hidden');
+  input.value = 'AnyDoor';
+  input.focus();
+  input.select?.();
+});
+$('btn-picker-mkdir-cancel')?.addEventListener('click', () => {
+  $('picker-mkdir-row')?.classList.add('hidden');
+});
+$('btn-picker-mkdir-ok')?.addEventListener('click', async () => {
+  const base = pickerState.current;
+  const name = $('picker-mkdir-input')?.value?.trim();
+  if (!base || !name) return setPickerStatus('请填写文件夹名称', 'error');
+  const sep = base.includes('\\') ? '\\' : '/';
+  const target = `${base.replace(/[\\/]+$/, '')}${sep}${name}`;
+  try {
+    await callLocalAgent(pickerState.identity, '/local/mkdir', { method: 'POST', body: { path: target } });
+    $('picker-mkdir-row')?.classList.add('hidden');
+    toast(`已创建：${target}`, 'info');
+    loadPickerDirs(target);
+  } catch (err) {
+    setPickerStatus(err.message || '创建文件夹失败', 'error');
+  }
+});
+$('picker-mkdir-input')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) {
+    ev.preventDefault();
+    $('btn-picker-mkdir-ok')?.click();
+  }
+});
+$('btn-picker-select')?.addEventListener('click', () => {
+  const chosen = pickerState.current || $('picker-path-input')?.value?.trim();
+  if (!chosen) return;
+  const cb = pickerState.onPick;
+  closeOverlay('local-dir-picker-overlay');
+  cb?.(chosen);
+});
+
+// 目录设置弹窗事件绑定
+$('btn-dir-settings-close')?.addEventListener('click', closeDirSettingsModal);
+$('btn-dir-settings-cancel')?.addEventListener('click', closeDirSettingsModal);
+$('dir-settings-overlay')?.addEventListener('click', (ev) => {
+  if (ev.target.id === 'dir-settings-overlay') closeDirSettingsModal();
+});
+$('dir-modal-install-chips')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('.dir-chip');
+  if (!btn) return;
+  const dir = btn.dataset.dir || DEFAULT_INSTALL_DIR;
+  if ($('dir-modal-install-input')) $('dir-modal-install-input').value = dir;
+  highlightDirModalChips(dir);
+});
+$('dir-modal-install-input')?.addEventListener('input', (ev) => {
+  highlightDirModalChips(ev.target.value);
+});
+$('btn-dir-install-copy')?.addEventListener('click', async () => {
+  const val = $('dir-modal-install-input')?.value?.trim() || getInstallDir();
+  toast((await copyText(val)) ? COPY.copyOk('默认安装目录') : COPY.copyFailed, 'info');
+});
+$('btn-dir-install-paste')?.addEventListener('click', async () => {
+  const text = await pasteIntoInput($('dir-modal-install-input'), '安装目录');
+  if (text) highlightDirModalChips(text);
+});
+$('btn-dir-install-reset')?.addEventListener('click', () => {
+  if ($('dir-modal-install-input')) $('dir-modal-install-input').value = DEFAULT_INSTALL_DIR;
+  highlightDirModalChips(DEFAULT_INSTALL_DIR);
+  try {
+    const saved = saveInstallDir(DEFAULT_INSTALL_DIR);
+    toast(`已恢复默认安装目录：${saved}`, 'info');
+  } catch (err) {
+    toast(err.message || '恢复默认失败', 'error');
+  }
+});
+$('btn-dir-install-save')?.addEventListener('click', () => {
+  try {
+    const saved = saveInstallDir($('dir-modal-install-input')?.value);
+    if ($('dir-modal-install-input')) $('dir-modal-install-input').value = saved;
+    highlightDirModalChips(saved);
+    toast(`已保存默认安装目录：${saved}`, 'info');
   } catch (err) {
     toast(err.message || '目录不合法', 'error');
   }
+});
+
+$('btn-dir-inbox-copy')?.addEventListener('click', async () => {
+  const val = $('dir-modal-inbox-input')?.value?.trim();
+  if (!val) return toast('接收目录为空', 'error');
+  toast((await copyText(val)) ? COPY.copyOk('接收目录') : COPY.copyFailed, 'info');
+});
+$('btn-dir-inbox-paste')?.addEventListener('click', () => pasteIntoInput($('dir-modal-inbox-input'), '接收目录'));
+$('btn-dir-inbox-browse')?.addEventListener('click', () => {
+  openLocalDirPicker({
+    title: '📂 选择默认接收目录（inboxDir）',
+    initialPath: $('dir-modal-inbox-input')?.value?.trim() || dirModalState.inboxDir,
+    onPick: (chosen) => {
+      if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = chosen;
+      renderDirRootsList();
+    },
+  });
+});
+
+$('btn-dir-root-paste')?.addEventListener('click', () => pasteIntoInput($('dir-modal-root-input'), '共享目录'));
+$('btn-dir-root-browse')?.addEventListener('click', () => {
+  openLocalDirPicker({
+    title: '📂 选择要添加到共享列表的本地目录',
+    initialPath: $('dir-modal-root-input')?.value?.trim() || '',
+    onPick: (chosen) => {
+      if ($('dir-modal-root-input')) $('dir-modal-root-input').value = chosen;
+      if (addRootToModal(chosen)) $('dir-modal-root-input').value = '';
+    },
+  });
+});
+$('btn-dir-root-add')?.addEventListener('click', () => {
+  const input = $('dir-modal-root-input');
+  if (addRootToModal(input?.value)) input.value = '';
+});
+$('dir-modal-root-input')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) {
+    ev.preventDefault();
+    $('btn-dir-root-add')?.click();
+  }
+});
+
+$('btn-dir-agent-save')?.addEventListener('click', async () => {
+  const identity = dirModalState.identity;
+  if (!identity) return toast('未检测到运行中的本机 Agent', 'error');
+  const nextInbox = $('dir-modal-inbox-input')?.value?.trim();
+  if (!nextInbox) return toast('接收目录不能为空', 'error');
+  const keepOldInbox = !!$('dir-modal-keep-old')?.checked;
+  const btn = $('btn-dir-agent-save');
+  btn.disabled = true;
+  setDirAgentStatus('正在保存并热更新本机 Agent 目录…');
+  try {
+    const res = await callLocalAgent(identity, '/local/config', {
+      method: 'POST',
+      body: {
+        inboxDir: nextInbox,
+        allowedRoots: dirModalState.roots,
+        keepOldInbox,
+      },
+    });
+    dirModalState.inboxDir = res.inboxDir;
+    dirModalState.logsDir = res.logsDir || dirModalState.logsDir;
+    dirModalState.roots = Array.isArray(res.allowedRoots) ? res.allowedRoots : [];
+    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.inboxDir;
+    renderDirRootsList();
+    setDirAgentStatus(`✅ 已保存并立即生效：接收目录 ${res.inboxDir}`, 'done');
+    toast('本机文件位置已更新并立即生效', 'info');
+  } catch (err) {
+    setDirAgentStatus(err.message || '保存失败', 'error');
+    toast(err.message || '保存文件位置失败', 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('btn-install-dir').onclick = () => {
+  openDirSettingsModal();
 };
 
 $('btn-remove-self').onclick = async () => {

@@ -23,6 +23,23 @@ import {
   rememberIdentity,
 } from '../agent-node/src/identityStore.js';
 
+// 本测试覆盖 `/api/devices/self-enroll`，而该接口要求服务器上存在 Windows 安装包
+// （用于给 Windows 客户端生成 .cmd）。非 Windows 环境没有编译产物，这里补一个 ASCII 桩文件，
+// 让「生成一行命令」的逻辑仍然可被验证——不开 Windows 专属的安装流程，只让接口不 503。
+const exeStub = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent', 'bin', 'AnyDoorAgent.exe');
+let createdStub = false;
+if (!fs.existsSync(exeStub)) {
+  fs.mkdirSync(path.dirname(exeStub), { recursive: true });
+  fs.writeFileSync(exeStub, 'stub-for-tests');
+  createdStub = true;
+}
+process.on('exit', () => {
+  if (createdStub) {
+    try { fs.unlinkSync(exeStub); } catch {}
+    try { fs.rmdirSync(path.dirname(exeStub)); } catch {}
+  }
+});
+
 /**
  * 仪器身份稳定（2026-12-08）回归测试
  *

@@ -1,10 +1,11 @@
 ﻿# 傻瓜式安装脚本：支持直接双击配套的“一键安装.bat”，自动提权、全程落盘日志、失败自动复制诊断信息到剪贴板
 param(
-    [string]$BaseDir = "C:\LocalLink",
-    [string]$ServiceName = "LocalLinkAgent",
+    [string]$BaseDir = "%LOCALAPPDATA%\AnyDoor",
+    [string]$ServiceName = "AnyDoorAgent",
     [switch]$NoPause
 )
 $ErrorActionPreference = "Stop"
+$BaseDir = [Environment]::ExpandEnvironmentVariables($BaseDir).Trim().TrimEnd('\')
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -84,12 +85,12 @@ function Pause-Exit([int]$code) {
 $logsDir = Join-Path $BaseDir "logs"
 
 try {
-    $localExe = Join-Path $PSScriptRoot "LocalLinkAgent.exe"
+    $localExe = Join-Path $PSScriptRoot "AnyDoorAgent.exe"
     $localCfg = Join-Path $PSScriptRoot "config.json"
-    $srcBin = if (Test-Path $localExe) { $localExe } else { Join-Path $PSScriptRoot "..\agent\bin\LocalLinkAgent.exe" }
+    $srcBin = if (Test-Path $localExe) { $localExe } else { Join-Path $PSScriptRoot "..\agent\bin\AnyDoorAgent.exe" }
     $srcCfg = if (Test-Path $localCfg) { $localCfg } else { Join-Path $PSScriptRoot "..\agent\config.json" }
 
-    if (-not (Test-Path $srcBin)) { throw "未找到 LocalLinkAgent.exe（查找路径: $srcBin）" }
+    if (-not (Test-Path $srcBin)) { throw "未找到 AnyDoorAgent.exe（查找路径: $srcBin）" }
     if (-not (Test-Path $srcCfg)) { throw "未找到 config.json（查找路径: $srcCfg）" }
 
     $agentDir   = Join-Path $BaseDir "agent"
@@ -105,14 +106,39 @@ try {
     New-Item -ItemType Directory -Force -Path $agentDir, $inboxDir, $scriptsDir, $logsDir | Out-Null
 
     Write-Diag "[2/6] 停止旧服务（如有）..." "White"
+    # ---- 升级兼容：清理旧服务名 LocalLinkAgent（2026-12-08 改名）----
+    # 不清理的话，同一台机器会同时存在两个服务、两个进程抢同一个 config / 同一个 deviceId。
+    $legacyService = "LocalLinkAgent"
+    if ($ServiceName -ne $legacyService) {
+        $q = (sc.exe query $legacyService 2>&1 | Out-String)
+        if ($q -match "SERVICE_NAME") {
+            Write-Host "  [i] 检测到旧服务 $legacyService，先停止并删除..." "Yellow"
+            sc.exe stop $legacyService 2>&1 | Out-Null
+            for ($i = 0; $i -lt 15; $i++) {
+                $q2 = (sc.exe query $legacyService 2>&1 | Out-String)
+                if ($q2 -notmatch "RUNNING") { break }
+                Start-Sleep -Milliseconds 1000
+            }
+            sc.exe delete $legacyService 2>&1 | Out-Null
+            Start-Sleep -Milliseconds 800
+            Write-Host "  [i] 旧服务已清理" "DarkGray"
+        }
+    }
+    # 清理可能残留的旧防火墙规则
+    try { Remove-NetFirewallRule -DisplayName "*LocalLink*" -ErrorAction SilentlyContinue } catch {}
+
     sc.exe stop $ServiceName 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 
     Write-Diag "[3/6] 部署程序与配置..." "White"
-    $dstExe = Join-Path $agentDir "LocalLinkAgent.exe"
+    $dstExe = Join-Path $agentDir "AnyDoorAgent.exe"
     $dstCfg = Join-Path $agentDir "config.json"
     Copy-Item -Force $srcBin $dstExe
-    Copy-Item -Force $srcCfg $dstCfg
+    $cfgObj = (Get-Content -Path $srcCfg -Raw -Encoding UTF8) | ConvertFrom-Json
+    $cfgObj.inboxDir = $inboxDir
+    $cfgObj.logsDir = $logsDir
+    $cfgObj.allowedRoots = @($inboxDir, $scriptsDir)
+    [IO.File]::WriteAllText($dstCfg, ($cfgObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
 
     Write-Diag "[4/6] 收紧 config.json 权限（仅 SYSTEM 与 Administrators 可读）..." "White"
     $aclOut = (icacls $dstCfg /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" 2>&1 | Out-String)
@@ -127,9 +153,9 @@ try {
     Start-Sleep -Milliseconds 600
 
     $binPath = "`"$dstExe`" --config `"$dstCfg`""
-    $scCreate = (sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= "LocalLink Device Agent" 2>&1 | Out-String)
+    $scCreate = (sc.exe create $ServiceName binPath= $binPath start= auto DisplayName= "AnyDoor Device Agent" 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { throw "sc create 失败 ($LASTEXITCODE): $scCreate" }
-    sc.exe description $ServiceName "LocalLink 内网出站自连通道被控端服务" 2>&1 | Out-Null
+    sc.exe description $ServiceName "AnyDoor 内网出站自连通道被控端服务" 2>&1 | Out-Null
     sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/restart/30000 2>&1 | Out-Null
     $scStart = (sc.exe start $ServiceName 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { throw "sc start 失败 ($LASTEXITCODE): $scStart" }

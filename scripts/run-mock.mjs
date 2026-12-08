@@ -33,7 +33,7 @@ const AGENT_DIR = path.join(MOCK_DIR, 'agent');
 const CONFIG_PATH = path.join(MOCK_DIR, 'config.json');
 const AGENT_CONFIG_PATH = path.join(AGENT_DIR, 'config.json');
 const SERVER_ENTRY = path.join(ROOT, 'server', 'src', 'server.js');
-const AGENT_EXE = path.join(ROOT, 'agent', 'bin', 'LocalLinkAgent.exe');
+const AGENT_EXE = path.join(ROOT, 'agent', 'bin', 'AnyDoorAgent.exe');
 
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
@@ -401,7 +401,7 @@ async function main() {
 
   if (WITH_AGENT) {
     if (!fs.existsSync(AGENT_EXE)) {
-      warn('agent/bin/LocalLinkAgent.exe 不存在 → 跳过 Agent（页面将只有访客视角）');
+      warn('agent/bin/AnyDoorAgent.exe 不存在 → 跳过 Agent（页面将只有访客视角）');
       warn('先编译: powershell -ExecutionPolicy Bypass -File .\\agent\\build.ps1');
     } else {
       log(`启动被控端 Agent（--console）`);

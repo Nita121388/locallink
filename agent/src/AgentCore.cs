@@ -14,7 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     public class AgentCore
     {
@@ -22,7 +22,8 @@ namespace LocalLinkAgent
         private const int BufferSize = 65536; // 64KB，低于 .NET 85KB LOH 阈值
 
         private readonly AgentConfig _config;
-        private readonly PathGuard _pathGuard;
+        private volatile PathGuard _pathGuard;
+        private readonly object _configLock = new object();
         private readonly AgentLogger _log;
         private readonly DateTime _startedAtUtc = DateTime.UtcNow;
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
@@ -583,9 +584,10 @@ namespace LocalLinkAgent
 
             string cmd =
                 "ping -n 4 127.0.0.1 >nul & " +
-                "sc.exe stop LocalLinkAgent >nul 2>&1 & " +
+                "sc.exe stop LocalLinkAgent >nul 2>&1 & sc.exe delete LocalLinkAgent >nul 2>&1 & " +
+                "sc.exe stop AnyDoorAgent >nul 2>&1 & " +
                 "ping -n 3 127.0.0.1 >nul & " +
-                "sc.exe delete LocalLinkAgent >nul 2>&1 & ";
+                "sc.exe delete AnyDoorAgent >nul 2>&1 & ";
 
             if (keepLogs)
             {
@@ -1020,6 +1022,7 @@ namespace LocalLinkAgent
                         };
                         return CreateSerializer().Serialize(payload);
                     },
+                    HandleLocalHttp,
                     _log);
                 server.Start();
                 _identityServer = server;
@@ -2023,6 +2026,311 @@ namespace LocalLinkAgent
             {
                 _sendLock.Release();
             }
+        }
+
+        private void RestartInboxWatcher()
+        {
+            lock (_inboxLock)
+            {
+                if (_inboxWatcher != null)
+                {
+                    try { _inboxWatcher.EnableRaisingEvents = false; } catch { }
+                    try { _inboxWatcher.Dispose(); } catch { }
+                    _inboxWatcher = null;
+                }
+            }
+            EnsureInboxWatcher(null);
+        }
+
+        private LocalHttpResponse HandleLocalHttp(string method, string pathAndQuery, string bodyStr, Dictionary<string, string> headers)
+        {
+            var serializer = CreateSerializer();
+            string pathOnly = pathAndQuery;
+            string queryPart = "";
+            int qIdx = pathAndQuery.IndexOf('?');
+            if (qIdx >= 0)
+            {
+                pathOnly = pathAndQuery.Substring(0, qIdx);
+                queryPart = pathAndQuery.Substring(qIdx + 1);
+            }
+
+            Dictionary<string, object> body = null;
+            if (!string.IsNullOrWhiteSpace(bodyStr))
+            {
+                try { body = serializer.Deserialize<Dictionary<string, object>>(bodyStr); }
+                catch
+                {
+                    return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "JSON 格式非法" } }));
+                }
+            }
+            if (body == null) body = new Dictionary<string, object>();
+
+            string providedKey = "";
+            if (headers != null)
+            {
+                string hk;
+                if (headers.TryGetValue("X-Web-Login-Key", out hk) && hk != null) providedKey = hk;
+            }
+            if (string.IsNullOrEmpty(providedKey) && !string.IsNullOrEmpty(queryPart))
+            {
+                foreach (string pair in queryPart.Split('&'))
+                {
+                    int eq = pair.IndexOf('=');
+                    if (eq > 0 && string.Equals(pair.Substring(0, eq), "key", StringComparison.OrdinalIgnoreCase))
+                    {
+                        providedKey = Uri.UnescapeDataString(pair.Substring(eq + 1));
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrEmpty(providedKey))
+            {
+                providedKey = GetStr(body, "key", "");
+            }
+
+            if (!ConstantTimeEquals(_webLoginKey, providedKey))
+            {
+                return new LocalHttpResponse(401, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "code", "E_AUTH" }, { "msg", "缺少或无效的本机密钥" } }));
+            }
+
+            try
+            {
+                return HandleLocalHttpAuthed(method, pathOnly, body, serializer);
+            }
+            catch (AgentCodedException cex)
+            {
+                return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "code", cex.Code }, { "msg", cex.Message } }));
+            }
+            catch (Exception ex)
+            {
+                return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "code", "E_BAD_REQ" }, { "msg", ex.Message } }));
+            }
+        }
+
+        private LocalHttpResponse HandleLocalHttpAuthed(string method, string pathOnly, Dictionary<string, object> body, JavaScriptSerializer serializer)
+        {
+
+            if (pathOnly == "/local/config" && method == "GET")
+            {
+                string installDir = "";
+                try
+                {
+                    string logsTrim = (_config.LogsDir ?? "").TrimEnd('\\', '/');
+                    if (!string.IsNullOrEmpty(logsTrim)) installDir = Path.GetDirectoryName(logsTrim) ?? "";
+                }
+                catch { }
+                lock (_configLock)
+                {
+                    var resp = new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "platform", "windows" },
+                        { "configPath", _config.ConfigPath ?? "" },
+                        { "installDir", installDir },
+                        { "inboxDir", _config.InboxDir ?? "" },
+                        { "allowedRoots", _config.AllowedRoots.ToArray() },
+                        { "logsDir", _config.LogsDir ?? "" }
+                    };
+                    return new LocalHttpResponse(200, serializer.Serialize(resp));
+                }
+            }
+
+            if (pathOnly == "/local/list-dirs" && method == "POST")
+            {
+                string reqPath = GetStr(body, "path", "").Trim();
+                if (string.IsNullOrEmpty(reqPath))
+                {
+                    var dirs = ListQuickLocalRoots();
+                    return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "current", "" },
+                        { "parent", "" },
+                        { "dirs", dirs.ToArray() }
+                    }));
+                }
+
+                string target = ResolveWindowsLocalPath(reqPath);
+                if (!Directory.Exists(target))
+                {
+                    return new LocalHttpResponse(404, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "目录不存在: " + target } }));
+                }
+                var subList = new List<Dictionary<string, object>>();
+                try
+                {
+                    string[] subs = Directory.GetDirectories(target);
+                    Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
+                    foreach (string sub in subs)
+                    {
+                        if (subList.Count >= 400) break;
+                        string name = Path.GetFileName(sub);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        subList.Add(new Dictionary<string, object> { { "name", name }, { "path", sub } });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "无法读取目录: " + ex.Message } }));
+                }
+                string parent = "";
+                try
+                {
+                    DirectoryInfo pi = Directory.GetParent(target);
+                    if (pi != null) parent = pi.FullName;
+                }
+                catch { }
+                return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "current", target },
+                    { "parent", parent },
+                    { "dirs", subList.ToArray() }
+                }));
+            }
+
+            if (pathOnly == "/local/mkdir" && method == "POST")
+            {
+                string reqPath = GetStr(body, "path", "").Trim();
+                if (string.IsNullOrEmpty(reqPath))
+                {
+                    return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "请填写要创建的目录路径" } }));
+                }
+                string target = ResolveWindowsLocalPath(reqPath);
+                Directory.CreateDirectory(target);
+                return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object> { { "ok", true }, { "path", target } }));
+            }
+
+            if (pathOnly == "/local/config" && method == "POST")
+            {
+                lock (_configLock)
+                {
+                    string prevInbox = _config.InboxDir;
+                    string rawInbox = GetStr(body, "inboxDir", prevInbox);
+                    string nextInbox = ResolveWindowsLocalPath(rawInbox);
+                    bool keepOldInbox = GetBool(body, "keepOldInbox", true);
+
+                    var nextRoots = new List<string>();
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    Action<string> addRoot = delegate(string r)
+                    {
+                        if (string.IsNullOrWhiteSpace(r)) return;
+                        string resolved = ResolveWindowsLocalPath(r);
+                        if (seen.Add(resolved)) nextRoots.Add(resolved);
+                    };
+
+                    addRoot(nextInbox);
+                    object rootsObj;
+                    if (body.TryGetValue("allowedRoots", out rootsObj) && rootsObj != null)
+                    {
+                        var arr = rootsObj as object[];
+                        if (arr != null) { foreach (var item in arr) if (item != null) addRoot(item.ToString()); }
+                        var al = rootsObj as System.Collections.ArrayList;
+                        if (al != null) { foreach (var item in al) if (item != null) addRoot(item.ToString()); }
+                    }
+                    else
+                    {
+                        foreach (string r in _config.AllowedRoots) addRoot(r);
+                    }
+                    if (keepOldInbox && !string.IsNullOrWhiteSpace(prevInbox)) addRoot(prevInbox);
+                    if (!string.IsNullOrWhiteSpace(_config.LogsDir)) addRoot(_config.LogsDir);
+
+                    Directory.CreateDirectory(nextInbox);
+                    _config.InboxDir = nextInbox;
+                    _config.AllowedRoots = nextRoots;
+                    _pathGuard = new PathGuard(nextInbox, nextRoots);
+                    RestartInboxWatcher();
+                    bool persisted = PersistLocalDirs(nextInbox, nextRoots);
+                    _log.Info("本机目录已更新 (persisted=" + persisted + "): inboxDir=" + nextInbox);
+
+                    return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "persisted", persisted },
+                        { "inboxDir", nextInbox },
+                        { "allowedRoots", nextRoots.ToArray() },
+                        { "logsDir", _config.LogsDir ?? "" }
+                    }));
+                }
+            }
+
+            return new LocalHttpResponse(404, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "不支持的本机接口" } }));
+        }
+
+        private static bool ConstantTimeEquals(string expected, string provided)
+        {
+            if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(provided)) return false;
+            byte[] a = Encoding.UTF8.GetBytes(expected);
+            byte[] b = Encoding.UTF8.GetBytes(provided);
+            if (a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private static string ResolveWindowsLocalPath(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) throw new AgentCodedException("E_USAGE", "目录不能为空");
+            string expanded = Environment.ExpandEnvironmentVariables(raw.Trim().Trim('"', '\''));
+            if (expanded.StartsWith("\\\\", StringComparison.Ordinal) || expanded.StartsWith("//", StringComparison.Ordinal))
+                throw new AgentCodedException("E_DENY", "不支持 UNC 网络路径");
+            if (!Path.IsPathRooted(expanded))
+                throw new AgentCodedException("E_USAGE", "请填写完整路径（如 D:\\AnyDoor 或 %LOCALAPPDATA%\\AnyDoor）");
+            string full = Path.GetFullPath(expanded);
+            string root = Path.GetPathRoot(full);
+            if (!string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            {
+                full = full.TrimEnd('\\', '/');
+            }
+            return full;
+        }
+
+        private List<Dictionary<string, object>> ListQuickLocalRoots()
+        {
+            var list = new List<Dictionary<string, object>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string, string> addDir = delegate(string label, string p)
+            {
+                if (string.IsNullOrWhiteSpace(p)) return;
+                try
+                {
+                    string full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(p));
+                    if (!Directory.Exists(full)) return;
+                    if (seen.Add(full))
+                    {
+                        list.Add(new Dictionary<string, object> { { "name", label }, { "path", full } });
+                    }
+                }
+                catch { }
+            };
+
+            addDir("当前收件箱", _config.InboxDir);
+            addDir("用户目录", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            addDir("桌面 (Desktop)", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            addDir("下载 (Downloads)", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
+            addDir("文档 (Documents)", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            addDir("LocalAppData", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            try
+            {
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    if (d.IsReady) addDir(d.Name, d.Name);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private bool PersistLocalDirs(string inboxDir, List<string> allowedRoots)
+        {
+            if (string.IsNullOrEmpty(_config.ConfigPath) || !File.Exists(_config.ConfigPath)) return false;
+            var serializer = CreateSerializer();
+            string rawJson = File.ReadAllText(_config.ConfigPath, Encoding.UTF8);
+            var raw = serializer.Deserialize<Dictionary<string, object>>(rawJson);
+            if (raw == null) return false;
+            raw["inboxDir"] = inboxDir;
+            raw["allowedRoots"] = allowedRoots.ToArray();
+            File.WriteAllText(_config.ConfigPath, serializer.Serialize(raw) + "\n", new UTF8Encoding(false));
+            return true;
         }
 
         private static Dictionary<string, object> GetDict(Dictionary<string, object> d, string key)

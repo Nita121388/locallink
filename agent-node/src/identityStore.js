@@ -22,12 +22,28 @@ import path from 'node:path';
 
 const FILE_NAME = 'identity.json';
 
+function expandUser(v) {
+  const s = String(v || '').trim();
+  if (s === '~') return os.homedir();
+  if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
+  return s;
+}
+
 export function defaultIdentityFile() {
   if (process.platform === 'win32') {
     const base = process.env.ProgramData || process.env.ALLUSERSPROFILE || 'C:\\ProgramData';
     return path.join(base, 'LocalLink', FILE_NAME);
   }
-  return path.join(os.homedir(), '.locallink', FILE_NAME);
+  // 2026-12-08 路径统一：新装写 ~/.anydoor；旧装（~/.locallink）继续沿用，
+  // 避免升级后 deviceId 丢失、历史记录变成离线孤儿。
+  const home = os.homedir();
+  const next = path.join(home, '.anydoor');
+  const legacy = path.join(home, '.locallink');
+  if (process.env.ANYDOOR_HOME) return path.join(expandUser(process.env.ANYDOOR_HOME), FILE_NAME);
+  if (process.env.LOCALLINK_HOME) return path.join(expandUser(process.env.LOCALLINK_HOME), FILE_NAME);
+  if (fs.existsSync(path.join(next, FILE_NAME))) return path.join(next, FILE_NAME);
+  if (fs.existsSync(legacy)) return path.join(legacy, FILE_NAME);   // 旧装优先保住身份
+  return path.join(next, FILE_NAME);
 }
 
 /** 读取整本身份记；损坏时返回空账本（绝不因为坏文件卡住启动） */

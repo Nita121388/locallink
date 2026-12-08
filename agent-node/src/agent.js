@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 
-import { AGENT_VERSION } from './config.js';
+import { AGENT_VERSION, expandHome } from './config.js';
 import { MessageCache } from './cache.js';
 import { IdentityServer } from './identity.js';
 import { defaultIdentityFile, forgetIdentity, rememberIdentity } from './identityStore.js';
@@ -79,6 +79,7 @@ export class ProfileAgent extends EventEmitter {
   constructor(profile, options = {}) {
     super();
     this.profile = profile;
+    this.configPath = options.configPath || profile.configPath || '';
     this.log = createLogger(profile.logsDir);
     this.name = profile.name;
     // 身份记（跨重新部署稳定）：可被 options 覆盖，方便测试隔离
@@ -124,6 +125,7 @@ export class ProfileAgent extends EventEmitter {
       profileName: profile.name,
       baseUrl: profile.baseUrl,
       lanGroup: profile.lanGroup,
+      localHandler: (pathname, method, body) => this._handleLocalApi(pathname, method, body),
     });
     this.macAddresses = collectMacAddresses();
     this._loadPresence();
@@ -1169,5 +1171,265 @@ export class ProfileAgent extends EventEmitter {
         });
       }
     }
+  }
+
+  // ---------------------------------------------------------------- 本机管理接口（127.0.0.1 + X-Web-Login-Key）
+
+  _resolveLocalInputPath(raw) {
+    let s = expandHome(String(raw || '').trim());
+    if (!s) return '';
+    if (process.platform === 'win32') {
+      s = s.replace(/%([^%]+)%/g, (m, name) => process.env[name] || process.env[name.toUpperCase()] || m);
+    }
+    if (!path.isAbsolute(s)) {
+      const err = new Error(`目录必须是绝对路径：${raw}`);
+      err.status = 400;
+      throw err;
+    }
+    const resolved = path.resolve(s);
+    if (resolved === path.parse(resolved).root) return resolved;
+    return resolved.replace(/[\\/]+$/, '') || resolved;
+  }
+
+  /**
+   * 系统关键目录黑名单：本机目录设置接口可以"授权"任意目录，
+   * 但绝不能把 inboxDir / allowedRoots 指到系统目录——那等于把整台机器的
+   * /etc、C:\Windows 通过 file.* 协议开放给对端。
+   * 不拦"浏览"（目录选择器需要看全盘），只拦"设为共享根 / 在里头建目录"。
+   */
+  static SYSTEM_DIR_BLACKLIST = [
+    '/bin', '/sbin', '/usr', '/etc', '/var', '/dev', '/proc', '/sys', '/boot', '/root',
+    '/System', '/Library', '/private/etc', '/private/var', '/private/var/root', '/Applications',
+  ];
+
+  static WIN_SYSTEM_PREFIXES = [
+    'c:\\windows',
+    'c:\\program files',
+    'c:\\program files (x86)',
+    'c:\\programdata',
+    'c:\\system volume information',
+    'c:\\$recycle.bin',
+  ];
+
+  static SENSITIVE_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.kube', '.docker'];
+
+  _normalizeForCompare(p) {
+    const abs = path.resolve(p);
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  }
+
+  /** true = 该路径是系统关键目录或敏感目录，禁止作为共享根 */
+  _isProtectedLocalPath(p) {
+    const norm = this._normalizeForCompare(p);
+    const sep = process.platform === 'win32' ? '\\' : '/';
+    const isWin = process.platform === 'win32';
+    // 根目录单独判等：把它放进黑名单列表会让 under('/') 命中所有绝对路径
+    const root = isWin ? norm.slice(0, 3) : '/';
+    if (norm === path.parse(norm).root) return true;
+    const under = (base) => {
+      const b = this._normalizeForCompare(base);
+      if (b === root) return norm === b;
+      return norm === b || norm.startsWith(b.endsWith(sep) ? b : b + sep);
+    };
+    for (const sys of this.constructor.SYSTEM_DIR_BLACKLIST) {
+      if (under(sys)) return true;
+    }
+    for (const pre of this.constructor.WIN_SYSTEM_PREFIXES) {
+      if (norm === pre || norm.startsWith(pre.endsWith('\\') ? pre : pre + '\\')) return true;
+    }
+    const home = os.homedir();
+    for (const rel of this.constructor.SENSITIVE_HOME_DIRS) {
+      if (under(path.join(home, rel))) return true;
+    }
+    return false;
+  }
+
+  _assertSafeLocalPath(p, what) {
+    if (!this._isProtectedLocalPath(p)) return;
+    const err = new Error(`${what}不能是系统目录或敏感目录：${p}`);
+    err.status = 403;
+    err.code = 'E_PROTECTED_PATH';
+    throw err;
+  }
+
+  _listQuickLocalRoots() {
+    const candidates = [];
+    const seen = new Set();
+    const push = (label, dirPath) => {
+      if (!dirPath) return;
+      const full = path.resolve(dirPath);
+      const key = process.platform === 'win32' ? full.toLowerCase() : full;
+      if (seen.has(key)) return;
+      try {
+        if (!fs.statSync(full).isDirectory()) return;
+      } catch {
+        return;
+      }
+      seen.add(key);
+      candidates.push({ name: label, path: full });
+    };
+    const home = os.homedir();
+    push('当前收件箱', this.profile.inboxDir);
+    push('用户主目录', home);
+    push('桌面 (Desktop)', path.join(home, 'Desktop'));
+    push('下载 (Downloads)', path.join(home, 'Downloads'));
+    push('文档 (Documents)', path.join(home, 'Documents'));
+    if (process.platform === 'win32') {
+      if (process.env.LOCALAPPDATA) push('LocalAppData', process.env.LOCALAPPDATA);
+      for (let c = 67; c <= 90; c++) {
+        const drive = `${String.fromCharCode(c)}:\\`;
+        push(drive, drive);
+      }
+    } else {
+      push('根目录 /', '/');
+      try {
+        if (fs.existsSync('/Volumes')) {
+          for (const vol of fs.readdirSync('/Volumes')) {
+            push(`卷 ${vol}`, path.join('/Volumes', vol));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return candidates;
+  }
+
+  _persistLocalDirs(inboxDir, allowedRoots) {
+    if (!this.configPath || !fs.existsSync(this.configPath)) return false;
+    const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+    if (raw.profiles && typeof raw.profiles === 'object') {
+      if (!raw.profiles[this.name]) return false;
+      raw.profiles[this.name].inboxDir = inboxDir;
+      raw.profiles[this.name].allowedRoots = allowedRoots;
+    } else {
+      raw.inboxDir = inboxDir;
+      raw.allowedRoots = allowedRoots;
+    }
+    fs.writeFileSync(this.configPath, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+    return true;
+  }
+
+  async _handleLocalApi(pathname, method, body = {}) {
+    if (pathname === '/local/config' && method === 'GET') {
+      const installDir = this.configPath ? path.dirname(path.dirname(this.configPath)) : '';
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          profile: this.name,
+          platform: this.profile.platform,
+          configPath: this.configPath,
+          installDir,
+          inboxDir: this.profile.inboxDir,
+          allowedRoots: this.profile.allowedRoots,
+          logsDir: this.profile.logsDir,
+        },
+      };
+    }
+
+    if (pathname === '/local/list-dirs' && method === 'POST') {
+      const reqPath = String(body.path || '').trim();
+      if (!reqPath) {
+        const dirs = this._listQuickLocalRoots();
+        return { status: 200, body: { ok: true, current: '', parent: '', dirs } };
+      }
+      const target = this._resolveLocalInputPath(reqPath);
+      if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+        const err = new Error(`目录不存在: ${target}`);
+        err.status = 404;
+        throw err;
+      }
+      const entries = fs.readdirSync(target, { withFileTypes: true });
+      const dirs = [];
+      for (const ent of entries) {
+        const full = path.join(target, ent.name);
+        let isDir = ent.isDirectory();
+        if (!isDir && ent.isSymbolicLink()) {
+          try {
+            isDir = fs.statSync(full).isDirectory();
+          } catch {
+            isDir = false;
+          }
+        }
+        if (isDir) dirs.push({ name: ent.name, path: full });
+      }
+      dirs.sort((a, b) => {
+        const ad = a.name.startsWith('.') ? 1 : 0;
+        const bd = b.name.startsWith('.') ? 1 : 0;
+        if (ad !== bd) return ad - bd;
+        return a.name.localeCompare(b.name, 'zh-CN');
+      });
+      const parentRaw = path.dirname(target);
+      const parent = parentRaw && parentRaw !== target ? parentRaw : '';
+      return { status: 200, body: { ok: true, current: target, parent, dirs: dirs.slice(0, 400) } };
+    }
+
+    if (pathname === '/local/mkdir' && method === 'POST') {
+      const target = this._resolveLocalInputPath(body.path);
+      if (!target) {
+        const err = new Error('请填写要创建的目录路径');
+        err.status = 400;
+        throw err;
+      }
+      // 允许在系统目录里建文件夹没有正当理由，直接拦掉
+      this._assertSafeLocalPath(target, '新建目录位置');
+      fs.mkdirSync(target, { recursive: true });
+      return { status: 200, body: { ok: true, path: target } };
+    }
+
+    if (pathname === '/local/config' && method === 'POST') {
+      const prevInbox = this.profile.inboxDir;
+      const nextInbox = this._resolveLocalInputPath(body.inboxDir || prevInbox);
+      if (!nextInbox) {
+        const err = new Error('接收目录不能为空');
+        err.status = 400;
+        throw err;
+      }
+      // 越界防护：inboxDir 与所有新 shared root 都不得是系统/敏感目录
+      this._assertSafeLocalPath(nextInbox, '接收目录');
+      const rawRoots = Array.isArray(body.allowedRoots) ? body.allowedRoots : this.profile.allowedRoots;
+      const nextRoots = [];
+      const seen = new Set();
+      const addRoot = (r) => {
+        const resolved = this._resolveLocalInputPath(r);
+        if (!resolved) return;
+        this._assertSafeLocalPath(resolved, '共享目录');
+        const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+        if (seen.has(key)) return;
+        seen.add(key);
+        nextRoots.push(resolved);
+      };
+      addRoot(nextInbox);
+      for (const r of rawRoots) addRoot(r);
+      if (body.keepOldInbox !== false && prevInbox) addRoot(prevInbox);
+      if (this.profile.logsDir) addRoot(this.profile.logsDir);
+
+      fs.mkdirSync(nextInbox, { recursive: true });
+      this.profile.inboxDir = nextInbox;
+      this.profile.allowedRoots = nextRoots;
+      this.pathGuard = new PathGuard(nextInbox, nextRoots);
+      try {
+        this.inboxWatcher?.close();
+      } catch {}
+      this.inboxWatcher = null;
+      this._startInboxWatcher();
+      const persisted = this._persistLocalDirs(nextInbox, nextRoots);
+      this.log.info(`本机目录已更新 (persisted=${persisted}): inboxDir=${nextInbox}, allowedRoots=${JSON.stringify(nextRoots)}`);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          persisted,
+          inboxDir: nextInbox,
+          allowedRoots: nextRoots,
+          logsDir: this.profile.logsDir,
+        },
+      };
+    }
+
+    const err = new Error(`不支持的本机接口: ${method} ${pathname}`);
+    err.status = 404;
+    throw err;
   }
 }

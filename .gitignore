@@ -12,3 +12,6 @@ Thumbs.db
 
 tmp/
 agent-node/package-lock.json
+
+# 迁移/重建时的配置备份（含设备 token 哈希）——绝不入库
+server/config.json.bak.*

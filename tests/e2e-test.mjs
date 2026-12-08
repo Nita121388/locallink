@@ -13,10 +13,19 @@ import WebSocket from '../server/node_modules/ws/wrapper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
-const agentExe = path.join(projectRoot, 'agent', 'bin', 'LocalLinkAgent.exe');
+const agentExe = path.join(projectRoot, 'agent', 'bin', 'AnyDoorAgent.exe');
 const execFileAsync = promisify(execFile);
 
-assert.ok(fs.existsSync(agentExe), `缺少编译产物: ${agentExe}`);
+// Windows 专属：本测试要真跑 AnyDoorAgent.exe（.NET 编译产物，非 Windows 无法生成）。
+// 2026-12-08：以前直接 assert，导致 macOS/Linux 上一跑就红，被误当成回归。
+if (!fs.existsSync(agentExe)) {
+  if (process.platform === 'win32') {
+    assert.fail(`缺少编译产物: ${agentExe}（先运行 powershell -File .\agent\build.ps1）`);
+  }
+  console.log(`[skip] 本测试需要 Windows 编译产物 AnyDoorAgent.exe，当前平台 ${process.platform} 跳过。`);
+  console.log('       要在本机验证跨平台链路，请用: node tests/personal-e2e-test.mjs');
+  process.exit(0);
+}
 
 // 临时目录统一放在项目根 tmp/ 下（不写系统临时目录），结束时清理
 const tmpDir = path.join(projectRoot, 'tmp', `e2e-${process.pid}`);
@@ -181,7 +190,7 @@ async function probeTestIdentity() {
 }
 
 try {
-  // 测试 1：等待真实 LocalLinkAgent.exe 通过 TLS 指纹校验并上线
+  // 测试 1：等待真实 AnyDoorAgent.exe 通过 TLS 指纹校验并上线
   await waitFor(async () => {
     const r = await httpsReq('GET', '/api/devices', { headers: bearerHeaders });
     const dev = r.json?.devices?.find((d) => d.deviceId === deviceId);
@@ -568,7 +577,7 @@ try {
   }
 
   const pkgDir = path.join(extractDir, 'LocalLink-Lab-OneClick');
-  const requiredFiles = ['LocalLinkAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat'];
+  const requiredFiles = ['AnyDoorAgent.exe', 'config.json', 'install.ps1', 'uninstall.ps1', '一键安装.bat', '一键卸载.bat'];
   const missing = requiredFiles.filter((f) => !fs.existsSync(path.join(pkgDir, f)));
   if (missing.length) {
     const dump = fs.existsSync(extractDir)
@@ -587,7 +596,7 @@ try {
 
   // 零修改直接用解压出的 exe + config.json 启动，验证热上线 + 上线后安装链接自动返回 410 作废
   const agent2 = spawn(
-    path.join(pkgDir, 'LocalLinkAgent.exe'),
+    path.join(pkgDir, 'AnyDoorAgent.exe'),
     ['--console', '--config', path.join(pkgDir, 'config.json'), '--mutex', `LocalLinkE2E2-${process.pid}`],
     { stdio: 'ignore', env: { ...process.env, LOCALLINK_IDENTITY_FILE: path.join(tmpDir, 'identity2.json') } }
   );
@@ -1219,7 +1228,8 @@ try {
       headers: { Cookie: deviceCookie },
     });
     assert.equal(crossFiles.status, 403, '设备主人不得读取其他设备文件');
-    assert.equal(crossFiles.json.code, 'E_DENY');
+    // 设备授权（Grant）上线后，跨设备拒绝码从 E_DENY 改为 E_NO_GRANT，并附申请提示
+    assert.equal(crossFiles.json.code, 'E_NO_GRANT', `跨设备拒绝码应为 E_NO_GRANT: ${crossFiles.body.toString('utf8')}`);
     const crossStorage = await httpsReq('GET', `/api/devices/${otherDevice.deviceId}/storage`, {
       headers: { Cookie: deviceCookie },
     });

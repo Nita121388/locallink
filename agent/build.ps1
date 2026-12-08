@@ -7,7 +7,7 @@ if (-not (Test-Path $csc)) {
 
 $binDir = Join-Path $root "bin"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$outExe = Join-Path $binDir "LocalLinkAgent.exe"
+$outExe = Join-Path $binDir "AnyDoorAgent.exe"
 $srcFiles = Get-ChildItem -Path (Join-Path $root "src") -Filter "*.cs" | ForEach-Object { $_.FullName }
 
 $args = @(
@@ -24,7 +24,7 @@ $args = @(
     "/r:System.Net.Http.dll"
 ) + $srcFiles
 
-Write-Host "[build] Compiling LocalLinkAgent.exe..."
+Write-Host "[build] Compiling AnyDoorAgent.exe..."
 & $csc @args
 if ($LASTEXITCODE -ne 0) {
     throw "csc 编译失败，退出码: $LASTEXITCODE"

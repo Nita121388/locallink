@@ -18,7 +18,7 @@ node src/index.js --config ... --profile personal                        # 只�
   "profiles": {
     "personal": {
       "label": "我的云端",
-      "baseUrl": "https://103.232.95.102:8100",
+      "baseUrl": "https://203.0.113.10:8100",
       "certSha256": "<服务端证书指纹>",
       "deviceId": "...", "deviceToken": "...",
       "platform": "linux", "lanGroup": "cloudcone", "powerMode": "always-on",

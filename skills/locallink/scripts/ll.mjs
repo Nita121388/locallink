@@ -37,7 +37,23 @@ function parseArgv(argv) {
     else if (a === '--profile') flags.profile = argv[++i];
     else if (a === '--shell') flags.shell = argv[++i];
     else if (a === '--timeout') flags.timeout = Number(argv[++i]);
-    else if (a === '--wait') flags.wait = Number(argv[++i]);
+    else if (a === '--wait') {
+      // 兼容两种用法：`--wait 15000`（唤醒等待毫秒）与 `--wait`（grant 命令等审批结果）
+      const next = argv[i + 1];
+      if (next && /^\d+$/.test(next)) {
+        flags.wait = Number(next);
+        i++;
+      } else {
+        flags.wait = true;
+      }
+    }
+    else if (a === '--no-wait') flags.noWait = true;
+    else if (a === '--scopes') flags.scopes = argv[++i];
+    else if (a === '--days') flags.days = Number(argv[++i]);
+    else if (a === '--reason') flags.reason = argv[++i];
+    else if (a === '--note') flags.note = argv[++i];
+    else if (a === '--secret') flags.secret = argv[++i];
+    else if (a === '--device-token') flags.deviceToken = argv[++i];
     else if (a === '--workdir' || a === '--cwd') flags.workDir = argv[++i];
     else if (a === '--pattern' || a === '-p') flags.pattern = argv[++i];
     else if (a === '--limit') flags.limit = Number(argv[++i]);
@@ -75,6 +91,9 @@ function normalizeProfile(name, raw) {
     baseUrl,
     certSha256: String(p.certSha256 || '').replace(/:/g, '').toLowerCase(),
     token: String(p.token || ''),
+    // 路 B（无 Agent 的机器）：用设备令牌换会话，见 `login --device --device-token`
+    deviceId: String(p.deviceId || ''),
+    deviceToken: String(p.deviceToken || ''),
     defaultDevice: String(p.defaultDevice || ''),
     offlineCache: p.offlineCache !== false,
     connectPolicy: String(p.connectPolicy || 'always'),
@@ -163,9 +182,9 @@ function verifySocket(profile, socket) {
   return cert;
 }
 
-function request(profile, method, pathname, { headers = {}, body = null, token = undefined, raw = false, timeoutMs = 60000 } = {}) {
+function request(profile, method, pathname, { headers = {}, body = null, token = undefined, raw = false, timeoutMs = 60000, cookie: cookieOverride = undefined } = {}) {
   const useToken = token === undefined ? profile.token : token;
-  const cookie = localSessions.get(profile.name);
+  const cookie = cookieOverride === undefined ? localSessions.get(profile.name) : cookieOverride;
   const h = { ...headers };
   if (cookie) h.Cookie = cookie;
   const { options } = makeRequestOptions(profile, method, pathname, h, useToken || null);
@@ -227,13 +246,23 @@ async function preflightPin(profile) {
 
 async function api(profile, method, pathname, { headers, body, timeoutMs } = {}) {
   await preflightPin(profile);
-  if (!profile.token && !localSessions.has(profile.name)) await ensureLocalSession(profile);
+  if (!profile.token && !localSessions.has(profile.name)) {
+    await ensureLocalSession(profile);
+    // 路 B：没有 Agent 的机器用配置里的设备令牌换会话
+    if (!localSessions.has(profile.name)) {
+      const viaToken = await deviceTokenSession(profile).catch(() => null);
+      if (viaToken) localSessions.set(profile.name, viaToken.cookie);
+    }
+  }
   const res = await request(profile, method, pathname, { headers, body, timeoutMs });
   if (!res.json) {
     throw new CliError(`响应不是 JSON（HTTP ${res.status}）: ${res.body.toString('utf8').slice(0, 200)}`, 'E_PROTOCOL');
   }
   if (!res.json.ok) {
-    throw new CliError(res.json.msg || `HTTP ${res.status}`, res.json.code || 'E_API');
+    const err = new CliError(res.json.msg || `HTTP ${res.status}`, res.json.code || 'E_API');
+    // E_NO_GRANT 带 hint：让上层 agent 能直接拼出可执行的申请命令（自愈，但不自动执行）
+    err.hint = res.json.hint || null;
+    throw err;
   }
   return res.json;
 }
@@ -313,6 +342,7 @@ function readCacheDevices(profile) {
  */
 const IDENTITY_PORTS = [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
 const localSessions = new Map(); // profileName -> session cookie
+const deviceSessions = new Map(); // profileName -> 设备身份会话 cookie（grant 专用，忽略 Token）
 
 async function probeLocalIdentity() {
   const found = [];
@@ -586,6 +616,139 @@ async function ensureAwake(ctx, profile, device, { quiet = false } = {}) {
   return refreshed.devices.find((d) => d.deviceId === device.deviceId) || { ...device, online: true };
 }
 
+
+// ---------------------------------------------------------------- 设备身份（grant 申请的前提，设计 §15.2）
+
+const GRANT_STORE = process.env.LOCALLINK_GRANTS_FILE || path.join(os.homedir(), '.locallink', 'grants.json');
+
+function readGrantStore() {
+  try {
+    return JSON.parse(fs.readFileSync(GRANT_STORE, 'utf8')) || { requests: {} };
+  } catch {
+    return { requests: {} };
+  }
+}
+
+function writeGrantStore(store) {
+  try {
+    fs.mkdirSync(path.dirname(GRANT_STORE), { recursive: true });
+    fs.writeFileSync(GRANT_STORE, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // 存不下不影响当前进程（只是下次不能断点续等）
+  }
+}
+
+function savePendingRequest(profile, targetDeviceId, targetLabel, scopes, days, data, requestId) {
+  const store = readGrantStore();
+  store.requests[requestId] = {
+    profile: profile.name,
+    baseUrl: profile.baseUrl,
+    targetDeviceId,
+    targetLabel,
+    scopes,
+    days,
+    pollSecret: data.pollSecret,
+    createdAt: Date.now(),
+  };
+  writeGrantStore(store);
+}
+
+function dropPendingRequest(requestId) {
+  const store = readGrantStore();
+  if (store.requests[requestId]) {
+    delete store.requests[requestId];
+    writeGrantStore(store);
+  }
+}
+
+/** 用 profile 里配置的 deviceId/deviceToken 换设备会话（无 Agent 机器的唯一途径） */
+async function deviceTokenSession(profile) {
+  if (!profile.deviceId || !profile.deviceToken) return null;
+  const res = await request(profile, 'POST', '/api/auth/device-token-login', {
+    token: null,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: profile.deviceId, deviceToken: profile.deviceToken }),
+  });
+  const setCookie = (res.headers['set-cookie'] || [])[0] || '';
+  const cookie = setCookie.split(';')[0];
+  if (res.status === 200 && cookie) {
+    deviceSessions.set(profile.name, cookie);
+    return { cookie, deviceId: res.json?.deviceId, label: res.json?.label || '' };
+  }
+  return null;
+}
+
+/**
+ * 拿「设备身份」会话。grant 命令必须走这里：
+ * 授权对象是设备，而 Bearer Token 没有 deviceId，用 Token 申请无法归属到任何设备。
+ */
+async function ensureDeviceSession(profile) {
+  const cached = deviceSessions.get(profile.name);
+  if (cached) return { cookie: cached };
+
+  // 路 B：配置里直接带设备令牌（CI / 外部项目服务，没有 Agent）
+  const viaToken = await deviceTokenSession(profile);
+  if (viaToken) return viaToken;
+
+  // 路 A：本机 Agent 自证（忽略 --profile.token，强制设备登录）
+  const identities = await probeLocalIdentity();
+  for (const id of identities) {
+    try {
+      const res = await request(profile, 'POST', '/api/auth/device-login', {
+        token: null,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: id.deviceId, key: id.webLoginKey }),
+      });
+      const setCookie = (res.headers['set-cookie'] || [])[0] || '';
+      const cookie = setCookie.split(';')[0];
+      if (res.status === 200 && cookie) {
+        deviceSessions.set(profile.name, cookie);
+        return { cookie, deviceId: res.json?.deviceId, label: res.json?.label || '' };
+      }
+    } catch {
+      // 换下一个（可能是别的服务端的 Agent）
+    }
+  }
+  return null;
+}
+
+const NO_DEVICE_HELP = [
+  '申请授权需要以「本机设备身份」发起，但这台机器没有运行 Agent，配置里也没有设备令牌。',
+  '解决方式（任选一）：',
+  '  1) 装本机组件：在浏览器打开服务端网页，把生成的一键安装包发给这台电脑',
+  '  2) 让管理员签发一个无代理设备身份（CI/服务器专用）：',
+  '       管理员：ll.mjs device provision --label my-ci --agentless',
+  '       然后你：ll.mjs login --device <deviceId> --device-token <token>',
+].join('\n');
+
+async function requireDeviceSession(profile) {
+  const sess = await ensureDeviceSession(profile);
+  if (!sess) throw new CliError(NO_DEVICE_HELP, 'E_NO_DEVICE');
+  return sess;
+}
+
+/** 设备身份 API（强制 token: null，避免服务端优先用 Bearer 把主体变成 Token） */
+async function apiAsDevice(profile, method, pathname, { sess, body, headers = {}, timeoutMs = 60000 } = {}) {
+  await preflightPin(profile);
+  const session = sess || (await requireDeviceSession(profile));
+  const res = await request(profile, method, pathname, {
+    token: null,
+    cookie: session.cookie,
+    headers,
+    body,
+    timeoutMs,
+  });
+  if (!res.json) {
+    throw new CliError(`响应不是 JSON（HTTP ${res.status}）: ${res.body.toString('utf8').slice(0, 200)}`, 'E_PROTOCOL');
+  }
+  if (!res.json.ok) {
+    const err = new CliError(res.json.msg || `HTTP ${res.status}`, res.json.code || 'E_API');
+    err.hint = res.json.hint || null;
+    throw err;
+  }
+  return res.json;
+}
+
 // ---------------------------------------------------------------- 命令实现
 
 const HELP = `LocalLink CLI v${VERSION}
@@ -603,6 +766,17 @@ const HELP = `LocalLink CLI v${VERSION}
   pull <dev> <远端路径> [本地目录]       下载并校验 sha256
   exec <dev> <脚本|@文件> [--shell bash|zsh|ps|cmd] [--timeout ms]
   history <dev> [--offline]              查看历史消息（--offline 只读本机缓存，绝不上传）
+
+设备授权（操作别人的设备要先申请，人批准后 N 天有效）:
+  grant request <dev...> --reason "..."  申请（可一次多台）[--scopes read,transfer,exec] [--days 3] [--wait]
+  grant wait [requestId]                 等待审批结果（默认最多 600 秒）
+  grant list                             我的授权 + 待审批
+  grant revoke <grantId>                 主动放弃授权
+  grant pending / approve / deny         管理员：待审批 / 批准 --days N / 拒绝 --note "理由"
+  whoami                                 当前身份 + 授权概况
+  login --device <id> --device-token <t> 为没有 Agent 的机器绑定设备身份
+  device provision --agentless --device <名字>   管理员：签发无代理设备身份
+  device rotate <deviceId>               管理员：轮换设备令牌（旧令牌与旧会话立即失效）
 
 多环境参数:
   --profile <name>  指定环境（work / personal）；未指定时按设备名自动路由
@@ -656,6 +830,28 @@ async function cmdDoctor(ctx) {
       writeDeviceSnapshot(profile, devices.map((d) => ({ ...d, profile: profile.name, profileLabel: profile.label })));
     } catch (err) {
       entry.checks.push({ name: '设备列表', ok: false, detail: err.message });
+    }
+    // 设备授权概况（设计 §15）：强制模式 + 我的有效授权 + 待审批
+    try {
+      const sess = await ensureDeviceSession(profile);
+      if (!sess) {
+        entry.checks.push({ name: '设备身份', ok: false, detail: '无（申请授权前需先登录设备身份）' });
+        entry.grants = { enforce: 'unknown', outgoing: 0, incoming: 0, pending: 0 };
+      } else {
+        const res = await apiAsDevice(profile, 'GET', '/api/grants/self', { sess });
+        const g = res.data || {};
+        const outgoing = (g.outgoing || []).filter((x) => x.active).length;
+        const incoming = (g.incoming || []).filter((x) => x.active).length;
+        const pending = (g.pendingMine || []).length;
+        entry.checks.push({
+          name: '设备身份',
+          ok: true,
+          detail: `${sess.label || sess.deviceId} · 授权强制模式=${g.enforce} · 我能操作=${outgoing} 能操作我=${incoming} 待审批=${pending}`,
+        });
+        entry.grants = { enforce: g.enforce, outgoing, incoming, pending };
+      }
+    } catch (err) {
+      entry.checks.push({ name: '设备身份', ok: false, detail: err.message });
     }
     entry.ok = entry.checks.every((c) => c.ok);
     report.profiles.push(entry);
@@ -1036,6 +1232,463 @@ function readScriptArg(value) {
   return value;
 }
 
+
+// ---------------------------------------------------------------- grant（设备授权，设计 §15）
+
+const GRANT_SCOPES = ['read', 'transfer', 'exec'];
+
+function parseScopes(raw, fallback = ['read']) {
+  if (!raw) return fallback;
+  const list = String(raw)
+    .split(/[,\s]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  const bad = list.filter((x) => !GRANT_SCOPES.includes(x));
+  if (bad.length) {
+    throw new CliError(`未知动作: ${bad.join(', ')}（只能是 ${GRANT_SCOPES.join(' / ')}）`, 'E_USAGE');
+  }
+  return list.length ? Array.from(new Set(list)) : fallback;
+}
+
+function fmtRemaining(sec) {
+  const s = Number(sec) || 0;
+  if (s <= 0) return '已过期';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d) return `剩余 ${d} 天 ${h} 小时`;
+  if (h) return `剩余 ${h} 小时 ${m} 分`;
+  return `剩余 ${Math.max(1, m)} 分`;
+}
+
+/** grant request：agent 负责申请，人负责审批 */
+async function cmdGrantRequest(ctx) {
+  const specs = ctx.positionals.slice(1);
+  if (!specs.length) throw new CliError('用法: ll.mjs grant request <设备...> --reason "为什么要用" [--scopes read,exec] [--days 3] [--wait|--no-wait]', 'E_USAGE');
+  const reason = String(ctx.flags.reason || '').trim();
+  if (!reason) throw new CliError('申请必须带 --reason（审批人需要知道你要做什么）', 'E_USAGE');
+  const scopes = parseScopes(ctx.flags.scopes, ['read']);
+  const days = Number(ctx.flags.days || 0) || null;
+
+  // 一次申请多台：允许跨设备名解析，但必须落在同一个环境（一条申请只对一个服务端）
+  const resolved = [];
+  try {
+    for (const spec of specs) resolved.push(await resolveDeviceAny(ctx, spec));
+  } catch (err) {
+    // 连设备列表都拉不下来时，最可能的原因不是网络，而是这台机器没有任何身份
+    const canAuth = ctx.profiles.some((p) => p.token || (p.deviceId && p.deviceToken));
+    if (!canAuth) throw new CliError(NO_DEVICE_HELP, 'E_NO_DEVICE');
+    throw err;
+  }
+  const profileNames = Array.from(new Set(resolved.map((r) => r.profile.name)));
+  if (profileNames.length > 1) {
+    throw new CliError(`一次申请只能针对同一个环境，当前跨了：${profileNames.join(', ')}（分环境各申请一次）`, 'E_USAGE');
+  }
+  const profile = resolved[0].profile;
+  const targets = resolved.map((r) => r.device.deviceId);
+  const labels = resolved.map((r) => r.device.label || r.device.deviceId);
+
+  const session = await requireDeviceSession(profile);
+  const res = await apiAsDevice(profile, 'POST', '/api/grants/request', {
+    sess: session,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targets, scopes, days: days || undefined, reason }),
+  });
+  const data = res.data || {};
+  const requests = data.requests || [];
+  for (const r of requests) {
+    savePendingRequest(profile, r.targetDeviceId, labels[targets.indexOf(r.targetDeviceId)] || r.targetDeviceId, scopes, days || 0, data, r.requestId);
+  }
+
+  const pendingIds = requests.map((r) => r.requestId);
+  const wantWait = ctx.flags.wait === true && !ctx.flags.noWait;
+  const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
+
+  if (ctx.flags.json && !wantWait) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          status: 'pending',
+          code6: data.code6,
+          requestIds: pendingIds,
+          targets: requests.map((r) => ({ requestId: r.requestId, targetDeviceId: r.targetDeviceId })),
+          scopes,
+          days: days || undefined,
+          expiresAt: data.expiresAt,
+        },
+        null,
+        2
+      )
+    );
+    return 2;
+  }
+
+  if (!ctx.flags.json) {
+    console.log(`已申请：${labels.join('、')}  ${scopes.join('+')}选项${days ? `，${days} 天有效` : ''}`);
+    console.log(`校验码 ${data.code6} —— 请让管理员在任意已登录的网页上批准（手机也行）。`);
+    console.log('（管理员核对校验码一致后才批准，防止批错机器）');
+  }
+
+  if (!wantWait) {
+    if (!ctx.flags.json) console.log(`\n继续等待结果：ll.mjs grant wait ${pendingIds[0] || ''}`);
+    return 2;
+  }
+  return waitForRequests(ctx, profile, pendingIds, { timeoutMs, quiet: ctx.flags.json });
+}
+
+/** 轮询审批结果（不用 SSE：CLI 是短进程，断线重连会把状态机搞复杂） */
+async function waitForRequests(ctx, profile, requestIds, { timeoutMs = 600000, quiet = false } = {}) {
+  const store = readGrantStore();
+  const entries = requestIds
+    .map((id) => ({ id, meta: store.requests[id] }))
+    .filter((e) => e.meta && e.meta.pollSecret);
+  if (!entries.length) {
+    throw new CliError('找不到这些申请的 pollSecret（可能在另一台机器申请的）；请让管理员直接批准，或重新申请', 'E_NOTFOUND');
+  }
+  const deadline = Date.now() + timeoutMs;
+  if (!quiet) console.log(`等待审批中…（最多 ${Math.round(timeoutMs / 1000)} 秒，Ctrl+C 取消）`);
+  const results = new Map();
+  while (Date.now() < deadline) {
+    let allDone = true;
+    for (const e of entries) {
+      if (results.has(e.id)) continue;
+      const res = await request(profile, 'GET', `/api/grants/status/${e.id}?secret=${encodeURIComponent(e.meta.pollSecret)}`, {
+        token: null,
+        cookie: null,
+      }).catch(() => null);
+      const st = res?.json?.data;
+      if (!st) {
+        allDone = false;
+        continue;
+      }
+      if (st.status === 'approved') {
+        results.set(e.id, st);
+        dropPendingRequest(e.id);
+      } else if (st.status === 'rejected') {
+        results.set(e.id, st);
+        dropPendingRequest(e.id);
+      } else if (st.status === 'withdrawn') {
+        results.set(e.id, st);
+        dropPendingRequest(e.id);
+      } else {
+        allDone = false;
+      }
+    }
+    if (allDone) break;
+    await sleep(2000);
+  }
+
+  const approved = [...results.values()].filter((r) => r.status === 'approved');
+  const rejected = [...results.values()].filter((r) => r.status === 'rejected');
+
+  if (ctx.flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: approved.length > 0 && rejected.length === 0,
+          status: rejected.length ? 'rejected' : approved.length === entries.length ? 'approved' : 'pending',
+          approved: approved.map((r) => ({ grantId: r.grantId, expiresAt: r.expiresAt, scopes: r.scopes })),
+          rejected: rejected.map((r) => ({ note: r.note })),
+          waiting: entries.length - results.size,
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    for (const r of approved) console.log(`✅ 已获批：${r.scopes?.join('+') || ''} ${fmtRemaining((r.expiresAt - Date.now()) / 1000)}`);
+    for (const r of rejected) console.log(`❌ 被拒绝：${r.note || '（无理由）'}`);
+    if (entries.length > results.size) {
+      console.log(`⏳ 仍有 ${entries.length - results.size} 条待审批；稍后用 grant wait 继续等`);
+    }
+    if (approved.length) console.log('现在可以重跑刚才失败的命令了。');
+  }
+
+  if (rejected.length && !approved.length) return 3;
+  if (approved.length === entries.length) return 0;
+  return 4;
+}
+
+async function cmdGrantWait(ctx) {
+  const first = ctx.positionals[1];
+  const store = readGrantStore();
+  const ids = first ? [first] : Object.keys(store.requests || {});
+  if (!ids.length) throw new CliError('没有待审批的申请（可用 grant request 发起，或 grant list 查看）', 'E_NOTFOUND');
+  const meta = store.requests[ids[0]];
+  const profile = ctx.profiles.find((p) => p.name === meta?.profile) || ctx.profiles.find((p) => p.baseUrl === meta?.baseUrl) || null;
+  if (!profile) throw new CliError(`这条申请属于另一个环境（${meta?.baseUrl || '未知'}），请用 --config 指定对应配置`, 'E_USAGE');
+  const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
+  return waitForRequests(ctx, profile, ids, { timeoutMs, quiet: !!ctx.flags.json });
+}
+
+async function cmdGrantList(ctx) {
+  const results = await probeProfiles(ctx);
+  const reachable = results.filter((r) => r.ok);
+  if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  const out = [];
+  for (const r of reachable) {
+    const profile = r.profile;
+    let self = null;
+    try {
+      const sess = await ensureDeviceSession(profile);
+      if (sess) {
+        const res = await apiAsDevice(profile, 'GET', '/api/grants/self', { sess });
+        self = res.data;
+      }
+    } catch {
+      // 没有设备身份就看不了自己的授权，不影响列出 Token 视角
+    }
+    out.push({ profile: profile.name, label: profile.label, baseUrl: profile.baseUrl, self });
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profiles: out }, null, 2));
+    return 0;
+  }
+  for (const p of out) {
+    console.log(`\n【${p.label}】${p.baseUrl}  强制模式=${p.self?.enforce || 'off'}`);
+    if (!p.self) {
+      console.log('  （本机没有设备身份，看不到授权；可 ll.mjs login --device 绑定）');
+      continue;
+    }
+    for (const g of p.self.outgoing || []) {
+      console.log(`  → 我能操作 ${g.targetLabel}：${g.scopes.join('+')}  ${g.active ? fmtRemaining(g.remainingSec) : g.status}`);
+    }
+    for (const g of p.self.incoming || []) {
+      console.log(`  ← ${g.granteeLabel} 能操作我：${g.scopes.join('+')}  ${g.active ? fmtRemaining(g.remainingSec) : g.status}`);
+    }
+    for (const q of p.self.pendingMine || []) {
+      console.log(`  ⏳ 待审批 ${q.targetLabel}：${q.scopes.join('+')}（grant wait ${q.requestId}）`);
+    }
+    if (!(p.self.outgoing || []).length && !(p.self.incoming || []).length && !(p.self.pendingMine || []).length) {
+      console.log('  （没有任何授权）');
+    }
+  }
+  return 0;
+}
+
+async function cmdGrantRevoke(ctx) {
+  const grantId = ctx.positionals[1];
+  if (!grantId) throw new CliError('用法: ll.mjs grant revoke <grantId>', 'E_USAGE');
+  const results = await probeProfiles(ctx);
+  for (const r of results.filter((x) => x.ok)) {
+    // 优先用设备身份（授权方 / 目标机主人）；没有设备身份就用 Token（管理员）
+    const sess = await ensureDeviceSession(r.profile).catch(() => null);
+    try {
+      const res = sess
+        ? await apiAsDevice(r.profile, 'DELETE', `/api/grants/${encodeURIComponent(grantId)}`, { sess })
+        : await api(r.profile, 'DELETE', `/api/grants/${encodeURIComponent(grantId)}`);
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, ...res.data }, null, 2));
+      else console.log(`✅ 已吊销 ${grantId}（环境：${r.profile.label}）`);
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_NOFILE') continue;
+      throw err;
+    }
+  }
+  throw new CliError(`没找到这条授权：${grantId}`, 'E_NOFILE');
+}
+
+async function cmdGrantPending(ctx) {
+  const results = await probeProfiles(ctx);
+  const rows = [];
+  for (const r of results.filter((x) => x.ok)) {
+    try {
+      const res = await api(r.profile, 'GET', '/api/grants');
+      rows.push({ profile: r.profile.name, label: r.profile.label, requests: res.data?.requests || [] });
+    } catch {
+      // 非管理员看不到，忽略
+    }
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profiles: rows }, null, 2));
+    return 0;
+  }
+  const all = rows.flatMap((r) => r.requests.map((q) => ({ ...q, env: r.label })));
+  if (!all.length) {
+    console.log('没有待审批的授权申请');
+    return 0;
+  }
+  for (const q of all) {
+    console.log(`[${q.env}] ${q.granteeLabel} → ${q.targetLabel}  动作=${q.scopes.join('+')}  天数=${q.days}`);
+    console.log(`    校验码 ${q.code6}  理由：${q.reason}`);
+    console.log(`    批准：ll.mjs grant approve ${q.requestId} --days ${q.days}    拒绝：ll.mjs grant deny ${q.requestId} --note "..."`);
+  }
+  return 0;
+}
+
+async function cmdGrantDecide(ctx, action) {
+  const requestId = ctx.positionals[1];
+  if (!requestId) throw new CliError(`用法: ll.mjs grant ${action} <requestId>${action === 'approve' ? ' [--days 3]' : ' --note "理由"'}`, 'E_USAGE');
+  const results = await probeProfiles(ctx);
+  for (const r of results.filter((x) => x.ok)) {
+    try {
+      const body = { action };
+      if (action === 'approve') {
+        if (ctx.flags.days) body.days = Number(ctx.flags.days);
+        if (ctx.flags.scopes) body.scopes = parseScopes(ctx.flags.scopes);
+      } else {
+        body.note = String(ctx.flags.note || '').trim();
+        if (!body.note) throw new CliError('拒绝必须带 --note "理由"', 'E_USAGE');
+      }
+      const res = await api(r.profile, 'POST', `/api/grants/${encodeURIComponent(requestId)}/decide`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, ...res.data }, null, 2));
+      else console.log(action === 'approve' ? `✅ 已批准（grantId=${res.data?.grantId || ''}）` : '✅ 已拒绝');
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_NOFILE') continue;
+      throw err;
+    }
+  }
+  throw new CliError(`没找到这条申请：${requestId}`, 'E_NOFILE');
+}
+
+async function cmdGrant(ctx) {
+  const sub = ctx.positionals[0];
+  ctx.positionals = ['grant', ...ctx.positionals.slice(1)];
+  switch (sub) {
+    case 'request': return cmdGrantRequest(ctx);
+    case 'wait': return cmdGrantWait(ctx);
+    case 'list': return cmdGrantList(ctx);
+    case 'revoke': return cmdGrantRevoke(ctx);
+    case 'pending': return cmdGrantPending(ctx);
+    case 'approve': return cmdGrantDecide(ctx, 'approve');
+    case 'deny': return cmdGrantDecide(ctx, 'deny');
+    default:
+      throw new CliError(
+        '用法: ll.mjs grant <request|wait|list|revoke|pending|approve|deny> ...\n' +
+          '  request <设备...> --reason "为什么要用" [--scopes read,exec] [--days 3] [--wait]\n' +
+          '  wait [requestId] [--timeout 600000]\n' +
+          '  list | revoke <grantId> | pending | approve <requestId> --days 3 | deny <requestId> --note "..."',
+        'E_USAGE'
+      );
+  }
+}
+
+// ---------------------------------------------------------------- 身份：login / whoami / device
+
+function updateClientConfig(cfgPath, profileName, patch) {
+  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  if (raw.profiles && typeof raw.profiles === 'object') {
+    const name = profileName || raw.defaultProfile || Object.keys(raw.profiles)[0];
+    raw.profiles[name] = { ...(raw.profiles[name] || {}), ...patch };
+    fs.writeFileSync(cfgPath, JSON.stringify(raw, null, 2), { encoding: 'utf8', mode: 0o600 });
+    return name;
+  }
+  Object.assign(raw, patch);
+  fs.writeFileSync(cfgPath, JSON.stringify(raw, null, 2), { encoding: 'utf8', mode: 0o600 });
+  return 'default';
+}
+
+async function cmdLogin(ctx) {
+  const deviceId = String(ctx.flags.device || '').trim();
+  const deviceToken = String(ctx.flags.deviceToken || '').trim();
+  if (!deviceId || !deviceToken) {
+    throw new CliError('用法: ll.mjs login --device <deviceId> --device-token <token> [--profile <name>]', 'E_USAGE');
+  }
+  const profile = ctx.flags.profile
+    ? ctx.profiles.find((p) => p.name === ctx.flags.profile)
+    : ctx.profiles.find((p) => p.name === ctx.defaultProfile) || ctx.profiles[0];
+  if (!profile) throw new CliError(`未找到 Profile: ${ctx.flags.profile || ctx.defaultProfile}`, 'E_USAGE');
+
+  // 写入前先验一次，避免把错的令牌写进配置
+  const probe = { ...profile, deviceId, deviceToken };
+  const ok = await deviceTokenSession(probe);
+  if (!ok) throw new CliError('设备令牌校验失败（deviceId 或 token 不对）', 'E_AUTH');
+  const savedName = updateClientConfig(ctx.cfgPath, profile.name, { deviceId, deviceToken });
+  deviceSessions.set(profile.name, ok.cookie);
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: savedName, deviceId, label: ok.label, configPath: ctx.cfgPath }, null, 2));
+  } else {
+    console.log(`✅ 已绑定设备身份「${ok.label || deviceId}」到环境 ${savedName}`);
+    console.log(`   配置：${ctx.cfgPath}（权限为本地文件 0600，已写入设备令牌）`);
+  }
+  return 0;
+}
+
+async function cmdWhoami(ctx) {
+  const results = await probeProfiles(ctx);
+  const rows = [];
+  for (const r of results.filter((x) => x.ok)) {
+    const me = (await request(r.profile, 'GET', '/api/auth/me').catch(() => null))?.json || {};
+    const dev = await ensureDeviceSession(r.profile).catch(() => null);
+    rows.push({
+      profile: r.profile.name,
+      label: r.profile.label,
+      baseUrl: r.profile.baseUrl,
+      actor: me.actor || null,
+      loginMode: me.loginMode || null,
+      deviceId: dev?.deviceId || me.deviceId || null,
+      deviceLabel: dev?.label || me.deviceLabel || '',
+      scopes: me.scopes || [],
+      grants: me.grants || null,
+    });
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profiles: rows }, null, 2));
+    return 0;
+  }
+  for (const r of rows) {
+    console.log(`【${r.label}】${r.baseUrl}`);
+    console.log(`  请求身份：${r.actor || '未认证'}（${r.loginMode || '-'}）  scopes=${(r.scopes || []).join(',') || '-'}`);
+    console.log(`  设备身份：${r.deviceId ? `${r.deviceLabel || r.deviceId} (${r.deviceId})` : '无（申请授权前需绑定）'}`);
+    const g = r.grants || {};
+    console.log(`  授权：强制模式=${g.enforce || 'off'}  我能操作=${g.outgoingCount || 0}  能操作我=${g.incomingCount || 0}  待审批=${g.pendingCount || 0}`);
+  }
+  return 0;
+}
+
+async function cmdDevice(ctx) {
+  const sub = ctx.positionals[1];
+  if (sub === 'provision') {
+    if (!ctx.flags.agentless) {
+      throw new CliError(
+        'CLI 只负责签发「无代理身份」：加 --agentless。装真 Agent 请走网页一键安装包。',
+        'E_USAGE'
+      );
+    }
+    const results = await probeProfiles(ctx);
+    for (const r of results.filter((x) => x.ok)) {
+      const res = await api(r.profile, 'POST', '/api/devices/provision', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: ctx.flags.device || ctx.positionals[2] || '', agentless: true }),
+      });
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+      else {
+        console.log(`✅ 已签发无代理设备身份：${res.label}（${res.deviceId}）`);
+        console.log(`   在目标机器上执行：`);
+        console.log(`   ll.mjs login --device ${res.deviceId} --device-token ${res.deviceToken}`);
+        console.log(`   ⚠️ 令牌只显示这一次，请立刻保存。`);
+      }
+      return 0;
+    }
+    throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  }
+  if (sub === 'rotate') {
+    const deviceId = ctx.positionals[2];
+    if (!deviceId) throw new CliError('用法: ll.mjs device rotate <deviceId>', 'E_USAGE');
+    const results = await probeProfiles(ctx);
+    for (const r of results.filter((x) => x.ok)) {
+      const res = await api(r.profile, 'POST', `/api/devices/${encodeURIComponent(deviceId)}/rotate-token`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+      else {
+        console.log(`✅ 已轮换令牌：${res.label || deviceId}`);
+        console.log(`   新令牌（只显示这一次）：${res.deviceToken}`);
+        console.log(`   旧令牌与旧会话已立即失效。`);
+      }
+      return 0;
+    }
+    throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  }
+  throw new CliError('用法: ll.mjs device <provision --agentless --device <名字> | rotate <deviceId>>', 'E_USAGE');
+}
+
 // ---------------------------------------------------------------- 入口
 
 async function main() {
@@ -1062,6 +1715,10 @@ async function main() {
     case 'pull': return cmdPull(ctx);
     case 'exec': return cmdExec(ctx);
     case 'history': return cmdHistory(ctx);
+    case 'grant': return cmdGrant(ctx);
+    case 'login': return cmdLogin(ctx);
+    case 'whoami': return cmdWhoami(ctx);
+    case 'device': return cmdDevice(ctx);
     default:
       throw new CliError(`未知命令: ${command}\n\n${HELP}`, 'E_USAGE');
   }
@@ -1071,10 +1728,19 @@ main()
   .then((code) => process.exit(code || 0))
   .catch((err) => {
     const isJson = process.argv.includes('--json');
+    const hint = err.hint;
     if (isJson) {
-      console.log(JSON.stringify({ ok: false, code: err.code || 'E_CLI', msg: err.message }, null, 2));
+      console.log(JSON.stringify({ ok: false, code: err.code || 'E_CLI', msg: err.message, hint: hint || undefined }, null, 2));
     } else {
       console.error(`❌ ${err.message}`);
+      // E_NO_GRANT 自愈：给出可直接复制的申请命令，但绝不自动执行（申请会打扰人）
+      if (hint && hint.targetDeviceId) {
+        const dev = hint.deviceLabel || hint.targetDeviceId;
+        const self = process.argv[1] ? `node ${process.argv[1]}` : 'll.mjs';
+        console.error('');
+        console.error('可以现在申请（会通知管理员审批）：');
+        console.error(`  ${self} grant request "${dev}" --scopes ${hint.need || 'read'} --days 3 --reason "ai-agent 需要${hint.need || 'read'}权限" --wait`);
+      }
     }
     process.exit(err.code === 'E_DENY' ? 3 : 1);
   });

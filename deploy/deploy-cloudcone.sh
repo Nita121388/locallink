@@ -13,15 +13,16 @@
 #   bash deploy/deploy-cloudcone.sh                 # 预演（只打印步骤）
 #   bash deploy/deploy-cloudcone.sh --apply         # 真正执行
 #   MASTER_PASSPHRASE='你的主口令' bash deploy/deploy-cloudcone.sh --apply
-#   # SSH 别名与公开地址不同时（例如 ssh 配了 hnode → 103.232.95.102）：
-#   bash deploy/deploy-cloudcone.sh --host hnode --public-url https://103.232.95.102:8100 --apply
+#   # SSH 别名与公开地址不同时（例如 ssh 配了 hnode → 203.0.113.10）：
+#   bash deploy/deploy-cloudcone.sh --host hnode --public-url https://203.0.113.10:8100 --apply
 #   已有 config.json 时重新初始化：FORCE_INIT=1 bash deploy/deploy-cloudcone.sh --apply
 #
-# 红线：绝不触碰公司内网服务器（192.168.11.15）；脚本会硬校验目标地址。
+# 红线：绝不触碰公司内网服务器（192.168.1.100）；脚本会硬校验目标地址。
 # =============================================================================
 set -euo pipefail
 
-HOST="103.232.95.102"
+HOST="${LOCALLINK_CLOUD_HOST:-}"   # 必须显式指定：仓库里不再硬编码真实公网地址
+                                  # 用法：--host 1.2.3.4 或 LOCALLINK_CLOUD_HOST=1.2.3.4
 USER_NAME="root"
 PORT="22"
 REMOTE_DIR="~/primary/projects/locallink"
@@ -41,6 +42,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "${HOST}" ]]; then
+  echo "❌ 请用 --host <服务器地址> 或环境变量 LOCALLINK_CLOUD_HOST=... 指定目标服务器" >&2
+  echo "   例：bash deploy/deploy-cloudcone.sh --host 198.51.100.7 --apply" >&2
+  exit 1
+fi
+
 BASE_URL="${PUBLIC_URL_OVERRIDE:-https://${HOST}:8100}"
 # 证书 SAN 必须用真实公网地址（SSH 别名如 hnode 不是 IP，openssl 会拒绝）
 PUBLIC_HOST="${BASE_URL#*://}"
@@ -57,7 +64,7 @@ echo " 部署目录 : ${REMOTE_DIR}"
 echo " 对外地址 : ${BASE_URL}"
 echo "=============================================================="
 
-if [[ "${HOST}" == "192.168.11.15" ]]; then
+if [[ "${HOST}" == "192.168.1.100" ]]; then
   echo "❌ 目标是公司内网服务器，本脚本仅用于个人公网服务器（cloudcone）。已中止。"
   exit 1
 fi
@@ -97,14 +104,14 @@ cleanup_local() {
 trap cleanup_local EXIT
 
 echo "==> [1/5] 同步代码"
-# agent/bin/LocalLinkAgent.exe 被 .gitignore 忽略、又不在其他同步目录里：
+# agent/bin/AnyDoorAgent.exe 被 .gitignore 忽略、又不在其他同步目录里：
 # 漏拷它会让网页在线安装在 [3/6] 直接吃 404（2026-12-08 实障）。这里显式带上。
 "${SSH_CMD[@]}" "mkdir -p ${REMOTE_DIR}/server ${REMOTE_DIR}/web ${REMOTE_DIR}/skills ${REMOTE_DIR}/agent-node ${REMOTE_DIR}/deploy ${REMOTE_DIR}/agent/bin"
-if [ -f ./agent/bin/LocalLinkAgent.exe ]; then
-  "${SCP_CMD[@]}" ./agent/bin/LocalLinkAgent.exe "${USER_NAME}@${HOST}:${REMOTE_DIR}/agent/bin/LocalLinkAgent.exe"
+if [ -f ./agent/bin/AnyDoorAgent.exe ]; then
+  "${SCP_CMD[@]}" ./agent/bin/AnyDoorAgent.exe "${USER_NAME}@${HOST}:${REMOTE_DIR}/agent/bin/AnyDoorAgent.exe"
   echo "    agent.exe 已同步（网页在线安装需要它）"
 else
-  echo "    ⚠️ 本机缺 agent/bin/LocalLinkAgent.exe：部署后网页在线安装会在下载 agent.exe 时 404"
+  echo "    ⚠️ 本机缺 agent/bin/AnyDoorAgent.exe：部署后网页在线安装会在下载 agent.exe 时 404"
   echo "       先在本机构建：powershell -File agent/build.ps1"
 fi
 if command -v rsync >/dev/null 2>&1; then

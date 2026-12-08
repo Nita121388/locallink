@@ -48,6 +48,24 @@ export function loadConfig(configPathArg) {
     transferTokenTtlSec: Number(raw.transferTokenTtlSec || 1800),
     apiTokens: Array.isArray(raw.apiTokens) ? raw.apiTokens : [],
     devices: Array.isArray(raw.devices) ? raw.devices : [],
+    // 设备授权（Grant，设计 docs/design/2026-12-08-设备授权-grant.md）
+    // 缺省为空数组 / auto：旧 config.json 不写这两项也能跑，且 lan、personal 行为与今天一致
+    grants: Array.isArray(raw.grants) ? raw.grants : [],
+    grantPolicy: {
+      // auto   = lan 生效、personal 维持现状（推荐，零回归）
+      // always = 所有模式都强制校验；never = 完全关闭（排障/回退）
+      enforce: ['auto', 'always', 'never'].includes(raw.grantPolicy?.enforce)
+        ? raw.grantPolicy.enforce
+        : 'auto',
+      defaultDays: Number(raw.grantPolicy?.defaultDays || 7),
+      maxDays: Number(raw.grantPolicy?.maxDays || 90),
+      requestTtlSec: Number(raw.grantPolicy?.requestTtlSec || 3600),
+      // 被拒后的冷却：防止 agent 循环申请骚扰审批人
+      rejectCooldownSec:
+        Number(raw.grantPolicy?.rejectCooldownSec) >= 0 ? Number(raw.grantPolicy.rejectCooldownSec) : 600,
+      // 是否连 exec 也要求授权。默认 false —— 现状的闸门是目标机 presence，改变它会破坏「目标机自己开门」
+      execRequiresGrant: raw.grantPolicy?.execRequiresGrant === true,
+    },
     // 去账号化（设计 07）：账号体系已移除；旧 config.json 残留的 users/admin 字段直接忽略
     users: [],
     auth: raw.auth && typeof raw.auth === 'object' ? raw.auth : {},

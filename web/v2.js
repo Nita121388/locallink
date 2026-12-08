@@ -678,6 +678,51 @@ function normalizeOrigin(url) {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function _defaultPort(u) {
+  return u.port || (u.protocol === 'https:' ? '443' : '80');
+}
+
+/**
+ * 判断两个 origin 是不是「同一个设备网」。
+ *
+ * 2026-12-08 修复：以前是字符串全等比较，于是同一台服务端用两种入口访问时会被
+ * 当成两个网——例如服务端 publicBaseUrl=https://192.168.1.108:8100，
+ * 浏览器却从 https://127.0.0.1:8100 打开，左上角就冒出一个毫无意义的
+ * 「🏢 去 192.168.1.108:8100 ↗」按钮（点过去还是同一个服务端）。
+ *
+ * 判据：端口相同，且其中一方是本机回环地址 → 视为同一个部署的不同入口。
+ * 真正不同的设备网（公网 103.x、别人的服务器）端口或回环条件不满足，仍会显示。
+ */
+export function sameNetOrigin(a, b) {
+  const na = normalizeOrigin(a);
+  const nb = normalizeOrigin(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  // 首选判据：agent 自报的 baseUrl 是否就是「当前这个服务端」
+  const pub = normalizeOrigin(store.state.serverInfo?.publicBaseUrl);
+  if (pub) {
+    if (na === pub) return true;
+    // 当前页就是服务端本机（live === publicBaseUrl），而 agent 用回环地址写的 baseUrl
+    try {
+      if (nb === pub && LOOPBACK_HOSTS.has(new URL(na).hostname)) return true;
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+  // 兜底（旧服务端没有 publicBaseUrl）：同端口 + 一方是本机回环
+  try {
+    const ua = new URL(na);
+    const ub = new URL(nb);
+    if (_defaultPort(ua) !== _defaultPort(ub)) return false;
+    return LOOPBACK_HOSTS.has(ua.hostname) || LOOPBACK_HOSTS.has(ub.hostname);
+  } catch {
+    return false;
+  }
+}
+
 const PRIVATE_HOST_RE = /^(localhost|127\.\d|10\.\d|192\.168\.\d|172\.(1[6-9]|2\d|3[01])\.\d|\[?::1\]?)/i;
 function isPrivateOrigin(origin) {
   try {
@@ -740,7 +785,7 @@ export function joinedNets() {
   }
   const live = normalizeOrigin(location.origin);
   return [...map.values()].sort((a, b) =>
-    a.origin === live ? -1 : b.origin === live ? 1 : a.origin.localeCompare(b.origin)
+    sameNetOrigin(a.origin, live) ? -1 : sameNetOrigin(b.origin, live) ? 1 : a.origin.localeCompare(b.origin)
   );
 }
 
@@ -841,12 +886,12 @@ function mountEnvBox() {
   const render = () => {
     const live = normalizeOrigin(location.origin);
     const nets = joinedNets();
-    const others = nets.filter((n) => n.origin !== live);
+    const others = nets.filter((n) => !sameNetOrigin(n.origin, live));
     host.innerHTML = '';
 
     if (!nets.length || !others.length) {
       host.classList.add('hidden');
-      if (env && env !== live) setEnv(live, { silent: true });
+      if (env && !sameNetOrigin(env, live)) setEnv(live, { silent: true });
       renderMobileEnvSelect();
       return;
     }
@@ -876,7 +921,7 @@ function mountEnvBox() {
     for (const net of nets) {
       const { icon, label } = netDisplay(net.origin);
       const opt = el('option', { value: net.origin, text: `${icon} ${label}` });
-      if (net.origin === current) opt.selected = true;
+      if (sameNetOrigin(net.origin, current)) opt.selected = true;
       select.append(opt);
     }
     select.onchange = () => setEnv(select.value);

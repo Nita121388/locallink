@@ -2,7 +2,7 @@
 set -euo pipefail
 
 OUT_DIR="${1:-../server/certs}"
-SERVER_IP="${2:-192.168.11.15}"
+SERVER_IP="${2:-192.168.1.100}"
 
 mkdir -p "$OUT_DIR"
 

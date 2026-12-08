@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace LocalLinkAgent
+namespace AnyDoorAgent
 {
     /// <summary>
     /// 仪器身份记（identity.json）—— 身份跨重新部署稳定。
@@ -13,16 +13,39 @@ namespace LocalLinkAgent
     /// 服务端于是把同一台仪器当新机器（聊天、传输、拉黑、头像全部断开）。
     /// 把 deviceId + deviceToken 存到机器级位置（不在安装目录里），重装后自动复用。
     ///
-    /// 位置：%ProgramData%\LocalLink\identity.json（安装目录被删也不受影响）
+    /// 位置：%ProgramData%\AnyDoor\identity.json（安装目录被删也不受影响）
     /// 结构：{ "version": 1, "profiles": { "default": { deviceId, deviceToken, baseUrl } } }
     /// </summary>
     public static class IdentityStore
     {
+        /// <summary>
+        /// 身份记路径。2026-12-08 起用 %ProgramData%\AnyDoor；
+        /// 升级场景下旧路径 %ProgramData%\LocalLink\identity.json 仍会被读取
+        /// （见 LoadBook 调用方），避免同一台仪器被当成新机器。
+        /// </summary>
         public static string DefaultPath()
         {
             string baseDir = Environment.GetEnvironmentVariable("ProgramData");
             if (string.IsNullOrEmpty(baseDir)) baseDir = @"C:\ProgramData";
+            return Path.Combine(baseDir, "AnyDoor", "identity.json");
+        }
+
+        /// <summary>升级兼容：旧版把身份记放在 LocalLink 目录下。</summary>
+        public static string LegacyPath()
+        {
+            string baseDir = Environment.GetEnvironmentVariable("ProgramData");
+            if (string.IsNullOrEmpty(baseDir)) baseDir = @"C:\ProgramData";
             return Path.Combine(baseDir, "LocalLink", "identity.json");
+        }
+
+        /// <summary>优先新路径；新路径没有而旧路径有时，读旧路径（不迁移，只复用）。</summary>
+        public static string ResolveReadablePath()
+        {
+            string next = DefaultPath();
+            if (File.Exists(next)) return next;
+            string legacy = LegacyPath();
+            if (File.Exists(legacy)) return legacy;
+            return next;
         }
 
         public static Dictionary<string, object> LoadBook(string file)

@@ -8,7 +8,7 @@
  *
  * 用法（端口要与真 Agent 避开，页面默认只探 8137-8146）：
  *   node scripts/dev-identity.mjs --port 8137 --profile personal --base-url https://my-cloud.example.com
- *   node scripts/dev-identity.mjs --port 8138 --profile work     --base-url https://192.168.11.15:8100
+ *   node scripts/dev-identity.mjs --port 8138 --profile work     --base-url https://192.168.1.100:8100
  *
  * 起两个（两个端口）就等价于「这台机器加入了两个网」→ 个人页出现下拉框；
  * 只起一个、且 base-url 就是当前正在看的那个地址 → 入口整块隐藏（没有别的网可去）。
