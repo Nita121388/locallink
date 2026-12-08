@@ -1,7 +1,7 @@
 name: build-agent-windows
 
 # 为什么单独一个 workflow：
-# LocalLinkAgent.exe 是 C# (.NET Framework 4.x) 编译产物，只能在 Windows 上生成，
+# AnyDoorAgent.exe 是 C# (.NET Framework 4.x) 编译产物，只能在 Windows 上生成，
 # 而且不进 git（见 .gitignore 的 agent/bin/）。没有它，Windows 端「加入设备」永远返回
 # 503 E_NO_AGENT。这里把「编译 → 校验 → 产出可下载 artifact / Release 附件」固化下来，
 # 自部署时用 deploy/fetch-agent-exe.sh 一条命令拉取。
@@ -34,14 +34,14 @@ jobs:
           if (-not (Test-Path $csc)) { throw "runner 上没有 csc.exe，无法编译 .NET Framework" }
           & $csc /? 2>&1 | Select-Object -First 1
 
-      - name: 编译 LocalLinkAgent.exe
+      - name: 编译 AnyDoorAgent.exe
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\agent\build.ps1
 
       - name: 校验产物
         shell: pwsh
         run: |
-          $exe = "agent\bin\LocalLinkAgent.exe"
+          $exe = "agent\bin\AnyDoorAgent.exe"
           if (-not (Test-Path $exe)) { throw "编译没有产出 $exe" }
           $len = (Get-Item $exe).Length
           if ($len -lt 10000) { throw "产物异常偏小：$len bytes" }
@@ -53,8 +53,8 @@ jobs:
       - name: 上传 artifact（每次构建都可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: LocalLinkAgent-exe
-          path: agent/bin/LocalLinkAgent.exe
+          name: AnyDoorAgent-exe
+          path: agent/bin/AnyDoorAgent.exe
           if-no-files-found: error
           retention-days: 90
 
@@ -62,9 +62,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: agent/bin/LocalLinkAgent.exe
+          files: agent/bin/AnyDoorAgent.exe
           body: |
-            Windows 被控端：`LocalLinkAgent.exe`
+            Windows 被控端：`AnyDoorAgent.exe`
 
             SHA256: `${{ env.AGENT_EXE_SHA256 }}`
 

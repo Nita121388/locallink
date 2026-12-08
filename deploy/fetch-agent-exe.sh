@@ -51,7 +51,7 @@ if [[ "${MODE}" == "ci" ]]; then
   [[ -n "${RUN_ID}" ]] || { echo "没找到成功的构建记录" >&2; exit 1; }
   echo "    run: ${RUN_ID}"
   TMP="$(mktemp -d)"
-  gh run download "${RUN_ID}" --repo "${REPO_SLUG}" --name LocalLinkAgent-exe --dir "${TMP}"
+  gh run download "${RUN_ID}" --repo "${REPO_SLUG}" --name AnyDoorAgent-exe --dir "${TMP}"
   FOUND="$(find "${TMP}" -name '*.exe' | head -1)"
   [[ -n "${FOUND}" ]] || { echo "artifact 里没有 exe" >&2; rm -rf "${TMP}"; exit 1; }
   mv "${FOUND}" "${DEST_DIR}/${EXE_NAME}"
