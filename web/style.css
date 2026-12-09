@@ -1540,3 +1540,42 @@ body.v2-mobile .ver-badge { display: none; }
 }
 .modal-foot-split { justify-content: space-between; align-items: center; gap: 10px; }
 .modal-foot-actions { display: inline-flex; gap: 8px; margin-left: auto; }
+
+/* ---------------- 设备授权（Grant）胶囊与弹窗（设计 2026-12-08 §8） ---------------- */
+.grant-capsule { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grant-capsule.hidden { display: none; }
+.grant-form-block { display: flex; flex-direction: column; gap: 8px; }
+.grant-pending-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 4px; }
+.grant-req-card {
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg-subtle);
+}
+.grant-req-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.grant-req-card-title { font-weight: 700; }
+.grant-req-card-meta { line-height: 1.5; }
+.grant-req-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grant-code6 {
+  font-size: 22px; font-weight: 700; letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums; color: var(--text-primary);
+}
+.grant-days-select { width: auto; min-width: 84px; }
+#grant-manage-overlay .notion-table-wrap { max-height: 240px; overflow-y: auto; }
+@media (max-width: 767px) {
+  .grant-capsule { flex-wrap: wrap; }
+  .grant-code6 { font-size: 20px; }
+}
+
+/* 授权管理表格：modal 内不横向溢出（notion-table 全局 min-width:720px 是给文件列表的） */
+#grant-manage-overlay table.notion-table { min-width: 0; }
+#grant-manage-overlay .notion-table th,
+#grant-manage-overlay .notion-table td { padding: 8px 8px; overflow: hidden; text-overflow: ellipsis; }
+#grant-manage-overlay .notion-table th:nth-child(1),
+#grant-manage-overlay .notion-table td:nth-child(1) { width: 22%; }
+#grant-manage-overlay .notion-table th:nth-child(2),
+#grant-manage-overlay .notion-table td:nth-child(2) { width: 22%; }
+#grant-manage-overlay .notion-table th:nth-child(3),
+#grant-manage-overlay .notion-table td:nth-child(3) { width: 18%; }
+#grant-manage-overlay .notion-table th:nth-child(4),
+#grant-manage-overlay .notion-table td:nth-child(4) { width: 26%; }
+#grant-manage-overlay .notion-table th:nth-child(5),
+#grant-manage-overlay .notion-table td:nth-child(5) { width: 12%; }

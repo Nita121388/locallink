@@ -21,6 +21,8 @@
     <div class="topbar-right">
       <span id="sse-status" class="sse-dot offline" role="status" aria-live="polite" title="未连接" aria-label="连接状态：未连接"></span>
       <span id="auth-badge" class="identity-pill hidden" title=""></span>
+      <!-- 我发起的授权申请还在等审批（设计 §8.4）：点击跳到目标设备 -->
+      <button id="grant-pending-bell" class="btn-icon-text hidden" title="我发起的授权申请还在等审批"><span class="btn-ico">⏳</span><span class="btn-label">授权</span><span id="grant-pending-badge" class="red-badge hidden">0</span></button>
       <!-- v2-personal:begin -->
       <button id="v2-approval-bell" class="btn-icon-text hidden" title="待审批的新设备"><span class="btn-ico">🔔</span><span class="btn-label">审批</span><span id="v2-approval-badge" class="red-badge hidden">0</span></button>
       <!-- v2-personal:end -->
@@ -52,6 +54,15 @@
             <button id="btn-device-storage-menu" class="settings-item hidden" type="button">
               <span class="settings-item-title">💾 存储占用</span>
               <span class="settings-item-sub">这台电脑与服务器的已用空间</span>
+            </button>
+            <!-- 设备授权（Grant）：管理员审批面板 / 本机「谁能操作我」（设计 2026-12-08 §8.2/§8.3） -->
+            <button id="btn-grant-manage" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🎫 授权管理</span>
+              <span class="settings-item-sub">审批跨设备操作申请 · 吊销已发的授权</span>
+            </button>
+            <button id="btn-grant-incoming" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🔒 谁能操作我</span>
+              <span class="settings-item-sub">查看并吊销被允许操作本机的设备</span>
             </button>
             <button id="btn-clear-device" class="settings-item hidden" type="button">
               <span class="settings-item-title">🧹 清空这台设备的记录</span>
@@ -160,6 +171,8 @@
             <!-- v2-personal:begin -->
             <button id="v2-wake-btn" class="btn btn-secondary small hidden" type="button" title="向同网常开设备发唤醒包">⚡ 一键唤醒</button>
             <!-- v2-personal:end -->
+            <!-- 设备授权胶囊：无授权(申请按钮) / 待审批 / 已授权（设计 2026-12-08-设备授权-grant.md §8.1） -->
+            <div id="grant-capsule" class="grant-capsule hidden"></div>
             <div id="view-switch"></div>
             <div id="trust-switch" class="hidden" title="全信任：在这台设备上执行命令不再确认（仅影响你这边，不会越过对方的接单状态）"></div>
             <div id="presence-switch" class="hidden"></div>
@@ -331,7 +344,9 @@
 <!-- 移动端底部 4 Tab + 抽屉（P6，仅 <=768px 显示） -->
 <div id="v2-m-sheets" class="v2-m-sheets">
   <section id="v2-m-approve" class="v2-m-sheet v2-sheet-approve">
-    <h3>🔔 待审批的新设备</h3>
+    <h3>🔔 待审批</h3>
+    <!-- 操作授权申请（grant）与新设备敲门（pair）两类待办合并展示（设计 §15.9） -->
+    <div id="v2-grant-approve-list"></div>
     <div id="v2-approve-list"></div>
   </section>
   <section id="v2-m-me" class="v2-m-sheet v2-sheet-me">
@@ -628,6 +643,117 @@
     <div class="modal-foot">
       <button id="btn-picker-cancel" class="btn btn-secondary small" type="button">取消</button>
       <button id="btn-picker-select" class="btn btn-primary small" type="button" disabled>✅ 选择当前目录</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 8：申请操作授权（设计 §8.1） -->
+<div id="grant-request-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grant-request-title">
+  <div class="modal sm">
+    <div class="modal-head">
+      <span id="grant-request-title" class="modal-title">🎫 申请操作这台设备</span>
+      <button id="btn-grant-req-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="grant-req-target" class="muted small-text" style="margin:0;"></p>
+      <div class="grant-form-block">
+        <div class="check-title">需要哪些操作：</div>
+        <label class="check-row"><input id="gr-scope-read" type="checkbox" checked /><div><strong>读取文件</strong><div class="check-sub">浏览与下载这台设备共享目录里的文件</div></div></label>
+        <label class="check-row"><input id="gr-scope-transfer" type="checkbox" /><div><strong>传文件</strong><div class="check-sub">向这台设备发送文件</div></div></label>
+        <label class="check-row"><input id="gr-scope-exec" type="checkbox" /><div><strong>执行命令</strong><div class="check-sub">远程执行命令（还需对方打开「允许远程」）</div></div></label>
+      </div>
+      <div class="grant-form-block">
+        <label class="check-title" for="gr-days">要多久：</label>
+        <select id="gr-days" class="input">
+          <option value="1">1 天</option>
+          <option value="3">3 天</option>
+          <option value="7" selected>7 天</option>
+          <option value="30">30 天</option>
+          <option value="custom">自定义天数…</option>
+        </select>
+        <input id="gr-days-custom" class="input hidden" type="number" min="1" max="90" value="1" aria-label="自定义天数" />
+      </div>
+      <div class="grant-form-block">
+        <label class="check-title" for="gr-reason">申请理由（审批人需要知道你要做什么）：</label>
+        <input id="gr-reason" class="input" type="text" maxlength="200" placeholder="例如：跑回归脚本、取日志" data-autofocus />
+      </div>
+      <div id="gr-status" class="ssh-status hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-grant-req-cancel" class="btn btn-secondary small" type="button">取消</button>
+      <button id="btn-grant-req-send" class="btn btn-primary small" type="button">发送申请</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 9：管理员授权管理面板（设计 §8.2） -->
+<div id="grant-manage-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grant-manage-title">
+  <div class="modal modal-card grant-manage">
+    <div class="modal-head">
+      <span id="grant-manage-title" class="modal-title">🎫 授权管理</span>
+      <button id="btn-grant-manage-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="grant-pending-block" class="hidden">
+        <div class="check-title">⏳ 待审批的申请</div>
+        <div id="grant-pending-list" class="grant-pending-list"></div>
+      </div>
+      <div class="db-tabs" id="grant-filter-tabs" role="tablist" aria-label="授权筛选">
+        <button class="db-tab active" data-gfilter="active" type="button">进行中</button>
+        <button class="db-tab" data-gfilter="expired" type="button">已过期</button>
+        <button class="db-tab" data-gfilter="revoked" type="button">已吊销</button>
+        <button class="db-tab" data-gfilter="all" type="button">全部</button>
+      </div>
+      <div class="notion-table-wrap">
+        <table class="notion-table">
+          <thead>
+            <tr><th>被授权方</th><th>目标设备</th><th>动作</th><th>到期 / 状态</th><th style="width:86px">操作</th></tr>
+          </thead>
+          <tbody id="grant-table-body"></tbody>
+        </table>
+      </div>
+      <div id="grant-empty-hint" class="muted small-text hidden" style="margin:0;">当前没有任何操作授权</div>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-grant-manage-refresh" class="btn btn-secondary small" type="button">↻ 刷新</button>
+      <button id="btn-grant-manage-done" class="btn btn-primary small" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 10：本机「谁能操作我」（设计 §8.3） -->
+<div id="grant-incoming-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grant-incoming-title">
+  <div class="modal modal-card">
+    <div class="modal-head">
+      <span id="grant-incoming-title" class="modal-title">🔒 谁能操作我</span>
+      <button id="btn-grant-incoming-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="muted small-text" style="margin:0;">这些设备目前被允许操作本机。<strong>这不代表它们现在就能执行命令</strong>——执行还需要你在这里打开「允许远程」。</p>
+      <div id="grant-incoming-list" class="grant-pending-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-grant-incoming-refresh" class="btn btn-secondary small" type="button">↻ 刷新</button>
+      <button id="btn-grant-incoming-done" class="btn btn-primary small" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 11：拒绝授权申请（必须填理由，设计 §15.8 A6） -->
+<div id="grant-reject-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grant-reject-title">
+  <div class="modal sm">
+    <div class="modal-head">
+      <span id="grant-reject-title" class="modal-title">❌ 拒绝这条授权申请</span>
+      <button id="btn-grant-rej-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="grant-reject-info" class="stat-card"></div>
+      <label class="check-title" for="grant-reject-note">拒绝理由（必填，申请方能看到）：</label>
+      <input id="grant-reject-note" class="input" type="text" maxlength="200" placeholder="例如：现在不需要，下周再说" data-autofocus />
+    </div>
+    <div class="modal-foot">
+      <button id="btn-grant-rej-cancel" class="btn btn-secondary small" type="button">取消</button>
+      <button id="btn-grant-rej-ok" class="btn btn-danger-solid small" type="button">拒绝</button>
     </div>
   </div>
 </div>

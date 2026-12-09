@@ -1057,30 +1057,49 @@ const fmtSize = (n) => {
 };
 
 // ================================================================ 实时审批（P2）
+// 两个待办源（设计 2026-12-08-设备授权-grant.md §15.9）：
+//   1. 新设备敲门（pair.request，已有）
+//   2. 操作授权申请（grant.request，新增）——同一待办列表合并展示，手机上只做「批 / 不批」
+
+const GRANT_SCOPE_NAMES = { read: '读取', transfer: '传文件', exec: '执行' };
+const scopeNames = (scopes) => (scopes || []).map((s) => GRANT_SCOPE_NAMES[s] || s).join(' · ') || '（无）';
 
 let pendingRequests = [];
+let grantReqs = [];
 let pendingPollTimer = null;
 
 async function refreshPending({ quiet = true } = {}) {
   if (!isPersonal() || !isOwner()) return;
-  try {
-    const data = await ctx.api('/api/pair/pending');
-    pendingRequests = data.requests || [];
-    renderApprovalUi();
-  } catch {
-    // 未授权/网络失败：静默
-  }
+  const jobs = [
+    ctx
+      .api('/api/pair/pending')
+      .then((data) => {
+        pendingRequests = data.requests || [];
+      })
+      .catch(() => {}),
+    ctx
+      .api('/api/grants?status=all')
+      .then((res) => {
+        grantReqs = res?.data?.requests || res?.requests || [];
+      })
+      .catch(() => {
+        grantReqs = [];
+      }),
+  ];
+  await Promise.allSettled(jobs);
+  renderApprovalUi();
 }
 
 function renderApprovalUi() {
   const strip = $('v2-approval-strip');
+  const total = pendingRequests.length + grantReqs.length;
   const badge = $('v2-approval-badge');
   const bell = $('v2-approval-bell');
   bell?.classList.toggle('hidden', !isPersonal());
-  badge?.classList.toggle('hidden', !pendingRequests.length);
-  if (badge) badge.textContent = String(pendingRequests.length);
+  badge?.classList.toggle('hidden', total === 0);
+  if (badge) badge.textContent = String(total);
   const mobileBadge = $('v2-approve-badge');
-  if (mobileBadge) mobileBadge.classList.toggle('visible', !!pendingRequests.length);
+  if (mobileBadge) mobileBadge.classList.toggle('visible', total > 0);
 
   strip.innerHTML = '';
   strip.classList.toggle(
@@ -1121,17 +1140,38 @@ async function decide(req, action) {
   }
 }
 
-/** 手机端审批 Tab 内容 */
+/** 手机端审批 Tab 内容：新设备敲门 + 操作授权申请两类待办合并（§15.9） */
 function renderMobileApprovals() {
-  const box = $('v2-approve-list');
+  const gbox = $('v2-grant-approve-list');
+  const box = $('v2-approve-list');  if (gbox) {
+    gbox.innerHTML = '';
+    if (grantReqs.length) {
+      gbox.append(el('div', { class: 'muted small-text', style: 'padding:0 12px 8px;', text: '🎫 操作授权申请' }));
+    }
+    for (const req of grantReqs) {
+      const card = el('div', { class: 'approve-card' });
+      card.append(
+        el('div', { class: 'approve-card-title', text: `${req.granteeLabel} → ${req.targetLabel}` }),
+        el('div', { class: 'approve-card-sub', text: `${scopeNames(req.scopes)} · 申请 ${req.days} 天${req.reason ? ` · ${req.reason}` : ''}` }),
+        el('div', { class: 'approve-card-code mono-text', text: formatCode(req.code6) }),
+        el('div', { class: 'approve-card-actions' },
+          el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝', onclick: () => decideGrantReq(req, 'reject') }),
+          el('button', { class: 'btn btn-success', text: '✅ 批准', onclick: () => decideGrantReq(req, 'approve') }))
+      );
+      gbox.append(card);
+    }
+  }
   if (!box) return;
   box.innerHTML = '';
-  if (!pendingRequests.length) {
+  if (!pendingRequests.length && !grantReqs.length) {
     box.append(
       el('div', { class: 'muted small-text pad', text: '没有待审批的新设备' }),
-      el('div', { class: 'muted small-text', style: 'padding:0 12px 12px;', text: '新设备在门禁页点「申请加入」后会实时出现在这里，顶栏 🔔 也会亮红点。' })
+      el('div', { class: 'muted small-text', style: 'padding:0 12px 12px;', text: '新设备在门禁页点「申请加入」、或 Agent 发起操作授权申请后，会实时出现在这里，顶栏 🔔 也会亮红点。' })
     );
     return;
+  }
+  if (pendingRequests.length) {
+    box.append(el('div', { class: 'muted small-text', style: 'padding:0 12px 8px;', text: '🔔 新设备敲门' }));
   }
   for (const req of pendingRequests) {
     const card = el('div', { class: 'approve-card' });
@@ -1145,6 +1185,25 @@ function renderMobileApprovals() {
     );
     box.append(card);
   }
+}
+
+/** 手机上只做「批 / 不批」（§15.9：不显示改天数，快速决策） */
+async function decideGrantReq(req, action) {
+  let note = '';
+  if (action === 'reject') {
+    note = (window.prompt(`拒绝「${req.granteeLabel} → ${req.targetLabel}」的理由（必填，对方能看到）：`) || '').trim();
+    if (!note) return; // 取消/空理由：不处理，留在待办里
+  }
+  try {
+    await ctx.api(`/api/grants/${encodeURIComponent(req.requestId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(action === 'approve' ? { action, days: req.days } : { action, note }),
+    });
+    ctx.toast(action === 'approve' ? `已批准「${req.granteeLabel} → ${req.targetLabel}」的授权（${req.days} 天）` : `已拒绝「${req.granteeLabel}」的授权申请`, 'info');
+  } catch (err) {
+    ctx.toast(friendlyError(action === 'approve' ? '批准授权' : '拒绝授权', err), 'error');
+  }
+  refreshPending();
 }
 
 // ================================================================ 接入新设备弹窗（P3）
@@ -1367,6 +1426,12 @@ export function handleSseEvent(name, payload) {
       ctx.toast(`🔔 新设备 ${payload.deviceName} 敲门，确认码 ${formatCode(payload.code6)}`, 'info');
     }
   }
+  if (name === 'grant.request' || name === 'grant.decided' || name === 'grant.revoked') {
+    refreshPending();
+    if (name === 'grant.request' && payload?.targetLabel) {
+      ctx.toast(`🎫 ${payload.granteeLabel || '某设备'} 申请操作「${payload.targetLabel}」，待审批`, 'info');
+    }
+  }
   if (name === 'device.wake') {
     if (payload.status === 'online') ctx.toast('⚡ 设备已唤醒并上线', 'info');
     else if (payload.status === 'waking') ctx.toast('⚡ 唤醒包已发送…', 'info');
@@ -1375,6 +1440,11 @@ export function handleSseEvent(name, payload) {
     ctx.refreshDevices?.();
   }
 }
+
+// app.js 转发的授权事件（document 事件，避免反向依赖）：徽标与待办列表实时更新
+document.addEventListener('locallink:grants', () => {
+  if (isPersonal() && isOwner()) refreshPending();
+});
 
 // ================================================================ 移动端（P6）
 

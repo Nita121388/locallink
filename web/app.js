@@ -100,10 +100,10 @@ function classifyError(err) {
   if (/\b401\b|会话已失效|unauthorized/i.test(m)) return { reason: '登录状态已过期', next: '刷新页面即可恢复' };
   // 设备授权（Grant）：跨设备敏感操作现在会返回 E_NO_GRANT / E_EXPIRED / E_REVOKED 三种
   if (code === 'E_NO_GRANT' || /需要先向管理员申请|授权不含/.test(m)) {
-    return { reason: '你对这台设备还没有操作授权', next: '向管理员申请（CLI 可执行 ll.mjs grant request）' };
+    return { reason: '你对这台设备还没有操作授权', next: '点设备头部的「🎫 申请操作这台设备」向管理员申请' };
   }
-  if (code === 'E_EXPIRED') return { reason: '你对这台设备的授权已到期', next: '重新申请一次授权' };
-  if (code === 'E_REVOKED') return { reason: '你对这台设备的授权已被吊销', next: '如仍需要，请联系管理员重新授权' };
+  if (code === 'E_EXPIRED') return { reason: '你对这台设备的授权已到期', next: '点设备头部的「🎫 申请操作这台设备」重新申请' };
+  if (code === 'E_REVOKED') return { reason: '你对这台设备的授权已被吊销', next: '如仍需要，可点设备头部重新申请或联系管理员' };
   if (/本机身份只能操作本机设备/.test(m)) return { reason: '本机身份只能看自己这台设备', next: '切回本机设备，或到 ⚙️ 里认证管理员后再看其他设备' };
   if (/\b403\b|权限|forbidden/i.test(m)) return { reason: '当前身份没有权限', next: '需要管理员身份时可在 ⚙️ 里认证' };
   if (/离线|offline|不在线|未上线/.test(m)) return { reason: '对方设备离线', next: '等它上线后再试' };
@@ -536,6 +536,10 @@ function renderSettingsMenu() {
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
+  // 设备授权入口（设计 §8.2/§8.3）：「授权管理」给管理员/主人；「谁能操作我」给本机主人
+  const canManageGrants = isAdmin || v2.isOwner();
+  $('btn-grant-manage').classList.toggle('hidden', !canManageGrants);
+  $('btn-grant-incoming').classList.toggle('hidden', !me.deviceId);
   // 安装目录（下次装本机组件用；与「让这台电脑收发」弹窗里是同一个本机设置）
   const dirSub = $('settings-install-dir');
   if (dirSub) dirSub.textContent = getInstallDir();
@@ -691,6 +695,8 @@ async function onLoggedIn(me) {
   ]);
   connectSse();
   renderAll();
+  // 设备授权：拉一次本机视角列表（三态胶囊 / ⏳ 徽标渲染依赖它）
+  refreshGrants();
   // 右上角版本身份徽标（参考 tabshelf）：数据来自 /api/server/info 的 versionInfo
   mountVersionBadge($('version-badge'), store.state.serverInfo?.versionInfo || null);
   // v2 扩展（个人公网模式挂载双环境/审批/接入新设备/移动端；局域网模式仅写公司本机快照）
@@ -783,6 +789,449 @@ async function loadMessages(deviceId) {
   }
 }
 
+// ---------------------------------------------------------------- 设备授权（Grant）UI
+// 设计：docs/design/2026-12-08-设备授权-grant.md §8
+// 三态胶囊（申请 / 待审批 / 已授权）+ 管理员授权管理面板 + 本机「谁能操作我」。
+
+const GRANT_SCOPE_NAMES = { read: '读取', transfer: '传文件', exec: '执行' };
+const grantScopeText = (scopes) =>
+  (scopes || []).map((s) => GRANT_SCOPE_NAMES[s] || s).join(' · ') || '（无）';
+const fmtGrantCode = (code) => String(code || '').replace(/(\d{3})(\d{3})/, '$1 $2');
+
+function fmtGrantRemaining(sec) {
+  const n = Number(sec) || 0;
+  if (n <= 0) return '已到期';
+  const days = Math.floor(n / 86400);
+  const hours = Math.floor((n % 86400) / 3600);
+  const mins = Math.floor((n % 3600) / 60);
+  if (days > 0) return `${days} 天${hours > 0 ? ` ${hours} 小时` : ''}`;
+  if (hours > 0) return `${hours} 小时${mins > 0 ? ` ${mins} 分钟` : ''}`;
+  return `${Math.max(1, mins)} 分钟`;
+}
+
+let grantSelf = null; // GET /api/grants/self 缓存（本机视角）
+let grantRefreshTimer = null;
+let grantReqTarget = null;
+let grantRejectReq = null;
+let grantManageData = null;
+let grantFilter = 'active';
+
+function myGrantDeviceId() {
+  return store.state.me?.deviceId || null;
+}
+
+/** 拉取本机视角的授权列表；没有设备身份时清空 */
+async function refreshGrants() {
+  if (!myGrantDeviceId()) {
+    grantSelf = null;
+    renderGrantCapsule();
+    renderGrantPendingBell();
+    return;
+  }
+  try {
+    const res = await api('/api/grants/self');
+    grantSelf = res?.data || null;
+  } catch {
+    grantSelf = null;
+  }
+  renderGrantCapsule();
+  renderGrantPendingBell();
+}
+
+/** 切设备/收到事件后合并刷新（400ms 防抖，避免连续点击打爆接口） */
+function scheduleRefreshGrants() {
+  clearTimeout(grantRefreshTimer);
+  grantRefreshTimer = setTimeout(() => refreshGrants(), 400);
+}
+
+function grantStateFor(dev) {
+  const me = store.state.me;
+  if (!dev || !grantSelf || !me?.deviceId) return null;
+  if ((grantSelf.enforce || 'auto') === 'off') return null; // 未启用校验：不展示任何授权 UI
+  if (dev.deviceId === me.deviceId || dev.cached) return null;
+  const pending = (grantSelf.pendingMine || []).find((r) => r.targetDeviceId === dev.deviceId) || null;
+  const active =
+    (grantSelf.outgoing || [])
+      .filter((g) => g.targetDeviceId === dev.deviceId && g.active)
+      .sort((a, b) => (b.expiresAt || 0) - (a.expiresAt || 0))[0] || null;
+  return { pending, active };
+}
+
+/** 设备详情页三态胶囊（§8.1）：三种状态互斥渲染，同一时刻只有一个节点 */
+function renderGrantCapsule() {
+  const wrap = $('grant-capsule');
+  if (!wrap) return;
+  const dev = store.selectedDevice();
+  const st = grantStateFor(dev);
+  wrap.innerHTML = '';
+  wrap.classList.toggle('hidden', !st);
+  if (!st) return;
+
+  if (st.pending) {
+    const until = fmtDateTime(st.pending.expiresAt);
+    wrap.append(
+      el('span', {
+        class: 'tag tag-paused',
+        text: '⏳ 等管理员审批',
+        title: `已申请：${grantScopeText(st.pending.scopes)}；申请有效期至 ${until}。审批前不能重复申请。`,
+      })
+    );
+    return;
+  }
+  if (st.active) {
+    const days = Math.max(1, Math.ceil((st.active.remainingSec || 0) / 86400));
+    wrap.append(
+      el('span', {
+        class: 'tag tag-exec',
+        text: `🎫 剩余 ${days} 天`,
+        title: `已授权：${grantScopeText(st.active.scopes)}；${fmtDateTime(st.active.expiresAt)} 到期`,
+      }),
+      el('button', {
+        class: 'btn btn-secondary small',
+        text: '续期',
+        title: '重新发起一次申请（审批人每次都会看到）',
+        onclick: () => openGrantRequest(dev),
+      })
+    );
+    return;
+  }
+  wrap.append(
+    el('button', {
+      class: 'btn btn-secondary small',
+      text: '🎫 申请操作这台设备',
+      title: '跨设备读写/执行需要管理员审批的授权',
+      onclick: () => openGrantRequest(dev),
+    })
+  );
+}
+
+/** 申请方待审批入口（§8.4）：顶栏 ⏳ 徽标，点击跳到目标设备 */
+function renderGrantPendingBell() {
+  const bell = $('grant-pending-bell');
+  const badge = $('grant-pending-badge');
+  if (!bell || !badge) return;
+  const list = grantSelf?.pendingMine || [];
+  bell.classList.toggle('hidden', !list.length);
+  badge.classList.toggle('hidden', !list.length);
+  if (list.length) badge.textContent = String(list.length);
+}
+
+// ---------------------------------------------------------------- 申请弹窗
+
+function syncGrantDaysCustom() {
+  const sel = $('gr-days');
+  const custom = $('gr-days-custom');
+  if (!sel || !custom) return;
+  custom.classList.toggle('hidden', sel.value !== 'custom');
+}
+
+function openGrantRequest(dev) {
+  if (!dev) return;
+  grantReqTarget = dev;
+  $('grant-req-target').textContent = `目标设备：${dev.label || dev.name || dev.deviceId}`;
+  $('gr-scope-read').checked = true;
+  $('gr-scope-transfer').checked = false;
+  $('gr-scope-exec').checked = false;
+  $('gr-days').value = '7';
+  $('gr-days-custom').value = '1';
+  $('gr-reason').value = '';
+  syncGrantDaysCustom();
+  const status = $('gr-status');
+  status.classList.add('hidden');
+  status.textContent = '';
+  openOverlay('grant-request-overlay', { focus: '#gr-reason' });
+}
+
+async function submitGrantRequest() {
+  const dev = grantReqTarget;
+  if (!dev) return;
+  const scopes = ['read', 'transfer', 'exec'].filter((s) => $(`gr-scope-${s}`)?.checked);
+  const sel = $('gr-days');
+  const days = sel.value === 'custom' ? Number($('gr-days-custom').value) : Number(sel.value);
+  const reason = $('gr-reason').value.trim();
+  const status = $('gr-status');
+  const showErr = (msg) => {
+    status.textContent = msg;
+    status.classList.remove('hidden');
+  };
+  if (!scopes.length) return showErr('请至少勾选一种操作。');
+  if (!Number.isFinite(days) || days < 1 || days > 90) return showErr('有效期必须是 1–90 天。');
+  if (!reason) {
+    showErr('请填写申请理由：审批人需要知道你要做什么。');
+    $('gr-reason').focus();
+    return;
+  }
+  const btn = $('btn-grant-req-send');
+  btn.disabled = true;
+  status.classList.add('hidden');
+  try {
+    const res = await api('/api/grants/request', {
+      method: 'POST',
+      body: JSON.stringify({ targetDeviceId: dev.deviceId, scopes, days, reason }),
+    });
+    const data = res?.data || {};
+    closeOverlay('grant-request-overlay');
+    const code = data?.code6 ? `（确认码 ${fmtGrantCode(data.code6)}，请与终端输出核对一致）` : '';
+    toast(`申请已发送，等待管理员审批${code}`, 'info');
+    await refreshGrants();
+  } catch (err) {
+    showErr(friendlyError('发送申请', err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- 管理员授权管理面板（§8.2）
+
+async function openGrantManage() {
+  openOverlay('grant-manage-overlay', { focus: '#btn-grant-manage-done' });
+  await refreshGrantManage();
+}
+
+async function refreshGrantManage() {
+  const overlay = $('grant-manage-overlay');
+  if (!overlay || overlay.classList.contains('hidden')) return;
+  const pendingBox = $('grant-pending-list');
+  try {
+    const res = await api(`/api/grants?status=${encodeURIComponent(grantFilter)}`);
+    grantManageData = res?.data || null;
+  } catch (err) {
+    grantManageData = null;
+  }
+  if (!grantManageData) {
+    pendingBox.innerHTML = '';
+    $('grant-pending-block').classList.add('hidden');
+    $('grant-table-body').innerHTML = '';
+    $('grant-empty-hint').classList.remove('hidden');
+    $('grant-empty-hint').textContent = '加载授权列表失败：请确认当前是管理员/主人身份后刷新。';
+    return;
+  }
+  renderGrantManage();
+}
+
+function renderGrantManage() {
+  const data = grantManageData;
+  if (!data) return;
+  const requests = data.requests || [];
+  const pendingBox = $('grant-pending-list');
+  pendingBox.innerHTML = '';
+  $('grant-pending-block').classList.toggle('hidden', !requests.length);
+
+  for (const req of requests) {
+    const card = el('div', { class: 'grant-req-card' });
+    const head = el('div', { class: 'grant-req-card-head' }, [
+      el('div', { class: 'grant-req-card-title', text: `${req.granteeLabel} → ${req.targetLabel}` }),
+      el('div', { class: 'grant-code6 mono-text', text: fmtGrantCode(req.code6), title: '6 位确认码：须与申请方终端打印的完全一致' }),
+    ]);
+    const meta = el('div', { class: 'grant-req-card-meta muted small-text' }, [
+      `动作：${grantScopeText(req.scopes)}`,
+      ` · 申请 ${req.days} 天`,
+      req.reason ? ` · 理由：${req.reason}` : '',
+    ]);
+    const daysSel = el('select', { class: 'input grant-days-select', 'aria-label': '批准有效期（天）' });
+    for (const d of Array.from(new Set([1, 3, 7, 30, Number(req.days) || 7])).sort((a, b) => a - b)) {
+      const opt = el('option', { value: String(d), text: `${d} 天` });
+      if (d === Number(req.days)) opt.selected = true;
+      daysSel.append(opt);
+    }
+    const actions = el('div', { class: 'grant-req-card-actions' }, [
+      el('span', { class: 'muted small-text', text: '批准后：' }),
+      daysSel,
+      el('span', { class: 'grow' }),
+      el('button', {
+        class: 'btn btn-danger-soft small',
+        text: '❌ 拒绝',
+        onclick: () => openGrantReject(req),
+      }),
+      el('button', {
+        class: 'btn btn-success small',
+        text: '✅ 批准',
+        onclick: () => decideGrant(req, 'approve', Number(daysSel.value)),
+      }),
+    ]);
+    card.append(head, meta, actions);
+    pendingBox.append(card);
+  }
+
+  const body = $('grant-table-body');
+  body.innerHTML = '';
+  const items = data.items || [];
+  const empty = $('grant-empty-hint');
+  empty.classList.toggle('hidden', !!items.length);
+  empty.textContent = '当前没有任何操作授权';
+  for (const g of items) {
+    const statusText =
+      g.status === 'active'
+        ? `剩余 ${fmtGrantRemaining(g.remainingSec)}`
+        : g.status === 'expired'
+          ? '已过期'
+          : '已吊销';
+    const revokeBtn = el('button', {
+      class: 'btn btn-danger-soft small',
+      text: '吊销',
+      title: '吊销后对方下一次操作会立即被拒绝',
+      onclick: () => revokeGrant(g, 'manage'),
+    });
+    if (g.status !== 'active') {
+      revokeBtn.disabled = true;
+      revokeBtn.classList.add('hidden');
+    }
+    body.append(
+      el('tr', {}, [
+        el('td', {}, el('span', { text: g.granteeLabel, title: g.granteeDeviceId })),
+        el('td', {}, el('span', { text: g.targetLabel, title: g.targetDeviceId })),
+        el('td', { text: grantScopeText(g.scopes) }),
+        el('td', {}, el('span', { class: g.status === 'active' ? 'tag tag-exec' : 'tag tag-offline', text: statusText })),
+        el('td', {}, revokeBtn),
+      ])
+    );
+  }
+}
+
+async function decideGrant(req, action, days) {
+  const body = action === 'approve' ? { action, days } : { action };
+  try {
+    await api(`/api/grants/${encodeURIComponent(req.requestId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    toast(`已批准「${req.granteeLabel} → ${req.targetLabel}」的授权（${fmtGrantRemaining(days * 86400)}）`, 'info');
+    await Promise.allSettled([refreshGrantManage(), refreshGrants()]);
+  } catch (err) {
+    toast(friendlyError('批准授权', err), 'error');
+    await refreshGrantManage();
+  }
+}
+
+function openGrantReject(req) {
+  grantRejectReq = req;
+  $('grant-reject-info').textContent = `${req.granteeLabel} → ${req.targetLabel} · ${grantScopeText(req.scopes)} · 理由：${req.reason || '未填写'}`;
+  $('grant-reject-note').value = '';
+  openOverlay('grant-reject-overlay', { focus: '#grant-reject-note' });
+}
+
+async function submitGrantReject() {
+  const req = grantRejectReq;
+  if (!req) return;
+  const note = $('grant-reject-note').value.trim();
+  if (!note) {
+    toast('拒绝时必须填写理由：申请方需要知道原因', 'error');
+    $('grant-reject-note').focus();
+    return;
+  }
+  try {
+    await api(`/api/grants/${encodeURIComponent(req.requestId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reject', note }),
+    });
+    closeOverlay('grant-reject-overlay');
+    toast(`已拒绝「${req.granteeLabel} → ${req.targetLabel}」的申请`, 'info');
+    await Promise.allSettled([refreshGrantManage(), refreshGrants()]);
+  } catch (err) {
+    toast(friendlyError('拒绝授权', err), 'error');
+  }
+}
+
+// ---------------------------------------------------------------- 本机「谁能操作我」（§8.3）
+
+async function openGrantIncoming() {
+  openOverlay('grant-incoming-overlay', { focus: '#btn-grant-incoming-done' });
+  await refreshGrantIncoming();
+}
+
+async function refreshGrantIncoming() {
+  const overlay = $('grant-incoming-overlay');
+  if (!overlay || overlay.classList.contains('hidden')) return;
+  const box = $('grant-incoming-list');
+  try {
+    const res = await api('/api/grants/self');
+    grantSelf = res?.data || null;
+  } catch {
+    grantSelf = null;
+  }
+  box.innerHTML = '';
+  const incoming = (grantSelf?.incoming || []).filter((g) => g.active);
+  if (!incoming.length) {
+    box.append(el('div', { class: 'muted small-text pad', text: '现在没有任何设备被允许操作本机。' }));
+    return;
+  }
+  for (const g of incoming) {
+    box.append(
+      el('div', { class: 'grant-req-card' }, [
+        el('div', { class: 'grant-req-card-head' }, [
+          el('div', { class: 'grant-req-card-title', text: g.granteeLabel }),
+          el('span', { class: 'tag tag-exec', text: `剩余 ${fmtGrantRemaining(g.remainingSec)}` }),
+        ]),
+        el('div', { class: 'grant-req-card-meta muted small-text', text: `可做：${grantScopeText(g.scopes)}${g.reason ? ` · 理由：${g.reason}` : ''}` }),
+        el('div', { class: 'grant-req-card-actions' }, [
+          el('span', { class: 'grow' }),
+          el('button', {
+            class: 'btn btn-danger-soft small',
+            text: '吊销',
+            title: '吊销后对方下一次操作会立即被拒绝',
+            onclick: () => revokeGrant({ ...g, targetLabel: '本机' }, 'incoming'),
+          }),
+        ]),
+      ])
+    );
+  }
+}
+
+async function revokeGrant(g, fromView) {
+  const ok = window.confirm(`确认吊销「${g.granteeLabel} → ${g.targetLabel}」的授权？\n对方下一次操作会立即被拒绝。`);
+  if (!ok) return;
+  try {
+    await api(`/api/grants/${encodeURIComponent(g.grantId)}`, { method: 'DELETE' });
+    toast('已吊销这条授权', 'info');
+    await Promise.allSettled([
+      refreshGrants(),
+      fromView === 'manage' ? refreshGrantManage() : refreshGrantIncoming(),
+    ]);
+  } catch (err) {
+    toast(friendlyError('吊销授权', err), 'error');
+  }
+}
+
+// ---------------------------------------------------------------- 绑定
+
+$('grant-pending-bell').onclick = () => {
+  const first = (grantSelf?.pendingMine || [])[0];
+  if (first) store.selectDevice(first.targetDeviceId);
+};
+$('btn-grant-manage').onclick = () => {
+  closeSettingsMenu();
+  openGrantManage();
+};
+$('btn-grant-incoming').onclick = () => {
+  closeSettingsMenu();
+  openGrantIncoming();
+};
+for (const id of ['grant-request-overlay', 'grant-manage-overlay', 'grant-incoming-overlay', 'grant-reject-overlay']) {
+  $(id)?.addEventListener('click', (ev) => {
+    if (ev.target.id === id) closeOverlay(id);
+  });
+}
+$('btn-grant-req-close').onclick = () => closeOverlay('grant-request-overlay');
+$('btn-grant-req-cancel').onclick = () => closeOverlay('grant-request-overlay');
+$('btn-grant-req-send').onclick = submitGrantRequest;
+$('gr-days').onchange = syncGrantDaysCustom;
+$('btn-grant-manage-close').onclick = () => closeOverlay('grant-manage-overlay');
+$('btn-grant-manage-done').onclick = () => closeOverlay('grant-manage-overlay');
+$('btn-grant-manage-refresh').onclick = () => refreshGrantManage();
+$('grant-filter-tabs').addEventListener('click', (ev) => {
+  const tab = ev.target.closest('[data-gfilter]');
+  if (!tab) return;
+  grantFilter = tab.dataset.gfilter;
+  for (const b of $('grant-filter-tabs').querySelectorAll('[data-gfilter]')) b.classList.toggle('active', b === tab);
+  refreshGrantManage();
+});
+$('btn-grant-incoming-close').onclick = () => closeOverlay('grant-incoming-overlay');
+$('btn-grant-incoming-done').onclick = () => closeOverlay('grant-incoming-overlay');
+$('btn-grant-incoming-refresh').onclick = () => refreshGrantIncoming();
+$('btn-grant-rej-close').onclick = () => closeOverlay('grant-reject-overlay');
+$('btn-grant-rej-cancel').onclick = () => closeOverlay('grant-reject-overlay');
+$('btn-grant-rej-ok').onclick = submitGrantReject;
+
 // ---------------------------------------------------------------- SSE
 
 let es = null;
@@ -817,6 +1266,29 @@ function connectSse() {
         v2.handleSseEvent(evt, JSON.parse(ev.data));
       } catch {
         // 忽略畸形事件
+      }
+    });
+  }
+  // 设备授权（Grant）实时事件：申请 / 审批结果 / 吊销（设计 §6）
+  for (const evt of ['grant.request', 'grant.decided', 'grant.revoked']) {
+    es.addEventListener(evt, (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data);
+      } catch {}
+      scheduleRefreshGrants();
+      if (!$('grant-manage-overlay')?.classList.contains('hidden')) refreshGrantManage();
+      if (!$('grant-incoming-overlay')?.classList.contains('hidden')) refreshGrantIncoming();
+      // 转发给 v2（个人公网模式：移动端审批 Tab 徽标）
+      document.dispatchEvent(new CustomEvent('locallink:grants', { detail: payload }));
+      // 申请方视角的通知：只有结果事件对自己有意义
+      const mine = payload.granteeDeviceId && payload.granteeDeviceId === myGrantDeviceId();
+      if (evt === 'grant.decided' && mine) {
+        if (payload.status === 'approved') toast('你的授权申请已批准', 'info');
+        else if (payload.status === 'rejected') toast(`你的授权申请被拒绝${payload.note ? `：${payload.note}` : ''}`, 'error');
+      }
+      if (evt === 'grant.revoked' && payload.targetDeviceId === myGrantDeviceId()) {
+        toast('一条允许操作本机的授权被吊销了', 'info');
       }
     });
   }
@@ -1466,6 +1938,8 @@ function renderWorkspaceHead() {
 
   // 双端占用胶囊（防抖拉取，访客自动隐藏）
   scheduleDeviceStorageRefresh();
+  // 设备授权胶囊：无授权 / 待审批 / 已授权三态（§8.1）
+  renderGrantCapsule();
   // 换名项依赖当前选中设备，切换设备时同步刷新 ⚙️ 菜单
   renderSettingsMenu();
 }
@@ -2599,6 +3073,28 @@ async function browse(path, pattern) {
     store.state.files = data.data?.entries || [];
     renderBrowse();
   } catch (err) {
+    // 没有操作授权不是「坏了」：渲染空态并指路到设备头部的申请入口，不再弹红色 toast 吓人
+    if (['E_NO_GRANT', 'E_EXPIRED', 'E_REVOKED'].includes(err.code)) {
+      store.state.files = [];
+      renderBrowse();
+      const body = $('file-list-body');
+      if (body && !body.children.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6;
+        td.className = 'muted small-text';
+        td.style.padding = '18px 10px';
+        td.textContent =
+          err.code === 'E_EXPIRED'
+            ? '你对这台设备的授权已到期：点设备头部的「🎫 申请操作这台设备」重新申请。'
+            : err.code === 'E_REVOKED'
+              ? '你对这台设备的授权已被吊销：如仍需要，点设备头部重新申请或联系管理员。'
+              : '还没有操作这台设备的授权：点设备头部的「🎫 申请操作这台设备」向管理员申请。';
+        tr.append(td);
+        body.append(tr);
+      }
+      return;
+    }
     toast(friendlyError('加载文件列表', err), 'error');
   } finally {
     browseLoading = false;
@@ -4207,6 +4703,7 @@ store.on('selected', () => {
   renderWorkspaceHead();
   renderTimeline();
   renderListView();
+  scheduleRefreshGrants();
 });
 store.on('messages', () => {
   renderDevices();
