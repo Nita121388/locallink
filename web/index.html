@@ -531,34 +531,24 @@
       <button id="btn-dir-settings-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
-      <!-- 用户只需要关心一个目录：数据目录（收到的文件、日志都在它下面）。
-           程序与配置在 %LOCALAPPDATA%\AnyDoor（自动管理，不需要用户关心）。 -->
-      <div class="stat-card">
-        <div class="dir-card-head">
-          <h4>📂 数据目录</h4>
-          <span id="dir-agent-badge" class="tag tag-offline">未检测到本机 Agent</span>
-        </div>
-        <div id="dir-agent-offline-hint" class="muted small-text">
-          本机还没装组件。装好后这里就能一键打开/切换数据目录。
-        </div>
-        <div id="dir-agent-online-panel" class="hidden">
-          <div class="dir-field">
-            <label class="dir-field-label" for="dir-modal-inbox-input">收到的文件保存在</label>
-            <div class="input-action-row">
-              <input id="dir-modal-inbox-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="例如 C:\\Users\\你\\Documents\\AnyDoor\\inbox" />
-              <button id="btn-dir-inbox-copy" class="btn btn-secondary small" type="button" title="复制路径">📋 复制</button>
-              <button id="btn-dir-inbox-open" class="btn btn-secondary small" type="button" title="在本机文件管理器里打开">↗ 打开</button>
-              <button id="btn-dir-inbox-browse" class="btn btn-primary small" type="button" title="浏览选择本机目录">📂 选目录</button>
-            </div>
-            <div id="dir-modal-data-hint" class="muted small-text"></div>
-          </div>
-        </div>
-        <div id="dir-agent-status" class="ssh-status hidden"></div>
+      <!-- 只留一件事：文件存哪里。程序与配置在 %LOCALAPPDATA%\AnyDoor，自动管理，不提。 -->
+      <div id="dir-agent-offline-hint" class="muted small-text">
+        本机还没装组件。装好后这里就能打开/切换数据目录。
       </div>
+      <div id="dir-agent-online-panel" class="hidden">
+        <div class="input-action-row">
+          <input id="dir-modal-inbox-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="选择存放位置" aria-label="数据目录" />
+          <button id="btn-dir-inbox-copy" class="btn btn-secondary small" type="button" title="复制路径">复制</button>
+          <button id="btn-dir-inbox-open" class="btn btn-secondary small" type="button" title="在文件管理器里打开">打开</button>
+          <button id="btn-dir-inbox-browse" class="btn btn-secondary small" type="button" title="选择目录">选目录</button>
+        </div>
+        <div id="dir-modal-data-hint" class="muted small-text" style="margin-top:6px;">收到的文件会存在这里的 inbox 子目录</div>
+      </div>
+      <div id="dir-agent-status" class="ssh-status hidden"></div>
     </div>
     <div class="modal-foot">
       <button id="btn-dir-settings-cancel" class="btn btn-secondary small" type="button">关闭</button>
-      <button id="btn-dir-agent-save" class="btn btn-primary small hidden" type="button">💾 保存并立即生效</button>
+      <button id="btn-dir-agent-save" class="btn btn-primary small hidden" type="button">保存</button>
     </div>
   </div>
 </div>

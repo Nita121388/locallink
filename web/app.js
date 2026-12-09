@@ -4132,17 +4132,10 @@ function addRootToModal(rawPath) {
   return true;
 }
 
-/**
- * 数据目录提示：用户只需要知道「收到的文件放在哪」，不需要知道程序装在哪、配置在哪。
- * 程序与配置固定在 %LOCALAPPDATA%\AnyDoor（自动管理），日志/共享目录收进「高级」里。
- */
-function renderDirAgentMeta(cfg) {
+/** 一句话说清「这个目录是干什么的」，不重复输入框里已经显示的路径 */
+function renderDirAgentMeta() {
   const hint = $('dir-modal-data-hint');
-  if (!hint) return;
-  const dataDir = cfg.dataDir || (cfg.inboxDir ? String(cfg.inboxDir).replace(/[\/]inbox[\/]?$/i, '') : '');
-  hint.textContent = dataDir
-    ? `数据目录：${dataDir}（收到的文件在 inbox，日志/缓存在同一层）`
-    : '';
+  if (hint) hint.textContent = '收到的文件会存在这里的 inbox 子目录';
 }
 
 async function openDirSettingsModal() {
@@ -4151,14 +4144,12 @@ async function openDirSettingsModal() {
   if (!overlay) return;
   openOverlay('dir-settings-overlay', { focus: '#dir-modal-inbox-input' });
 
-  const badge = $('dir-agent-badge');
   const offlineHint = $('dir-agent-offline-hint');
   const onlinePanel = $('dir-agent-online-panel');
   const saveAgentBtn = $('btn-dir-agent-save');
   setDirAgentStatus('');
 
-  badge.className = 'tag tag-offline';
-  badge.textContent = '检测本机 Agent 中…';
+  offlineHint.textContent = '正在检测本机组件…';
   offlineHint.classList.remove('hidden');
   onlinePanel.classList.add('hidden');
   saveAgentBtn.classList.add('hidden');
@@ -4167,7 +4158,7 @@ async function openDirSettingsModal() {
   const identity = getPreferredLocalAgent();
   dirModalState.identity = identity;
   if (!identity) {
-    badge.textContent = '未检测到本机 Agent';
+    offlineHint.textContent = '本机还没装组件。装好后这里就能打开/切换数据目录。';
     return;
   }
 
@@ -4177,20 +4168,16 @@ async function openDirSettingsModal() {
     dirModalState.logsDir = cfg.logsDir || '';
     dirModalState.roots = Array.isArray(cfg.allowedRoots) ? [...cfg.allowedRoots] : [];
 
-    badge.className = 'tag tag-online';
-    badge.textContent = '已连接本机 Agent';
     offlineHint.classList.add('hidden');
     onlinePanel.classList.remove('hidden');
     saveAgentBtn.classList.remove('hidden');
 
     dirModalState.dataDir = cfg.dataDir || String(dirModalState.inboxDir || '').replace(/[\/]inbox[\/]?$/i, '');
-    renderDirAgentMeta(cfg);
+    renderDirAgentMeta();
     if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.dataDir || dirModalState.inboxDir;
     renderDirRootsList();
   } catch (err) {
-    badge.className = 'tag tag-offline';
-    badge.textContent = '本机 Agent 暂不支持';
-    offlineHint.textContent = `已检测到本机 Agent，但读取本机目录配置失败（${err.message}）。请更新本机组件后即可在此直接修改实际文件位置。`;
+    offlineHint.textContent = `读取本机目录失败（${err.message}），更新本机组件后再试。`;
     offlineHint.classList.remove('hidden');
   }
 }
@@ -4413,8 +4400,8 @@ $('btn-dir-agent-save')?.addEventListener('click', async () => {
     dirModalState.logsDir = res.logsDir || dirModalState.logsDir;
     dirModalState.dataDir = res.dataDir || dataDir;
     if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.dataDir;
-    renderDirAgentMeta({ dataDir: dirModalState.dataDir, inboxDir: res.inboxDir });
-    setDirAgentStatus(`✅ 已保存并立即生效：数据目录 ${dirModalState.dataDir}（收到的文件在 inbox）`, 'done');
+    renderDirAgentMeta();
+    setDirAgentStatus('✅ 已保存', 'done');
     toast('数据目录已更新', 'info');
   } catch (err) {
     setDirAgentStatus(err.message || '保存失败', 'error');
