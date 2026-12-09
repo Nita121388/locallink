@@ -1,0 +1,142 @@
+{
+  "pass": 17,
+  "fail": 0,
+  "results": [
+    {
+      "env": "local",
+      "id": "A-01",
+      "kind": "正",
+      "name": "health",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "env": "local",
+      "id": "A-02",
+      "kind": "正",
+      "name": "server/info 脱敏（LAN）",
+      "status": "PASS",
+      "detail": "branch=polish/product-audit ver=0.1.0"
+    },
+    {
+      "env": "local",
+      "id": "A-38",
+      "kind": "反",
+      "name": "未认证 devices 列表 401",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "env": "local",
+      "id": "A-15",
+      "kind": "反",
+      "name": "匿名 me",
+      "status": "PASS",
+      "detail": "me=401 authenticated=false"
+    },
+    {
+      "env": "local",
+      "id": "A-10",
+      "kind": "反",
+      "name": "伪造 token 401（不泄露设备存在性）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "env": "local",
+      "id": "A-111",
+      "kind": "反",
+      "name": "不存在的 setupToken",
+      "status": "PASS",
+      "detail": "status=410"
+    },
+    {
+      "env": "local",
+      "id": "E-11",
+      "kind": "正",
+      "name": "静态资源 no-cache（改版不被缓存坑）",
+      "status": "PASS",
+      "detail": "cache-control=public, max-age=0"
+    },
+    {
+      "env": "local",
+      "id": "A-115",
+      "kind": "正",
+      "name": "SSE 匿名订阅行为",
+      "status": "PASS",
+      "detail": "匿名 SSE status=401（401=fail-closed，可接受）"
+    },
+    {
+      "env": "cloud",
+      "id": "A-03",
+      "kind": "正",
+      "name": "server/info（personal）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "env": "cloud",
+      "id": "A-06",
+      "kind": "反",
+      "name": "匿名 guest 403（红线）",
+      "status": "PASS",
+      "detail": "访客发送已关闭"
+    },
+    {
+      "env": "cloud",
+      "id": "A-38",
+      "kind": "反",
+      "name": "未认证 devices 401",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "env": "cloud",
+      "id": "A-17a",
+      "kind": "反",
+      "name": "master-login 错口令 ×1（不锁 IP）",
+      "status": "PASS",
+      "detail": "（只测 1 次，避免触发 15 分钟锁定）"
+    },
+    {
+      "env": "cloud",
+      "id": "A-26",
+      "kind": "反",
+      "name": "LAN-only 端点在 personal 不可用",
+      "status": "PASS",
+      "detail": "ip-claim=401"
+    },
+    {
+      "env": "cloud",
+      "id": "B-37",
+      "kind": "反",
+      "name": "未认证 SSE",
+      "status": "PASS",
+      "detail": "匿名 SSE status=401"
+    },
+    {
+      "env": "cloud",
+      "id": "E-11",
+      "kind": "正",
+      "name": "静态资源 no-cache",
+      "status": "PASS",
+      "detail": "cache-control=no-cache"
+    },
+    {
+      "env": "local",
+      "id": "B-43",
+      "kind": "正",
+      "name": "证书指纹与服务端自报一致（固定校验基准）",
+      "status": "PASS",
+      "detail": "sha256=b85b7b9f046ba0ce…"
+    },
+    {
+      "env": "cloud",
+      "id": "B-43",
+      "kind": "正",
+      "name": "证书指纹与服务端自报一致（固定校验基准）",
+      "status": "PASS",
+      "detail": "sha256=7babc1507a148455…"
+    }
+  ]
+}

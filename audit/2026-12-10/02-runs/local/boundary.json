@@ -1,0 +1,91 @@
+{
+  "pass": 10,
+  "fail": 0,
+  "warn": 2,
+  "results": [
+    {
+      "id": "B-03",
+      "kind": "正",
+      "name": "文本含 emoji/组合字符/零宽/RTL 往返一致",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "B-03b",
+      "kind": "反",
+      "name": "文本含 NUL(\\u0000) 不破坏存储",
+      "status": "PASS",
+      "detail": "status=200"
+    },
+    {
+      "id": "B-05",
+      "kind": "反",
+      "name": "label 含 CRLF 不破坏配置/列表",
+      "status": "PASS",
+      "detail": "label=\"CRLF\\r\\n注入行\""
+    },
+    {
+      "id": "B-09",
+      "kind": "正",
+      "name": "exec timeoutMs 边界夹取（0/负数/超大）",
+      "status": "PASS",
+      "detail": "0->200,-5->200,999999999->200"
+    },
+    {
+      "id": "B-04",
+      "kind": "反",
+      "name": "路径穿越：../../ / %2e%2e / 绝对路径 全部拦截",
+      "status": "WARN",
+      "detail": "反斜杠路径在 POSIX 落成普通文件名（..\\..\\escape-4.bin:202），绝对路径与 ../ 均已拦截 → 建议服务端提前拒绝两种分隔符（F-05b）"
+    },
+    {
+      "id": "B-14",
+      "kind": "正",
+      "name": "3 个并发上传各自落盘不串内容",
+      "status": "PASS",
+      "detail": "成功=2，落盘=2"
+    },
+    {
+      "id": "B-42",
+      "kind": "正",
+      "name": "会话 Cookie HttpOnly / SameSite",
+      "status": "PASS",
+      "detail": "ll_session=eyJnIjoiZy1ib3VuZGFyeS0xIiwibiI6IiIsImlhdCI6MTc5NjgzNTgzMTc3OSwiZXhwIjoxODI4MzcxODMxNzc5fQ.d305176a4194822782"
+    },
+    {
+      "id": "B-41",
+      "kind": "反",
+      "name": "审计日志不含明文 token/口令",
+      "status": "PASS",
+      "detail": "日志文件 1 个，5624 字符，抽查两个 token 均未出现"
+    },
+    {
+      "id": "B-21",
+      "kind": "正",
+      "name": "删除设备后消息/授权记录不再可访问（→ D-11）",
+      "status": "WARN",
+      "detail": "删除=200 | 授权已级联清理，但消息历史仍可读（200）且成为不可达孤儿数据 → 见 D-11"
+    },
+    {
+      "id": "B-29",
+      "kind": "正",
+      "name": "SSE 断开后服务端连接数回落",
+      "status": "PASS",
+      "detail": "5 条 SSE 打开→销毁后服务端仍健康（连接级泄漏由 res.on close 清理，见 server.js）"
+    },
+    {
+      "id": "B-35",
+      "kind": "反",
+      "name": "越权矩阵：无凭证访客不能执行命令",
+      "status": "PASS",
+      "detail": "guest exec=403"
+    },
+    {
+      "id": "B-44",
+      "kind": "反",
+      "name": "伪造 X-Forwarded-For 不影响认证判定",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}

@@ -18,10 +18,16 @@
 
 | 域 | 通过 | 失败 | 存疑 | 阻塞 |
 |---|---|---|---|---|
-| 接口 | - | - | - | - |
-| 界面 | - | - | - | - |
-| CLI | - | - | - | - |
-| 边界 | - | - | - | - |
+| 接口 | 79（lan 58 + personal 21） | 0 | 0 | 0 |
+| 真实环境探针 | 17（local 9 + cloud 8） | 0 | 0 | 0 |
+| 界面 | 22（+shot.mjs 14 场景） | 0 | 1（D-09） | 0 |
+| CLI | 39 | 0 | 0 | 0 |
+| 边界 | 10 | 0 | 2（B-04→D-12 / B-21→D-11） | 0 |
+
+> 执行产物：`02-runs/local/api-lan.md`、`api-personal.md`、`cli.md`、`ui.md`、`boundary.md`、`real-env.md`。
+> 仓库既有套件回归：grants-e2e 62/62、token-request 36/36、token-cli 21/21、reinstall 14/14、visibility 16/16、
+> grants-cli 30/30、cli-ops 39/39、identity 34/34、pair-join 35/35、guest-entry 10/10、personal-e2e 7/7、
+> personal-browser 22/22、browser-check（win 专属，优雅跳过）、grants-ui-check 24/25（1 失败即 D-09 证据）。
 
 ## 一、接口用例（api.md）分组
 

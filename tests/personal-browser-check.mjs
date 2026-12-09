@@ -23,9 +23,15 @@ const root = path.resolve(__dirname, '..', 'tmp', 'personal-browser-check');
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(root, { recursive: true });
 
-const CHROME =
-  process.env.CHROME_PATH ||
-  path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', 'chromium-1255', 'chrome-win64', 'chrome.exe');
+// 2026-12-10 审计修复：补 macOS/Linux Chrome 候选，否则本机永远 SKIP、这个 UI 回归形同虚设
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', 'chromium-1255', 'chrome-win64', 'chrome.exe'),
+];
+const CHROME = CHROME_CANDIDATES.find((p) => fs.existsSync(p)) || CHROME_CANDIDATES[CHROME_CANDIDATES.length - 1];
 if (!fs.existsSync(CHROME)) {
   console.log(`[SKIP] 未找到 Chromium: ${CHROME}（可用 CHROME_PATH 指定）`);
   process.exit(0);
@@ -307,7 +313,13 @@ try {
   })`);
   check('获批后展示安装引导（安装命令或 .cmd 下载）', (approved.hasCmd && /install\.(sh|ps1)/.test(approved.cmd)) || /install\.cmd$/.test(approved.download), JSON.stringify({ cmd: approved.cmd.slice(0, 60), download: approved.download }));
   check('提供「已上线」自动检测条 + 失败帮助', approved.detect && approved.help >= 1, JSON.stringify({ detect: approved.detect, help: approved.help }));
-  check('复制命令与下载安装两种方式并列可见', approved.actions === 2 && /一键复制安装命令/.test(approved.copyLabel || '') && /install.cmd$/.test(approved.download), JSON.stringify({ actions: approved.actions, copy: /一键复制/.test(approved.copyLabel || ''), download: approved.download }));
+  // 2026-12-10 审计：下载双击安装（.cmd）只在 Windows 浏览器出现（v2.js deviceInstallHint isWin）。
+  // 非 Windows 上断言「只有复制」+ 命令是 curl 版，避免平台相关误报。
+  if (process.platform === 'win32') {
+    check('复制命令与下载安装两种方式并列可见', approved.actions === 2 && /一键复制安装命令/.test(approved.copyLabel || '') && /install.cmd$/.test(approved.download), JSON.stringify({ actions: approved.actions, copy: /一键复制/.test(approved.copyLabel || ''), download: approved.download }));
+  } else {
+    check('非 Windows：复制 curl 安装命令（无 .cmd 下载）', approved.actions === 1 && /一键复制安装命令/.test(approved.copyLabel || '') && /curl -fsSL/.test(approved.cmd), JSON.stringify({ actions: approved.actions, copy: /一键复制/.test(approved.copyLabel || ''), cmd: approved.cmd.slice(0, 60) }));
+  }
   check('安装说明含 4 步进度', approved.steps === 4, String(approved.steps));
 
   // 刷新进入工作台（Cookie 已签给新设备）

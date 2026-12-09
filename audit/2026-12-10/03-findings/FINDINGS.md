@@ -39,6 +39,13 @@
   安全上等价于默认 shell（无注入面扩大），但结果元数据与请求意图不符，调用方可能误以为用 fish 跑的。
 - **建议**：服务端对 shell 白名单（bash/zsh/sh/ps/cmd/powershell）之外的值返回 400。
 
+## F-05b · 上传 destPath 含反斜杠未在服务端前置校验（记录在案）🟡
+
+- `X-Filename` 服务端会做 basename + 非法字符清洗，但 `X-Dest-Path` 原样透传给 agent；
+  POSIX agent 上 `..\..\x.bin` 是合法文件名（不越界、无危害），Windows agent 的 PathGuard 会拒绝穿越。
+  绝对路径与 Unix `../` 实测均被拦（B-04）。
+- **建议**（低优先级）：服务端对两个 header 统一拒绝含 `/`、`\`、`..` 的值，错误更早更干净。→ D-12
+
 ## F-06 · CI 缺 pair-join-test（阻塞：token 权限）⚪
 
 - `tests/pair-join-test.mjs` 存在但未列入 `.github/workflows/ci.yml`；改动已导出为 `pending-ci-workflow.patch`。
