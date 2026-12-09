@@ -1643,13 +1643,16 @@ body.v2-mobile .ver-badge { display: none; }
   box-shadow: 0 0 0 2px #fff, 0 0 0 4px #d4a017 !important;
 }
 .avatar-admin .avatar-admin-pin {
-  position: absolute; top: -8px; left: -6px;
-  font-size: 12px; line-height: 1;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+  /* 皇冠戴在头像头顶正中（不是飘在左边），像戴帽子一样 */
+  position: absolute; top: -11px; left: 50%; transform: translateX(-50%);
+  display: grid; place-items: center;
+  width: 16px; height: 13px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  font-size: 10px; line-height: 1; z-index: 2;
   pointer-events: none;
 }
 .avatar.lg.avatar-admin { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #d4a017 !important; }
-.avatar.lg.avatar-admin .avatar-admin-pin { font-size: 16px; top: -10px; left: -8px; }
+.avatar.lg.avatar-admin .avatar-admin-pin { font-size: 12px; width: 18px; height: 15px; top: -10px; }
 /* 顶栏身份胶囊：管理员用金色，别和普通设备胶囊混 */
 #auth-badge.admin-badge {
   background: linear-gradient(135deg, #fde68a, #f59e0b);

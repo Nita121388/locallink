@@ -487,9 +487,12 @@ function applyDeviceLabel(deviceId, label) {
  */
 export function markAdminAvatar(node, isAdmin) {
   if (!node) return;
+  // 头像本身已经是 👑 时不用再叠一个角标（否则两个皇冠）
+  const alreadyCrown = String(node.firstChild?.nodeValue || node.textContent || '').includes('👑');
+  const want = !!isAdmin && !alreadyCrown;
   node.classList.toggle('avatar-admin', !!isAdmin);
   let pin = node.querySelector('.avatar-admin-pin');
-  if (isAdmin) {
+  if (want) {
     if (!pin) {
       pin = document.createElement('span');
       pin.className = 'avatar-admin-pin';
@@ -1714,6 +1717,8 @@ function renderDevices() {
     // 头像 + 在线状态圆点（原型 .avatar / .avatar-dot）
     const avatar = avatarNode(dev.avatar, { size: '' });
     avatar.appendChild(el('span', { class: `avatar-dot ${dev.online ? '' : 'offline'}` }));
+    // 管理员身份在「自己这台」的头像上也标出来（左栏第一眼就能看到）
+    markAdminAvatar(avatar, store.state.isAdmin && store.isSelfDevice(dev));
     node.appendChild(avatar);
 
     const info = el('div', { class: 'device-info' });
