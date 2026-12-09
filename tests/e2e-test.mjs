@@ -18,7 +18,9 @@ const execFileAsync = promisify(execFile);
 
 // Windows 专属：本测试要真跑 AnyDoorAgent.exe（.NET 编译产物，非 Windows 无法生成）。
 // 2026-12-08：以前直接 assert，导致 macOS/Linux 上一跑就红，被误当成回归。
-if (!fs.existsSync(agentExe)) {
+// 2026-12-10 审计修复：repo 里存在 Windows exe 时，macOS/Linux 上 existsSync 为 true，
+// 但 spawn 会 EACCES 直接崩。判据应是「平台不是 Windows」而不是「文件不存在」。
+if (process.platform !== 'win32' || !fs.existsSync(agentExe)) {
   if (process.platform === 'win32') {
     assert.fail(`缺少编译产物: ${agentExe}（先运行 powershell -File .\agent\build.ps1）`);
   }

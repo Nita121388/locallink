@@ -115,6 +115,14 @@ const agentCfg = {
   maxConcurrentTransfers: 3,
 };
 fs.writeFileSync(path.join(root, 'agent-config.json'), JSON.stringify(agentCfg, null, 2));
+// 2026-12-10 审计修复：Windows 专属（.exe 被控端）在 macOS/Linux 上无法运行，以前直接 EACCES 崩。
+// 与 tests/e2e-test.mjs 同款守门：非 Windows 打印说明后跳过（跨平台链路用 tests/personal-e2e-test.mjs）。
+if (process.platform !== 'win32') {
+  console.log(`[skip] 本测试需要 Windows 编译产物 AnyDoorAgent.exe，当前平台 ${process.platform} 跳过。`);
+  console.log('       跨平台替代：node docs/polish/tools/shot.mjs（agent-node 模拟设备，14 场景）');
+  console.log('                     node tests/personal-e2e-test.mjs（agent-node 全链路）。');
+  process.exit(0);
+}
 const agent = spawn(
   path.resolve('agent/bin/AnyDoorAgent.exe'),
   ['--console', '--config', path.join(root, 'agent-config.json'), '--mutex', `BrowserCheck-${process.pid}`],

@@ -612,12 +612,22 @@ $('auth-badge').onclick = () => {
 
 // ---------------------------------------------------------------- ⚙️ 设置与信息（二级菜单，设计 08 §3.1）
 
-function closeSettingsMenu() {
-  $('settings-menu')?.classList.add('hidden');
+// 2026-12-10 审计：Esc 关闭设置菜单时把焦点还给触发按钮（键盘可达性）。
+// 点击菜单外关闭时不抢焦点（用户正要点别处）。
+let settingsMenuOpener = null;
+function closeSettingsMenu({ restoreFocus = false } = {}) {
+  const menu = $('settings-menu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  menu.classList.add('hidden');
+  if (restoreFocus && settingsMenuOpener && document.contains(settingsMenuOpener)) {
+    settingsMenuOpener.focus({ preventScroll: true });
+  }
+  settingsMenuOpener = null;
 }
 function openSettingsMenu() {
   const menu = $('settings-menu');
   if (!menu) return;
+  settingsMenuOpener = document.activeElement;
   menu.classList.remove('hidden');
   renderSettingsMenu();
 }
@@ -704,8 +714,10 @@ document.addEventListener('click', (ev) => {
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
-    closeSettingsMenu();
-    closeSshAuth();
+    closeSettingsMenu({ restoreFocus: true });
+    // 2026-12-10 审计修复：这里曾调用 157e67b 已删除的 closeSshAuth()，
+    // 导致每次按 Esc 都抛 ReferenceError（页面错误日志被污染；弹窗关闭逻辑后续代码被中断）。
+    // 弹窗各自的 Esc 由 openOverlay() 统一绑定，无需在这里再关。
   }
 });
 

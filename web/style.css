@@ -953,6 +953,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
   body.v2-mobile .icon-btn:not(.tiny)::after { content: ''; position: absolute; inset: -8px; }
   body.v2-mobile .icon-btn.tiny::after { content: ''; position: absolute; inset: -5px; }
   body.v2-mobile .btn.small { min-height: 40px; }
+  /* 2026-12-10 审计：发送是移动端最高频主操作，32px 太难点；文件按钮同升到 44px */
+  body.v2-mobile #btn-composer-send { min-height: 44px; }
+  body.v2-mobile #btn-composer-file { min-height: 44px; display: inline-flex; align-items: center; }
   body.v2-mobile .v2-tab { min-height: 44px; justify-content: center; }
   body.v2-mobile .settings-item { min-height: 44px; }
   body.v2-mobile .topbar { padding: 0 12px; gap: 8px; }

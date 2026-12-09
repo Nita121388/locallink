@@ -1,0 +1,168 @@
+{
+  "pass": 22,
+  "fail": 0,
+  "warn": 1,
+  "results": [
+    {
+      "id": "U-01",
+      "kind": "正",
+      "name": "1440 三栏布局无横向滚动",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-02",
+      "kind": "正",
+      "name": "1024 档布局不重叠",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-03",
+      "kind": "正",
+      "name": "768 档（iPad）侧栏收起",
+      "status": "PASS",
+      "detail": "guide 宽=0"
+    },
+    {
+      "id": "U-04",
+      "kind": "正",
+      "name": "390 档移动底部 tabbar（LAN 下审批键存疑 → D-09）",
+      "status": "WARN",
+      "detail": "LAN 模式无审批键（isApprover 要求 personal）→ 见 DECISIONS D-09，非本轮失败 | 💻设备/💬聊天/👤我的"
+    },
+    {
+      "id": "U-06",
+      "kind": "正",
+      "name": "移动端关键按钮触控 ≥44px",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-51",
+      "kind": "反",
+      "name": "全站无裸「确定/OK」按钮",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-52",
+      "kind": "正",
+      "name": "图标按钮有 aria-label 或可见文字",
+      "status": "PASS",
+      "detail": "27 个可见按钮"
+    },
+    {
+      "id": "U-08",
+      "kind": "反",
+      "name": "无解释性长文案（单段 >3 行）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-08b",
+      "kind": "反",
+      "name": "聊天空态文字不被裁切/遮挡",
+      "status": "PASS",
+      "detail": "right=892 drawerLeft=null"
+    },
+    {
+      "id": "U-11",
+      "kind": "正",
+      "name": "本机设备置顶且带「本机」标识",
+      "status": "PASS",
+      "detail": "3 台，在线 2"
+    },
+    {
+      "id": "U-12",
+      "kind": "正",
+      "name": "离线设备有离线标识",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-19",
+      "kind": "正",
+      "name": "设备行可键盘聚焦",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-33",
+      "kind": "正",
+      "name": "聊天/列表双视图切换与三个 tab",
+      "status": "PASS",
+      "detail": "▦ 全部文件 0/⇄ 传输记录 0/⚡ 命令历史 0"
+    },
+    {
+      "id": "U-36",
+      "kind": "反",
+      "name": "空 tab 有空态而非空表格",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-22",
+      "kind": "正",
+      "name": "发送文本乐观回显 + 服务端确认",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-30",
+      "kind": "反",
+      "name": "XSS：含 <script> 的文本被转义",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-49",
+      "kind": "正",
+      "name": "Esc 关闭设置菜单并还原焦点",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-50",
+      "kind": "正",
+      "name": "弹窗 role=dialog / aria-modal 覆盖",
+      "status": "PASS",
+      "detail": "dialog=15 aria-modal=14 overlay=13"
+    },
+    {
+      "id": "U-14",
+      "kind": "正",
+      "name": "未加入其他网时设备网入口整块隐藏",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-17",
+      "kind": "反",
+      "name": "点击离线设备不发必败请求/不弹 503",
+      "status": "PASS",
+      "detail": "无错误提示"
+    },
+    {
+      "id": "U-20",
+      "kind": "正",
+      "name": "本机管理员有皇冠/角标且能看审批入口",
+      "status": "PASS",
+      "detail": "badge=👑 管理员 crown=true"
+    },
+    {
+      "id": "U-ALL",
+      "kind": "正",
+      "name": "全过程零 JS 异常 / console.error",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "U-ALL2",
+      "kind": "正",
+      "name": "重新加载后仍零异常",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}

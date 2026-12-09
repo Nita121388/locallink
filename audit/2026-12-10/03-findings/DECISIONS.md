@@ -12,3 +12,5 @@
 | D-06 | 设备删除 `DELETE /api/devices/:id`（owner bearer）通过 | LAN owner token（admin scope bearer）可删任意设备 | 与「审批类操作留给人」不冲突（这是 admin 运维能力）；确认是否要二次确认/审计告警 | A-58 |
 | D-07 | master-login 锁定期内**正确口令也 401** | 同 IP 连错 5 次后锁 15 分钟，锁定期内即使口令对也拒绝且文案是「主口令不正确」 | 建议锁定期返回 429/423 并说明「已锁定，X 分钟后再试」，避免用户怀疑口令记错反复试 | A-17 |
 | D-08 | `ll devices` 空列表 + 全部环境 OK 时 exit 0 | 0 台设备是正常状态 | 保持（已是合理行为） | — |
+| D-09 | **LAN 模式下 Web 看不到任何审批入口** | `isApprover()` 在非 personal 直接 false：设置菜单「授权管理」、移动端「🔔审批」键都隐藏；而 grant/token 审批 API 在 LAN 完全可用（CLI 刚验证过 grant request→approve 闭环）。仓库自带 `tests/grants-ui-check.mjs` 因此红（它期望 LAN 管理员可见授权管理）且不在 CI 里 | 两种选择：① 设计如此：LAN 审批只走 CLI（需修 grants-ui-check 用例）；② 遗漏：LAN 管理员也应看到审批入口（把 isApprover 的 personal 门去掉）。**我倾向 ②**：注释里写「SSH 认证（公司内网运维身份）」也算管理员，说明本意含 LAN | `web/v2.js:139` + `02-runs/local/ui.md` U-04 ⚠️ + `grants-ui-check` 1 失败 |
+| D-10 | `grant request`/`token request` 的 `--json` 输出 `code6` 字段 | c57245a 说「审批去掉确认码」但 CLI JSON 仍回 code6（服务端保留字段兼容）| 保持现状（API 兼容），仅确认 | cmdGrantRequest |

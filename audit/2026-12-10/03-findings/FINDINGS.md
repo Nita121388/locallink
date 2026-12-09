@@ -44,3 +44,28 @@
 - `tests/pair-join-test.mjs` 存在但未列入 `.github/workflows/ci.yml`；改动已导出为 `pending-ci-workflow.patch`。
 - GitHub OAuth token 无 `workflow` scope 无法推送 workflow 文件改动，需用户用有权限的凭据执行：
   `git apply audit/2026-12-10/pending-ci-workflow.patch && git commit -am "chore(ci)" && git push`。
+
+## F-07 · 全站每次按 Esc 拋 `closeSshAuth is not defined` 🔴（已修复）
+
+- **现象**：页面任意时刻按 Esc → `app.js:708 ReferenceError: closeSshAuth is not defined`。
+- **根因**：157e67b 重构删除了 `closeSshAuth()` 函数与按钮绑定，但漏删了全局 Esc 处理器里的调用。
+- **影响**：每次按 Esc 都产生一条页面错误（污染错误日志/监控），且该处理器后续代码被中断。
+- **修复**：删掉该调用（弹窗 Esc 已由 openOverlay() 统一处理）；顺手补上「Esc 关设置菜单还原焦点」。
+- **回归**：`02-runs/local/ui.md` U-49/U-ALL ✅（修复前 U-ALL 必红）。
+
+## F-08 · 移动端发送/添加文件按钮触控 < 44px 🟡（已修复）
+
+- `#btn-composer-send`（32px）/ `#btn-composer-file`（30px）在 390 档低于 R5 定的 44px 触控标准；发送是移动端最高频主操作。
+- **修复**：`web/style.css` 移动端补 `min-height: 44px`。U-06 ✅。
+
+## F-09 · 四个测试的跨平台可运行性（已修复，测试基建）🟡
+
+| 文件 | 以前（macOS） | 修复 |
+|---|---|---|
+| `tests/browser-check.mjs` | 直接 spawn .exe → EACCES 崩 | 平台守卫，非 win32 跳过 |
+| `tests/e2e-test.mjs` | exe 在仓库里存在，existsSync 没拦住，spawn EACCES | 判据改为平台而非文件存在 |
+| `tests/multi-profile-agent-test.mjs` | 同上 | 同上 |
+| `tests/guest-entry-check.mjs` | Chrome 路径写死 Windows playwright → ENOENT | 候选列表含 macOS/Linux Chrome |
+| `tests/personal-e2e-test.mjs` | 验收全部通过后进程不退出（服务端不关，事件循环挂着）| 结束处 process.exit |
+
+- **验证**：修复后 macOS 上 17 个测试文件 15 个可跑全绿（含 guest-entry-check 10/10、personal-e2e 7/7）；另 4 个是 Windows 专属，现在都能优雅跳过。

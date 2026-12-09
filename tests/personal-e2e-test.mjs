@@ -665,7 +665,10 @@ async function main() {
 try {
   await main();
 } finally {
+  // 2026-12-10 审计修复：测试跑完后两个 in-process 服务端不关，进程挂在事件循环上
+  // （macOS/Linux 上表现为「验收通过但命令不退出」，CI 会一直等到超时）。
   try { agentProc?.kill(); } catch {}
+  try { process.exit(0); } catch {}
   await sleep(400);
   if (!process.env.KEEP_E2E_TMP) {
     fs.rmSync(tmpDir, { recursive: true, force: true });

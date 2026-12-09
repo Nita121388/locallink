@@ -99,6 +99,9 @@ export async function startEnv(opts = {}) {
       tokenSha256: sha256Hex(devTokens[i]),
       platform: process.platform === 'win32' ? 'windows' : 'macos',
       deviceKind: 'desktop',
+      // 有 identityPort 的设备视为「服务端本机组件」（生产 init-config 生成 builtin 记录），
+      // 设备会话自动带 admin —— 与真部署「本机连服即管理员」一致。
+      ...(d.identityPort ? { builtin: true } : {}),
     })),
   };
   const cfgPath = path.join(tmpRoot, 'server-config.json');

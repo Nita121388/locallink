@@ -23,7 +23,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const agentExe = path.join(projectRoot, 'agent', 'bin', 'AnyDoorAgent.exe');
 
-if (!fs.existsSync(agentExe)) {
+// 2026-12-10 审计修复：repo 里存在 Windows exe 时，macOS/Linux 上 existsSync 为 true，
+// 但 spawn 会 EACCES 直接崩。判据应是「平台不是 Windows」而不是「文件不存在」。
+if (process.platform !== 'win32' || !fs.existsSync(agentExe)) {
   if (process.platform === 'win32') {
     assert.fail(`缺少编译产物: ${agentExe}（先运行 powershell -File .\\agent\\build.ps1）`);
   }
