@@ -7,7 +7,7 @@
   <title>AnyDoor</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261209b" />
 </head>
 <body>
 <div class="app">
@@ -77,10 +77,16 @@
             </button>
             <button id="btn-admin-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
             <!-- v2-personal:begin -->
-            <!-- 个人模式：主人身份（主口令）认领 / 退出，随时可走一遍 -->
+            <!-- 个人模式身份区：默认显示「已经是管理员」的状态行（不是按钮）。
+                 只有本机真没有组件、也没有 SSH 办法时，才退化成「用主口令认领」。
+                 2026-12-09 用户明确要求：不要动不动就让人输口令。 -->
+            <div id="v2-owner-state" class="settings-item settings-item-static hidden">
+              <span class="settings-item-title">👑 管理员</span>
+              <span class="settings-item-sub">本机组件已认证，无需口令</span>
+            </div>
             <button id="v2-btn-claim-owner" class="settings-item hidden" type="button">
               <span class="settings-item-title">👑 用主口令认领为管理员</span>
-              <span class="settings-item-sub">可选：把管理员身份长期绑定到这台电脑（重装/换机后仍是你）</span>
+              <span class="settings-item-sub">仅当本机没有组件、也无法 SSH 登录服务器时才需要</span>
             </button>
             <button id="v2-btn-owner-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
             <button id="v2-btn-disconnect" class="settings-item hidden" type="button">
@@ -697,6 +703,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=20261209b"></script>
 </body>
 </html>

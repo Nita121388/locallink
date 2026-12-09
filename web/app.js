@@ -518,7 +518,7 @@ function renderSettingsMenu() {
   $('settings-role').textContent = isAdmin
     ? '👑 管理员（SSH 免密认证）'
     : me.loginMode === 'device'
-      ? '💻 本机管理员（仅管理本机）'
+      ? '💻 本机设备（仅管理这台电脑）'
       : '🦊 匿名访客';
   // 个性化：所有人都能换自己的头像；昵称仅访客
   const isGuest = me.actorKind === 'guest';
@@ -540,9 +540,10 @@ function renderSettingsMenu() {
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
-  // 设备授权入口（设计 §8.2/§8.3）：「授权管理」给管理员；「本机访问授权」给本机主人
-  const canManageGrants = isAdmin || v2.isOwner();
-  $('btn-grant-manage').classList.toggle('hidden', !canManageGrants);
+  // 设备授权入口（设计 §8.2/§8.3）：
+  //   「授权管理」= 全局审批视角，只给管理员（👑）；
+  //   「本机访问授权」= 这台电脑自己的安全阀，本机设备会话就能看。
+  $('btn-grant-manage').classList.toggle('hidden', !v2.isApprover());
   $('btn-grant-incoming').classList.toggle('hidden', !me.deviceId);
   // 安装目录（下次装本机组件用；与「让这台电脑收发」弹窗里是同一个本机设置）
   const dirSub = $('settings-install-dir');

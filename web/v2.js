@@ -101,10 +101,10 @@ export const isApprover = () => {
   if (!isPersonal()) return false;
   const me = store.state.me;
   if (!me || !me.authenticated) return false;
-  if (me.isMaster || (me.scopes || []).includes('admin')) return true;
-  if (!me.deviceId) return false;
-  const dev = store.deviceById(me.deviceId);
-  return !(dev && dev.agentless === true);
+  // 只认「真的显示成管理员」的身份：👑 徽标那种（主口令 master 或 SSH 认证 admin）。
+  // 普通设备会话只是「这台电脑的持有者」——它也能调审批接口，但界面不给他审批入口，
+  // 免得出现「我不是管理员，为什么让我审批」的困惑。要审批先认证管理员（免口令：一条 SSH 命令）。
+  return !!(me.isMaster || (me.scopes || []).includes('admin'));
 };
 
 export const isOwner = () => {
@@ -1760,11 +1760,18 @@ function mountOwnerActions() {
   claim.dataset.bound = '1';
 
   const isMaster = () => !!store.state.me?.isMaster;
+  const ownerState = $('v2-owner-state');
   const refresh = () => {
     const personal = isPersonal();
-    // 认领项保留（它是「把管理员身份长期绑定到人」的唯一手段：换电脑、重装组件后仍然是你），
-    // 但文案里说清是可选项——本机组件已经给了管理员权限，不认领也能用。
-    claim.classList.toggle('hidden', !personal || isMaster());
+    const me = store.state.me;
+    // 「认领为管理员」不该是一个要人输口令的动作：
+    //   · 本机组件在线 / SSH 已认证 / 主口令已认领 → 显示「已经是管理员」状态行
+    //   · 以上都没有（真·裸机器）→ 才露出主口令兜底入口
+    const isAdminNow = !!me && (!!me.isMaster || isApprover());
+    const hasLocalAgent = !!store.state.loopbackDeviceId;
+    if (ownerState) ownerState.classList.toggle('hidden', !personal || !isAdminNow);
+    const needFallback = personal && !isAdminNow && !hasLocalAgent;
+    claim.classList.toggle('hidden', !needFallback);
     logout.classList.toggle('hidden', !personal || !isMaster());
     if (disconnect) disconnect.classList.toggle('hidden', !personal);
   };
