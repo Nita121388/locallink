@@ -553,8 +553,11 @@
             <div id="dir-modal-data-hint" class="muted small-text"></div>
           </div>
 
-          <details id="dir-advanced" class="dir-advanced">
-            <summary>高级：允许其他设备浏览的目录</summary>
+          <details id="dir-advanced" class="dir-advanced" open>
+            <summary>允许其他设备浏览的目录</summary>
+            <div class="muted small-text" style="margin:2px 0 8px;">
+              其他设备只能在你列出的目录里读写（默认只有收件目录）。这是本机的安全边界：不在此列表里的路径，对方跟你要也会被拒。
+            </div>
             <div id="dir-modal-roots-list" class="dir-roots-list"></div>
             <div class="input-action-row" style="margin-top:6px;">
               <input id="dir-modal-root-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="输入或粘贴要共享的本地绝对路径…" />

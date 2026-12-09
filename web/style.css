@@ -1600,3 +1600,13 @@ body.v2-mobile .ver-badge { display: none; }
 .g-self-list { display: flex; flex-direction: column; gap: 6px; }
 .g-self-list .g-btn { width: 100%; }
 .g-self-hint { font-size: 12px; color: #6b7280; }
+
+/* 数据目录弹窗：共享目录区（默认展开，但视觉上仍次于主项） */
+.dir-advanced > summary {
+  cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-secondary);
+  padding: 4px 0; list-style: none;
+}
+.dir-advanced > summary::-webkit-details-marker { display: none; }
+.dir-advanced > summary::before { content: '▸ '; color: var(--text-muted); }
+.dir-advanced[open] > summary::before { content: '▾ '; }
+.dir-advanced[open] > summary { margin-bottom: 4px; }
