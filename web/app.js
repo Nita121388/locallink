@@ -3045,9 +3045,19 @@ async function saveTransfer(t) {
 
 // ---------------------------------------------------------------- 列表视图
 
+// 浏览路径是「每台设备各自的」：在 Windows 机上进了 C:\...\inbox，切到 Linux 机
+// 还带着这条路径去请求就是 400。切换设备时清掉路径与搜索状态。
+let lastBrowseDeviceId = '';
 function renderListView() {
   const dev = store.selectedDevice();
   if (!dev) return;
+  if (dev.deviceId !== lastBrowseDeviceId) {
+    lastBrowseDeviceId = dev.deviceId;
+    store.state.browsePath = '';
+    store.state.browsePattern = '';
+    store.state.files = [];
+    dbSearch = '';
+  }
   renderExecHistory(dev);
   renderTransferList(dev);
   renderDbTable();
@@ -3523,6 +3533,13 @@ async function refreshGuestIsolation() {
   }
   body.textContent = '加载中…';
   try {
+    // 先问服务端「这台设备有没有来访者」：访客名录为空时根本不用去列 guests 目录
+    // （那目录不存在，agent 会回 400，控制台一片红，纯噪音）
+    const known = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/guests`).catch(() => null);
+    if (known && Array.isArray(known.guests) && known.guests.length === 0) {
+      panel.classList.add('hidden');
+      return;
+    }
     const top = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/files?path=guests`);
     const dirs = (top.data?.entries || []).filter((e) => e.isDir);
     const rows = [];
