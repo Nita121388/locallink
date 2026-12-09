@@ -527,54 +527,34 @@
 <div id="dir-settings-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dir-settings-title">
   <div class="modal modal-card">
     <div class="modal-head">
-      <span id="dir-settings-title" class="modal-title">📁 安装目录与本地文件位置</span>
+      <span id="dir-settings-title" class="modal-title">📂 数据目录</span>
       <button id="btn-dir-settings-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
+      <!-- 用户只需要关心一个目录：数据目录（收到的文件、日志都在它下面）。
+           程序与配置在 %LOCALAPPDATA%\AnyDoor（自动管理，不需要用户关心）。 -->
       <div class="stat-card">
-        <h4>📦 默认安装目录（装机 / 下次安装使用）</h4>
-        <div class="input-action-row">
-          <input id="dir-modal-install-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="%LOCALAPPDATA%\AnyDoor" data-autofocus />
-          <button id="btn-dir-install-copy" class="btn btn-secondary small" type="button" title="复制安装目录">📋 复制</button>
-          <button id="btn-dir-install-paste" class="btn btn-secondary small" type="button" title="粘贴到安装目录">📥 粘贴</button>
-          <button id="btn-dir-install-reset" class="btn btn-ghost small" type="button" title="恢复默认 %LOCALAPPDATA%\AnyDoor">↺ 默认</button>
-        </div>
-        <div id="dir-modal-install-chips" class="dir-chips" role="group" aria-label="常用安装目录">
-          <button type="button" class="dir-chip" data-dir="%LOCALAPPDATA%\AnyDoor">%LOCALAPPDATA%\AnyDoor（默认）</button>
-          <button type="button" class="dir-chip" data-dir="%LOCALAPPDATA%\AnyDoor">%LOCALAPPDATA%\AnyDoor</button>
-          <button type="button" class="dir-chip" data-dir="D:\AnyDoor">D:\AnyDoor</button>
-        </div>
-        <div class="dir-card-foot">
-          <span class="muted small-text" id="dir-modal-install-hint">Windows 默认使用 %LOCALAPPDATA%\AnyDoor；macOS / Linux 默认使用 ~/.anydoor。</span>
-          <button id="btn-dir-install-save" class="btn btn-secondary small" type="button">保存默认安装目录</button>
-        </div>
-      </div>
-
-      <div id="dir-agent-card" class="stat-card">
         <div class="dir-card-head">
-          <h4>🗂️ 本机 Agent 实际文件位置（实时生效）</h4>
+          <h4>📂 数据目录</h4>
           <span id="dir-agent-badge" class="tag tag-offline">未检测到本机 Agent</span>
         </div>
         <div id="dir-agent-offline-hint" class="muted small-text">
-          当前网页所在电脑未检测到运行中的本机 Agent；完成安装并上线后，可在这里直接选择/粘贴并热更新实际的收件箱与共享目录。
+          本机还没装组件。装好后这里就能一键打开/切换数据目录。
         </div>
         <div id="dir-agent-online-panel" class="hidden">
-          <div id="dir-agent-meta" class="dir-meta-box"></div>
-
           <div class="dir-field">
-            <label class="dir-field-label" for="dir-modal-inbox-input">默认接收文件保存位置（inboxDir）</label>
+            <label class="dir-field-label" for="dir-modal-inbox-input">收到的文件保存在</label>
             <div class="input-action-row">
-              <input id="dir-modal-inbox-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="例如 D:\AnyDoor\inbox" />
-              <button id="btn-dir-inbox-copy" class="btn btn-secondary small" type="button" title="复制当前接收目录">📋 复制</button>
-              <button id="btn-dir-inbox-paste" class="btn btn-secondary small" type="button" title="从剪贴板粘贴">📥 粘贴</button>
+              <input id="dir-modal-inbox-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="例如 C:\\Users\\你\\Documents\\AnyDoor\\inbox" />
+              <button id="btn-dir-inbox-copy" class="btn btn-secondary small" type="button" title="复制路径">📋 复制</button>
+              <button id="btn-dir-inbox-open" class="btn btn-secondary small" type="button" title="在本机文件管理器里打开">↗ 打开</button>
               <button id="btn-dir-inbox-browse" class="btn btn-primary small" type="button" title="浏览选择本机目录">📂 选目录</button>
             </div>
+            <div id="dir-modal-data-hint" class="muted small-text"></div>
           </div>
 
-          <div class="dir-field">
-            <div class="dir-field-head">
-              <span class="dir-field-label">允许其他设备浏览/拉取的本地目录（allowedRoots）</span>
-            </div>
+          <details id="dir-advanced" class="dir-advanced">
+            <summary>高级：允许其他设备浏览的目录</summary>
             <div id="dir-modal-roots-list" class="dir-roots-list"></div>
             <div class="input-action-row" style="margin-top:6px;">
               <input id="dir-modal-root-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="输入或粘贴要共享的本地绝对路径…" />
@@ -582,22 +562,21 @@
               <button id="btn-dir-root-browse" class="btn btn-secondary small" type="button" title="浏览选择要添加的目录">📂 浏览</button>
               <button id="btn-dir-root-add" class="btn btn-secondary small" type="button">＋ 添加</button>
             </div>
-          </div>
-
-          <label class="check-row" style="margin-top:4px;">
-            <input id="dir-modal-keep-old" type="checkbox" checked />
-            <div>
-              <strong>更换接收目录时保留原目录在共享列表里</strong>
-              <div class="check-sub">防止此前已经收发过的文件历史记录无法访问。</div>
-            </div>
-          </label>
+            <label class="check-row" style="margin-top:4px;">
+              <input id="dir-modal-keep-old" type="checkbox" checked />
+              <div>
+                <strong>更换收件目录时保留原目录在共享列表里</strong>
+                <div class="check-sub">防止此前已经收发过的文件历史记录无法访问。</div>
+              </div>
+            </label>
+          </details>
         </div>
         <div id="dir-agent-status" class="ssh-status hidden"></div>
       </div>
     </div>
     <div class="modal-foot">
       <button id="btn-dir-settings-cancel" class="btn btn-secondary small" type="button">关闭</button>
-      <button id="btn-dir-agent-save" class="btn btn-primary small hidden" type="button">💾 保存文件位置并立即生效</button>
+      <button id="btn-dir-agent-save" class="btn btn-primary small hidden" type="button">💾 保存并立即生效</button>
     </div>
   </div>
 </div>

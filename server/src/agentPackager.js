@@ -382,17 +382,53 @@ try {
     $HealthUrl = "${healthUrl}"
     $ConfigB64 = "${cfgB64}"
 
-    $agentDir   = Join-Path $BaseDir "agent"
-    $inboxDir   = Join-Path $BaseDir "inbox"
-    $scriptsDir = Join-Path $BaseDir "scripts"
+    $agentDir   = Join-Path $BaseDir "agent"        # 只放程序 + 配置（极简，用户不需要碰）
+    # 数据目录（用户唯一需要关心的那个）：文档\AnyDoor\{inbox,logs,cache,scripts}
+    # 这样 %LOCALAPPDATA%\AnyDoor 里只剩 agent\AnyDoorAgent.exe 与 agent\config.json。
+    $DocsRoot   = [Environment]::GetFolderPath('MyDocuments')
+    if (-not $DocsRoot) { $DocsRoot = Join-Path $env:USERPROFILE 'Documents' }
+    $DataRoot   = Join-Path $DocsRoot 'AnyDoor'
+    $inboxDir   = Join-Path $DataRoot 'inbox'
+    $logsDir    = Join-Path $DataRoot 'logs'
+    $cacheDir   = Join-Path $DataRoot 'cache'
+    $scriptsDir = Join-Path $DataRoot 'scripts'
 
     Write-Host "=========================================" -ForegroundColor Cyan
     Write-Host "  LocalLink 网页直装（设备: ${safeLabel}）" -ForegroundColor Cyan
     Write-Host "  安装目录: $BaseDir" -ForegroundColor Cyan
     Write-Host "=========================================" -ForegroundColor Cyan
 
-    Write-Diag "[1/6] 准备目录 $BaseDir..." "White"
-    New-Item -ItemType Directory -Force -Path $agentDir, $inboxDir, $scriptsDir, $logsDir | Out-Null
+    Write-Diag "[1/6] 准备目录（程序 $BaseDir，数据 $DataRoot）..." "White"
+    New-Item -ItemType Directory -Force -Path $agentDir, $inboxDir, $scriptsDir, $logsDir, $cacheDir | Out-Null
+
+    # 旧版把 inbox/logs 放在安装目录里：搬一次到数据目录，避免用户重装后找不到旧文件
+    # （只在目标目录为空时搬，绝不自作主张覆盖新数据）
+    foreach ($pair in @(@('inbox', $inboxDir), @('logs', $logsDir), @('scripts', $scriptsDir))) {
+        $legacy = Join-Path $BaseDir $pair[0]
+        $target = $pair[1]
+        if ((Test-Path $legacy) -and -not (Get-ChildItem -Path $target -Force -ErrorAction SilentlyContinue)) {
+            try {
+                Get-ChildItem -Path $legacy -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    Move-Item -Path $_.FullName -Destination $target -Force -ErrorAction SilentlyContinue
+                }
+                if (-not (Get-ChildItem -Path $legacy -Force -ErrorAction SilentlyContinue)) {
+                    Remove-Item -Path $legacy -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                Write-Diag "  已把旧 $($pair[0]) 搬到 $target" "DarkGray"
+            } catch {}
+        }
+    }
+
+    # 旧版还会在安装目录里留下 presence.txt：数据都在数据目录了，这里只手一下免得用户看到杂文件
+    Remove-Item -Path (Join-Path $BaseDir 'presence.txt') -Force -ErrorAction SilentlyContinue
+    foreach ($stale in @('inbox', 'logs', 'scripts', 'cache')) {
+        $p2 = Join-Path $BaseDir $stale
+        if (Test-Path $p2) {
+            if (-not (Get-ChildItem -Path $p2 -Force -ErrorAction SilentlyContinue)) {
+                Remove-Item -Path $p2 -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 
     Write-Diag "[2/6] 停止旧服务（如有）..." "White"
     sc.exe stop $ServiceName 2>&1 | Out-Null
@@ -436,7 +472,9 @@ try {
     $cfgObj = $cfgJson | ConvertFrom-Json
     $cfgObj.inboxDir = $inboxDir
     $cfgObj.logsDir = $logsDir
-    $cfgObj.allowedRoots = @($inboxDir, $scriptsDir)
+    $cfgObj.cacheDir = $cacheDir
+    $cfgObj.dataDir = $DataRoot
+    $cfgObj.allowedRoots = @($inboxDir)
     [IO.File]::WriteAllText($dstCfg, ($cfgObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
 
     Write-Diag "[4/6] 收紧 config.json 权限（仅 SYSTEM 与 Administrators 可读）..." "White"

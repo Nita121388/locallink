@@ -2119,6 +2119,20 @@ namespace AnyDoorAgent
                     if (!string.IsNullOrEmpty(logsTrim)) installDir = Path.GetDirectoryName(logsTrim) ?? "";
                 }
                 catch { }
+                // 数据目录 = inbox 的上一级（安装时写入 <数据目录>\inbox），找不到就退回 inbox 本身
+                string dataDir = "";
+                try
+                {
+                    string inboxTrim = (_config.InboxDir ?? "").TrimEnd('\\', '/');
+                    if (!string.IsNullOrEmpty(inboxTrim))
+                    {
+                        string pname = Path.GetFileName(inboxTrim);
+                        dataDir = string.Equals(pname, "inbox", StringComparison.OrdinalIgnoreCase)
+                            ? (Path.GetDirectoryName(inboxTrim) ?? inboxTrim)
+                            : inboxTrim;
+                    }
+                }
+                catch { }
                 lock (_configLock)
                 {
                     var resp = new Dictionary<string, object>
@@ -2127,6 +2141,7 @@ namespace AnyDoorAgent
                         { "platform", "windows" },
                         { "configPath", _config.ConfigPath ?? "" },
                         { "installDir", installDir },
+                        { "dataDir", dataDir },
                         { "inboxDir", _config.InboxDir ?? "" },
                         { "allowedRoots", _config.AllowedRoots.ToArray() },
                         { "logsDir", _config.LogsDir ?? "" }
@@ -2188,6 +2203,36 @@ namespace AnyDoorAgent
                 }));
             }
 
+            if (pathOnly == "/local/open-dir" && method == "POST")
+            {
+                // 在服务所在的这台电脑上打开文件管理器（用户点「打开数据目录」时用），
+                // 只接受本机回环调用（IdentityServer 只绑 127.0.0.1），且路径只做存在性校验。
+                string reqPath = GetStr(body, "path", "").Trim();
+                if (string.IsNullOrEmpty(reqPath))
+                {
+                    return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "路径为空" } }));
+                }
+                string target = ResolveWindowsLocalPath(reqPath);
+                try { Directory.CreateDirectory(target); } catch { }
+                if (!Directory.Exists(target))
+                {
+                    return new LocalHttpResponse(404, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "目录不存在: " + target } }));
+                }
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = target,
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    return new LocalHttpResponse(400, serializer.Serialize(new Dictionary<string, object> { { "ok", false }, { "msg", "无法打开目录: " + ex.Message } }));
+                }
+                return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object> { { "ok", true }, { "path", target } }));
+            }
+
             if (pathOnly == "/local/mkdir" && method == "POST")
             {
                 string reqPath = GetStr(body, "path", "").Trim();
@@ -2205,7 +2250,22 @@ namespace AnyDoorAgent
                 lock (_configLock)
                 {
                     string prevInbox = _config.InboxDir;
-                    string rawInbox = GetStr(body, "inboxDir", prevInbox);
+                    // 用户只改「数据目录」：inbox = <数据目录>\inbox，logs 下次重启后跟着走。
+                    // 兼容旧调用方（直接给 inboxDir）。
+                    string rawDataDir = GetStr(body, "dataDir", "").Trim();
+                    string rawInbox = GetStr(body, "inboxDir", rawDataDir.Length > 0 ? "" : prevInbox);
+                    string nextDataDir = "";
+                    if (rawDataDir.Length > 0)
+                    {
+                        nextDataDir = ResolveWindowsLocalPath(rawDataDir);
+                        // 用户若直接把 inbox 路径粘进来，自动剥一层
+                        string leaf = Path.GetFileName(nextDataDir);
+                        if (string.Equals(leaf, "inbox", StringComparison.OrdinalIgnoreCase))
+                        {
+                            nextDataDir = Path.GetDirectoryName(nextDataDir) ?? nextDataDir;
+                        }
+                        rawInbox = Path.Combine(nextDataDir, "inbox");
+                    }
                     string nextInbox = ResolveWindowsLocalPath(rawInbox);
                     bool keepOldInbox = GetBool(body, "keepOldInbox", true);
 
@@ -2235,18 +2295,26 @@ namespace AnyDoorAgent
                     if (!string.IsNullOrWhiteSpace(_config.LogsDir)) addRoot(_config.LogsDir);
 
                     Directory.CreateDirectory(nextInbox);
+                    if (nextDataDir.Length > 0)
+                    {
+                        _config.DataDir = nextDataDir;
+                        // 下次重启生效（当前 logger 已经开在旧 logs 目录上）
+                        _config.LogsDir = Path.Combine(nextDataDir, "logs");
+                        try { Directory.CreateDirectory(_config.LogsDir); } catch { }
+                    }
                     _config.InboxDir = nextInbox;
                     _config.AllowedRoots = nextRoots;
                     _pathGuard = new PathGuard(nextInbox, nextRoots);
                     RestartInboxWatcher();
-                    bool persisted = PersistLocalDirs(nextInbox, nextRoots);
-                    _log.Info("本机目录已更新 (persisted=" + persisted + "): inboxDir=" + nextInbox);
+                    bool persisted = PersistLocalDirs(nextInbox, nextRoots, nextDataDir.Length > 0 ? nextDataDir : null);
+                    _log.Info("本机目录已更新 (persisted=" + persisted + "): inboxDir=" + nextInbox + " dataDir=" + (_config.DataDir ?? ""));
 
                     return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object>
                     {
                         { "ok", true },
                         { "persisted", persisted },
                         { "inboxDir", nextInbox },
+                        { "dataDir", _config.DataDir ?? "" },
                         { "allowedRoots", nextRoots.ToArray() },
                         { "logsDir", _config.LogsDir ?? "" }
                     }));
@@ -2320,7 +2388,7 @@ namespace AnyDoorAgent
             return list;
         }
 
-        private bool PersistLocalDirs(string inboxDir, List<string> allowedRoots)
+        private bool PersistLocalDirs(string inboxDir, List<string> allowedRoots, string dataDir = null)
         {
             if (string.IsNullOrEmpty(_config.ConfigPath) || !File.Exists(_config.ConfigPath)) return false;
             var serializer = CreateSerializer();
@@ -2329,6 +2397,11 @@ namespace AnyDoorAgent
             if (raw == null) return false;
             raw["inboxDir"] = inboxDir;
             raw["allowedRoots"] = allowedRoots.ToArray();
+            if (!string.IsNullOrEmpty(dataDir))
+            {
+                raw["dataDir"] = dataDir;
+                raw["logsDir"] = _config.LogsDir ?? "";
+            }
             File.WriteAllText(_config.ConfigPath, serializer.Serialize(raw) + "\n", new UTF8Encoding(false));
             return true;
         }

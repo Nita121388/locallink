@@ -13,6 +13,8 @@ namespace AnyDoorAgent
         public string DeviceToken { get; set; }
         public List<string> PinnedCertSha256 { get; set; }
         public string InboxDir { get; set; }
+        /// <summary>数据根目录（inbox/logs/cache 的上一级）。安装器写入；用户只需要关心这一个目录。</summary>
+        public string DataDir { get; set; }
         public List<string> AllowedRoots { get; set; }
         public string LogsDir { get; set; }
         public int MaxConcurrentTransfers { get; set; }
@@ -48,8 +50,23 @@ namespace AnyDoorAgent
             cfg.ServerWssUrl = GetString(raw, "serverWssUrl", "wss://192.168.11.15:8100/agent");
             cfg.DeviceId = GetString(raw, "deviceId", "");
             cfg.DeviceToken = GetString(raw, "deviceToken", "");
-            cfg.InboxDir = GetString(raw, "inboxDir", @"C:\primary\project\locallink\inbox");
-            cfg.LogsDir = GetString(raw, "logsDir", @"C:\primary\project\locallink\logs");
+            // 数据根目录：用户唯一需要关心的目录（收到的文件/日志/缓存都在它下面）。
+            // 安装器会显式写 dataDir + inboxDir + logsDir；这里只接「只给了 dataDir」的手写配置。
+            // 不再把仓库路径当默认值（那是开发机专用，写到用户机器上毫无意义）。
+            string dataDirRaw = GetString(raw, "dataDir", "");
+            if (!string.IsNullOrWhiteSpace(dataDirRaw))
+            {
+                dataDirRaw = Environment.ExpandEnvironmentVariables(dataDirRaw.Trim());
+            }
+            string fallbackInbox = string.IsNullOrWhiteSpace(dataDirRaw)
+                ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", "inbox")
+                : Path.Combine(dataDirRaw, "inbox");
+            string fallbackLogs = string.IsNullOrWhiteSpace(dataDirRaw)
+                ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", "logs")
+                : Path.Combine(dataDirRaw, "logs");
+            cfg.DataDir = dataDirRaw;
+            cfg.InboxDir = GetString(raw, "inboxDir", fallbackInbox);
+            cfg.LogsDir = GetString(raw, "logsDir", fallbackLogs);
             cfg.MaxConcurrentTransfers = GetInt(raw, "maxConcurrentTransfers", 3);
             cfg.ExecEnabled = GetBool(raw, "execEnabled", false);
             cfg.PinnedCertSha256 = GetStringList(raw, "pinnedCertSha256");

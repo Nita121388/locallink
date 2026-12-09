@@ -610,6 +610,37 @@ function closeOverlay(id) {
   if (back && document.contains(back) && typeof back.focus === 'function') setTimeout(() => back.focus(), 0);
 }
 
+/**
+ * 「点遮罩关弹窗」的守卫（R12）：
+ * 历史 bug：在弹窗里拖选一段文字（路径、IP、命令），松手落到遮罩上——浏览器把这次拖拽的
+ * 终点算成一次 click，target 变成遮罩 → 弹窗自己关了，选中的东西也没了。
+ * 规则：只有「按下和松开都在遮罩空白处」且「当时没有文本选区」才算点了遮罩。
+ * 用捕获阶段拦，就一次把所有弹窗（含 v2 的）都管住，不需要逐个改监听。
+ */
+let lastPointerDownOnBackdrop = null;
+document.addEventListener(
+  'pointerdown',
+  (ev) => {
+    const t = ev.target;
+    lastPointerDownOnBackdrop = t && t.classList && t.classList.contains('modal-backdrop') ? t : null;
+  },
+  true
+);
+document.addEventListener(
+  'click',
+  (ev) => {
+    const t = ev.target;
+    if (!t || !t.classList || !t.classList.contains('modal-backdrop')) return;
+    const selected = String(window.getSelection?.() ?? '').trim();
+    if (selected || lastPointerDownOnBackdrop !== t) {
+      // 拖选文字 / 从弹窗内部拖到遮罩上：不算「点遮罩」，放行给页面自己的逻辑，但不许关
+      ev.stopPropagation();
+      ev.preventDefault();
+    }
+  },
+  true
+);
+
 /** 随机换 Emoji 头像：访客换自己的；设备主人换本机；管理员换当前选中设备 */
 async function randomizeAvatar() {
   const me = store.state.me || {};
@@ -4023,16 +4054,10 @@ async function callLocalAgent(identity, path, { method = 'GET', body = null } = 
 const dirModalState = {
   identity: null,
   roots: [],
+  dataDir: '',
   logsDir: '',
   inboxDir: '',
 };
-
-function highlightDirModalChips(curVal) {
-  const cur = String(curVal || '').trim().toLowerCase();
-  document.querySelectorAll('#dir-modal-install-chips .dir-chip').forEach((b) => {
-    b.classList.toggle('active', String(b.dataset.dir || '').toLowerCase() === cur);
-  });
-}
 
 function setDirAgentStatus(msg, cls = '') {
   const st = $('dir-agent-status');
@@ -4106,54 +4131,24 @@ function addRootToModal(rawPath) {
   return true;
 }
 
+/**
+ * 数据目录提示：用户只需要知道「收到的文件放在哪」，不需要知道程序装在哪、配置在哪。
+ * 程序与配置固定在 %LOCALAPPDATA%\AnyDoor（自动管理），日志/共享目录收进「高级」里。
+ */
 function renderDirAgentMeta(cfg) {
-  const box = $('dir-agent-meta');
-  if (!box) return;
-  box.innerHTML = '';
-  const rows = [
-    ['当前安装位置', cfg.installDir || '—'],
-    ['配置文件路径', cfg.configPath || '—'],
-  ];
-  for (const [k, v] of rows) {
-    const row = el('div', { class: 'dir-meta-row' });
-    row.append(
-      el('span', { class: 'muted', text: `${k}：` }),
-      el('span', { class: 'dir-meta-val', text: v }),
-      el('button', {
-        class: 'btn btn-ghost small',
-        type: 'button',
-        text: '📋 复制',
-        onclick: async () => {
-          if (!v || v === '—') return;
-          toast((await copyText(v)) ? COPY.copyOk(k) : COPY.copyFailed, 'info');
-        },
-      })
-    );
-    box.appendChild(row);
-  }
+  const hint = $('dir-modal-data-hint');
+  if (!hint) return;
+  const dataDir = cfg.dataDir || (cfg.inboxDir ? String(cfg.inboxDir).replace(/[\/]inbox[\/]?$/i, '') : '');
+  hint.textContent = dataDir
+    ? `数据目录：${dataDir}（收到的文件在 inbox，日志/缓存在同一层）`
+    : '';
 }
 
 async function openDirSettingsModal() {
   closeSettingsMenu();
   const overlay = $('dir-settings-overlay');
   if (!overlay) return;
-  openOverlay('dir-settings-overlay', { focus: '#dir-modal-install-input' });
-
-  const installInput = $('dir-modal-install-input');
-  const curInstall = getInstallDir();
-  if (installInput) {
-    installInput.value = curInstall;
-    installInput.select?.();
-  }
-  highlightDirModalChips(curInstall);
-
-  const isUnix = ['macos', 'linux'].includes(detectClientPlatform());
-  const installHint = $('dir-modal-install-hint');
-  if (installHint) {
-    installHint.textContent = isUnix
-      ? '当前为 macOS / Linux（默认安装到 ~/.anydoor）；Windows 默认使用 %LOCALAPPDATA%\\AnyDoor。'
-      : 'Windows 默认使用 %LOCALAPPDATA%\\AnyDoor（会在目标电脑自动展开为当前用户的 AppData\\Local\\AnyDoor）。';
-  }
+  openOverlay('dir-settings-overlay', { focus: '#dir-modal-inbox-input' });
 
   const badge = $('dir-agent-badge');
   const offlineHint = $('dir-agent-offline-hint');
@@ -4187,8 +4182,9 @@ async function openDirSettingsModal() {
     onlinePanel.classList.remove('hidden');
     saveAgentBtn.classList.remove('hidden');
 
+    dirModalState.dataDir = cfg.dataDir || String(dirModalState.inboxDir || '').replace(/[\/]inbox[\/]?$/i, '');
     renderDirAgentMeta(cfg);
-    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.inboxDir;
+    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.dataDir || dirModalState.inboxDir;
     renderDirRootsList();
   } catch (err) {
     badge.className = 'tag tag-offline';
@@ -4347,55 +4343,24 @@ $('btn-dir-settings-cancel')?.addEventListener('click', closeDirSettingsModal);
 $('dir-settings-overlay')?.addEventListener('click', (ev) => {
   if (ev.target.id === 'dir-settings-overlay') closeDirSettingsModal();
 });
-$('dir-modal-install-chips')?.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('.dir-chip');
-  if (!btn) return;
-  const dir = btn.dataset.dir || DEFAULT_INSTALL_DIR;
-  if ($('dir-modal-install-input')) $('dir-modal-install-input').value = dir;
-  highlightDirModalChips(dir);
-});
-$('dir-modal-install-input')?.addEventListener('input', (ev) => {
-  highlightDirModalChips(ev.target.value);
-});
-$('btn-dir-install-copy')?.addEventListener('click', async () => {
-  const val = $('dir-modal-install-input')?.value?.trim() || getInstallDir();
-  toast((await copyText(val)) ? COPY.copyOk('默认安装目录') : COPY.copyFailed, 'info');
-});
-$('btn-dir-install-paste')?.addEventListener('click', async () => {
-  const text = await pasteIntoInput($('dir-modal-install-input'), '安装目录');
-  if (text) highlightDirModalChips(text);
-});
-$('btn-dir-install-reset')?.addEventListener('click', () => {
-  if ($('dir-modal-install-input')) $('dir-modal-install-input').value = DEFAULT_INSTALL_DIR;
-  highlightDirModalChips(DEFAULT_INSTALL_DIR);
-  try {
-    const saved = saveInstallDir(DEFAULT_INSTALL_DIR);
-    toast(`已恢复默认安装目录：${saved}`, 'info');
-  } catch (err) {
-    toast(err.message || '恢复默认失败', 'error');
-  }
-});
-$('btn-dir-install-save')?.addEventListener('click', () => {
-  try {
-    const saved = saveInstallDir($('dir-modal-install-input')?.value);
-    if ($('dir-modal-install-input')) $('dir-modal-install-input').value = saved;
-    highlightDirModalChips(saved);
-    toast(`已保存默认安装目录：${saved}`, 'info');
-  } catch (err) {
-    toast(err.message || '目录不合法', 'error');
-  }
-});
-
 $('btn-dir-inbox-copy')?.addEventListener('click', async () => {
   const val = $('dir-modal-inbox-input')?.value?.trim();
-  if (!val) return toast('接收目录为空', 'error');
-  toast((await copyText(val)) ? COPY.copyOk('接收目录') : COPY.copyFailed, 'info');
+  if (!val) return toast('数据目录为空', 'error');
+  toast((await copyText(val)) ? COPY.copyOk('数据目录') : COPY.copyFailed, 'info');
 });
-$('btn-dir-inbox-paste')?.addEventListener('click', () => pasteIntoInput($('dir-modal-inbox-input'), '接收目录'));
+$('btn-dir-inbox-open')?.addEventListener('click', async () => {
+  const val = $('dir-modal-inbox-input')?.value?.trim();
+  if (!val) return toast('数据目录为空', 'error');
+  try {
+    await callLocalAgent(dirModalState.identity, '/local/open-dir', { method: 'POST', body: { path: val } });
+  } catch (err) {
+    toast(friendlyError('打开数据目录', err), 'error');
+  }
+});
 $('btn-dir-inbox-browse')?.addEventListener('click', () => {
   openLocalDirPicker({
-    title: '📂 选择默认接收目录（inboxDir）',
-    initialPath: $('dir-modal-inbox-input')?.value?.trim() || dirModalState.inboxDir,
+    title: '📂 选择数据目录',
+    initialPath: $('dir-modal-inbox-input')?.value?.trim() || dirModalState.dataDir || dirModalState.inboxDir,
     onPick: (chosen) => {
       if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = chosen;
       renderDirRootsList();
@@ -4428,31 +4393,37 @@ $('dir-modal-root-input')?.addEventListener('keydown', (ev) => {
 $('btn-dir-agent-save')?.addEventListener('click', async () => {
   const identity = dirModalState.identity;
   if (!identity) return toast('未检测到运行中的本机 Agent', 'error');
-  const nextInbox = $('dir-modal-inbox-input')?.value?.trim();
-  if (!nextInbox) return toast('接收目录不能为空', 'error');
+  // 用户改的是「数据目录」：收到的文件固定落在 <数据目录>\inbox。
+  // 若用户直接把 ...\inbox 粘进来，这里自动剥掉，避免出现 inbox\inbox。
+  let dataDir = $('dir-modal-inbox-input')?.value?.trim();
+  if (!dataDir) return toast('数据目录不能为空', 'error');
+  dataDir = dataDir.replace(/[\/]+$/, '');
+  if (/[\/]inbox$/i.test(dataDir)) dataDir = dataDir.replace(/[\/]inbox$/i, '');
   const keepOldInbox = !!$('dir-modal-keep-old')?.checked;
   const btn = $('btn-dir-agent-save');
   btn.disabled = true;
-  setDirAgentStatus('正在保存并热更新本机 Agent 目录…');
+  setDirAgentStatus('正在保存并热更新本机数据目录…');
   try {
     const res = await callLocalAgent(identity, '/local/config', {
       method: 'POST',
       body: {
-        inboxDir: nextInbox,
+        dataDir,
         allowedRoots: dirModalState.roots,
         keepOldInbox,
       },
     });
     dirModalState.inboxDir = res.inboxDir;
     dirModalState.logsDir = res.logsDir || dirModalState.logsDir;
+    dirModalState.dataDir = res.dataDir || dataDir;
     dirModalState.roots = Array.isArray(res.allowedRoots) ? res.allowedRoots : [];
-    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.inboxDir;
+    if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.dataDir;
+    renderDirAgentMeta({ dataDir: dirModalState.dataDir, inboxDir: res.inboxDir });
     renderDirRootsList();
-    setDirAgentStatus(`✅ 已保存并立即生效：接收目录 ${res.inboxDir}`, 'done');
-    toast('本机文件位置已更新并立即生效', 'info');
+    setDirAgentStatus(`✅ 已保存并立即生效：数据目录 ${dirModalState.dataDir}（收到的文件在 inbox）`, 'done');
+    toast('数据目录已更新', 'info');
   } catch (err) {
     setDirAgentStatus(err.message || '保存失败', 'error');
-    toast(err.message || '保存文件位置失败', 'error');
+    toast(err.message || '保存数据目录失败', 'error');
   } finally {
     btn.disabled = false;
   }

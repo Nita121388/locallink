@@ -61,12 +61,16 @@ export function normalizeProfile(name, raw, configDir) {
     if (!v) return '';
     return path.isAbsolute(v) ? v : path.resolve(configDir, v);
   };
-  const inboxDir = resolvePath(p.inboxDir, path.join(configDir, '..', 'inbox', name));
+  // 数据根目录：用户唯一需要关心的目录（收到的文件/日志/缓存都在它下面）。
+  // 程序与配置不在这里：Windows 配置在 %LOCALAPPDATA%\AnyDoor\agent\config.json。
+  // 未显式给 dataDir 时保持旧行为（相对配置文件上一级），不破坏已有部署。
+  const dataRoot = expandHome(p.dataDir) || path.join(configDir, '..');
+  const inboxDir = resolvePath(p.inboxDir, path.join(dataRoot, 'inbox', name));
   const allowedRoots = (Array.isArray(p.allowedRoots) && p.allowedRoots.length ? p.allowedRoots : [inboxDir]).map((r) =>
     resolvePath(r, '')
   );
-  const logsDir = resolvePath(p.logsDir, path.join(configDir, '..', 'logs', name));
-  const cacheDir = resolvePath(p.cacheDir, path.join(configDir, '..', 'cache', name));
+  const logsDir = resolvePath(p.logsDir, path.join(dataRoot, 'logs', name));
+  const cacheDir = resolvePath(p.cacheDir, path.join(dataRoot, 'cache', name));
 
   return {
     name,
@@ -86,6 +90,7 @@ export function normalizeProfile(name, raw, configDir) {
     allowedRoots,
     logsDir,
     cacheDir,
+    dataDir: dataRoot,
     offlineCache: p.offlineCache !== false,
     connectPolicy: ['always', 'pauseWhenWorkOnline'].includes(p.connectPolicy)
       ? p.connectPolicy

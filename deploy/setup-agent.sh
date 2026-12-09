@@ -151,7 +151,9 @@ node -e '
     } catch { /* 损坏的旧配置直接重建 */ }
   }
 
-  const inbox=path.join(home,".locallink","inbox",profileName);
+  // 用户只需要关心这一个目录：~/AnyDoor（收到的文件/日志/缓存都在它下面）
+  const dataRoot=path.join(home,"AnyDoor");
+  const inbox=path.join(dataRoot,"inbox",profileName);
   cfg.profiles[profileName]={
     label,
     baseUrl,
@@ -163,16 +165,17 @@ node -e '
     powerMode:"battery-friendly",
     presence:"receive-only",
     connectPolicy:"always",
+    dataDir:dataRoot,
     inboxDir:inbox,
     allowedRoots:[inbox],
-    logsDir:path.join(home,".locallink","logs",profileName),
-    cacheDir:path.join(home,".locallink","cache",profileName),
+    logsDir:path.join(dataRoot,"logs",profileName),
+    cacheDir:path.join(dataRoot,"cache",profileName),
     offlineCache:true,
   };
   cfg.defaultProfile=profileName;
 
   fs.mkdirSync(inbox,{recursive:true});
-  fs.mkdirSync(path.join(home,".locallink","logs",profileName),{recursive:true});
+  fs.mkdirSync(path.join(dataRoot,"logs",profileName),{recursive:true});
   fs.writeFileSync(cfgPath,JSON.stringify(cfg,null,2)+"\n",{mode:0o600});
   try{fs.chmodSync(cfgPath,0o600);}catch{}
   console.log(Object.keys(cfg.profiles).join(","));
