@@ -1700,10 +1700,9 @@ function mountOwnerActions() {
   const isMaster = () => !!store.state.me?.isMaster;
   const refresh = () => {
     const personal = isPersonal();
-    // 已经是管理员（本机组件自证 / SSH admin / 主口令）就不用再「用主口令认领」了，
-    // 否则会让人以为「必须输口令」，而实际上他已经有权限。
-    const alreadyAdmin = isMaster() || isApprover();
-    claim.classList.toggle('hidden', !personal || alreadyAdmin);
+    // 认领项保留（它是「把管理员身份长期绑定到人」的唯一手段：换电脑、重装组件后仍然是你），
+    // 但文案里说清是可选项——本机组件已经给了管理员权限，不认领也能用。
+    claim.classList.toggle('hidden', !personal || isMaster());
     logout.classList.toggle('hidden', !personal || !isMaster());
     if (disconnect) disconnect.classList.toggle('hidden', !personal);
   };
