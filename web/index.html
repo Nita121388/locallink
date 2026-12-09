@@ -455,25 +455,13 @@
       <button id="btn-enable-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
-      <p id="enable-receive-desc" class="muted small-text" style="margin:0;">这台电脑现在只能发、不能收。装上本机组件（装一次就行）就能接收文本、文件与远程命令。</p>
-      <label class="check-row" style="cursor:default">
-        <div>
-          <strong>只需做一次</strong>
-          <div class="check-sub">生成一条命令，粘贴运行并确认一次权限弹窗；不装也能继续向外发。</div>
-        </div>
-      </label>
-      <!-- 安装位置（2026-12-08 简化）：不再让用户选路径，一律装到各平台默认目录。
-           装好上线后如需改「实际收文件的位置」，在 ⚙️ →「安装目录与文件位置」里改。 -->
-      <div id="enable-install-dir-block" style="display:block; margin-top:10px;">
-        <span class="muted small-text">安装位置</span>
-        <div id="enable-install-dir-fixed" class="install-dir-fixed">%LOCALAPPDATA%\AnyDoor</div>
-        <div class="muted small-text" style="margin-top:4px;">固定默认路径，无需填写。装好上线后可在 ⚙️ →「安装目录与文件位置」里改实际收文件位置。</div>
-        <div id="enable-platform-hint" class="muted small-text hidden" style="margin-top:8px;"></div>
-      </div>
+      <p id="enable-receive-desc" style="margin:0;">这台电脑现在只能发、不能收。装一次本机组件就能接收文本、文件与远程命令。</p>
+      <div id="enable-platform-hint" class="muted small-text hidden"></div>
 
-      <!-- 首选：复制一行命令（不落地任何临时文件，2026-12-08） -->
-      <div id="enable-cmd-wrap" class="hidden" style="margin-top:12px;">
-        <div id="enable-cmd-hint" class="muted small-text" style="margin-bottom:6px;">把这行命令粘贴到目标电脑的 <strong>PowerShell</strong> 里回车即可（不会下载任何脚本文件）：</div>
+      <!-- 首选：复制一行命令（不落地任何临时文件）。安装位置固定用各平台默认目录，
+           装好上线后可在 ⚙️「安装目录与文件位置」里改实际收文件位置。 -->
+      <div id="enable-cmd-wrap" class="hidden">
+        <div id="enable-cmd-hint" class="muted small-text" style="margin-bottom:6px;">把这行命令粘贴到 <strong>PowerShell</strong> 里回车即可：</div>
         <pre id="enable-cmd" class="guide-cmd">生成中…</pre>
         <div class="ssh-actions">
           <button id="btn-enable-copy" class="btn btn-primary small" type="button">📋 复制命令</button>

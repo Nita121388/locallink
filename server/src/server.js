@@ -1040,6 +1040,71 @@ export function createServerApp(configPathArg) {
     }
   });
 
+  // ========== 本机自动认领（同源 IP 匹配）==========
+  // 背景（2026-12-09 实测）：Chrome 的 Local Network Access 策略会把「https 公网页面
+  // 去 fetch http://127.0.0.1:8137/identity」直接拒掉（ERR_FAILED / blocked by CORS
+  // “Permission was denied for this request to access the `loopback` address space”）。
+  // 于是：本机 Agent 明明在线，网页却拿不到自证 → 被拦到门禁页 → 被迫输入主口令。
+  // 兜底：Agent 连服务端时的出口 IP 与浏览器相同，服务端据此就能认出「这台机器」。
+  //
+  // 安全边界：
+  //   · 仅个人模式下默认开启（公司内网模式必须显式 enabled:true）；
+  //   · 只允许「此刻在线、且连接 IP 与浏览器 IP 完全相等」的设备，离线不可认领；
+  //   · 多个候选时不自作主张，由用户在页面上选；
+  //   · 全部写审计（auth.ip_claim_ok / auth.ip_claim_denied），带限流。
+  const ipClaimPolicy = () => {
+    const cfg = (auth.config.auth && auth.config.auth.ipClaim) || {};
+    const personal = config.serverMode === 'personal';
+    return {
+      enabled: cfg.enabled === true || (personal && cfg.enabled !== false),
+      // auto：页面无需点击直接换会话；false（默认）需要用户点一下「就是我」
+      auto: cfg.auto === true,
+    };
+  };
+
+  /** 与浏览器同 IP 且此刻在线的设备（候选清单） */
+  const ipClaimCandidates = (req) => {
+    const ip = normalizeIp(req.socket?.remoteAddress);
+    if (!ip || ip === 'unknown') return { ip, list: [] };
+    const list = deviceViewList()
+      .filter((d) => d.online && d.remoteIp && normalizeIp(d.remoteIp) === ip)
+      .map((d) => ({ deviceId: d.deviceId, label: d.label || '', hostname: d.hostname || '', os: d.os || '' }));
+    return { ip, list };
+  };
+
+  app.get('/api/auth/ip-claim', (req, res) => {
+    const policy = ipClaimPolicy();
+    if (!policy.enabled) return res.json({ ok: true, data: { enabled: false, candidates: [] } });
+    const { list } = ipClaimCandidates(req);
+    res.json({ ok: true, data: { enabled: true, auto: policy.auto, candidates: list } });
+  });
+
+  app.post('/api/auth/ip-claim', (req, res) => {
+    if (!guardAuthRate(req, res, 'device-login')) return;
+    const policy = ipClaimPolicy();
+    const ip = normalizeIp(req.socket?.remoteAddress);
+    if (!policy.enabled) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '本机自动认领已关闭' });
+    }
+    const { list } = ipClaimCandidates(req);
+    const wanted = String(req.body?.deviceId || '');
+    const hit = wanted ? list.find((d) => d.deviceId === wanted) : list.length === 1 ? list[0] : null;
+    if (!hit) {
+      auth.recordLoginFailure(ip, 'device-login');
+      audit.write({ action: 'auth.ip_claim_denied', ip, wanted, candidates: list.map((d) => d.deviceId) });
+      return res.status(401).json({
+        ok: false,
+        code: 'E_AUTH',
+        msg: list.length ? '请选择要认领的本机设备' : '这台电脑没有在线的本机组件（先装好本机组件，或用主口令认领）',
+        candidates: list,
+      });
+    }
+    const { token, maxAgeSec, scopes, actor } = auth.createDeviceSession(hit.deviceId, { remember: true });
+    setSessionCookie(res, token, maxAgeSec);
+    audit.write({ action: 'auth.ip_claim_ok', deviceId: hit.deviceId, ip, actor });
+    res.json({ ok: true, actor, deviceId: hit.deviceId, label: hit.label, scopes, maxAgeSec, loginMode: 'device' });
+  });
+
   // ========== 设备免登录（每台电脑 = 一个身份）==========
   // 浏览器同机请求 http://127.0.0.1:<identityPort>/identity 拿到 {deviceId, webLoginKey}，
   // 这里校验 key 与设备 WSS 上报的一致，通过就直接发会话 Cookie（无需密码）。

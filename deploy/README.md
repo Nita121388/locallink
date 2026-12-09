@@ -66,6 +66,25 @@ bash deploy/anydoor.sh start|stop|restart
 bash deploy/anydoor.sh show-join     # 重新显示主机自身加入码
 ```
 
+## 本机自动登录（浏览器 Local Network Access 限制）
+
+公网 HTTPS 页面去读 `http://127.0.0.1:8137/identity`（本机 Agent 自证）会被新版 Chrome 直接拒掉：
+`Permission was denied for this request to access the 'loopback' address space`。
+结果就是「Agent 明明在线，网页却进不去，被拦到门禁页要输主口令」。
+
+兜底方案：`/api/auth/ip-claim` —— 服务端拿「Agent 连过来的出口 IP」与「浏览器的出口 IP」比对，
+同一个 IP 且设备此刻在线，就当成本机（门禁页会显示「检测到这台电脑的本机组件 → 用 XXX 进入」）。
+
+配置（`server/config.json` 的 `auth.ipClaim`）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | 个人模式 `true` / 公司内网 `false` | 关了就只能输主口令 |
+| `auto` | `false` | `true` 则页面不弹按钮直接换会话（同一 NAT 下有多台设备时会自动选唯一那台，多台仍让人挑） |
+
+安全边界：只认「此刻在线 + 出口 IP 完全相同」的设备；多候选不自作主张；全程写审计
+`auth.ip_claim_ok` / `auth.ip_claim_denied`，并受 `device-login` 同一条限流。
+
 ## 注意事项
 
 - **IP 稳定性**：证书 SAN 与 Agent 配置都写死了局域网 IP。建议路由器上给主机绑定静态 IP；IP 变了就重跑 `lan`（会为新 IP 重签证书）并在各设备重跑 `setup-agent`。

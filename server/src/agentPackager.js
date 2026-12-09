@@ -369,7 +369,7 @@ function Pause-Exit([int]$code) {
 }
 
 $BaseDir = [Environment]::ExpandEnvironmentVariables($(if ($InstallDir) { $InstallDir } else { "${normalizedBase}" })).Trim().TrimEnd('\')
-if ($BaseDir -notmatch '^[A-Za-z]:\\') {
+if ($BaseDir -notmatch '^[A-Za-z]:\\\\') {
     Write-Host "安装目录不合法: $BaseDir（需要形如 C:\\LocalLink 或 %LOCALAPPDATA%\\AnyDoor）" -ForegroundColor Red
     Pause-Exit 1
 }

@@ -118,12 +118,29 @@ export function removeDevice(deviceId) {
 }
 
 /**
- * 是否判定为「本机」：唯一依据是同机 Agent 通过 127.0.0.1 自证（loopbackDeviceId）。
+ * 是否判定为「本机」：同机 Agent 通过 127.0.0.1 自证（loopbackDeviceId）。
  * 已彻底去掉手动认领与 IP 猜测（内网 SNAT 下 IP 不可信）。
  */
 export function isLocalDevice(dev) {
   if (!dev) return false;
   return !!state.loopbackDeviceId && dev.deviceId === state.loopbackDeviceId;
+}
+
+/**
+ * 弱证据「本机」：当前会话就绑在这台设备上（loginMode==='device'），但同机 Agent 没自证。
+ * 典型场景：本机装过组件、但 Agent 现在没跑（或被指到了别的服务器）——此时列表里
+ * 依然应该指出「这台就是你正在用的电脑」，否则用户会去别处找自己。
+ * 与 isLocalDevice 的区别：不能据此推断「它一定能收发」，所以 UI 上要和强证据区分开。
+ */
+export function isSessionDevice(dev) {
+  if (!dev) return false;
+  const me = state.me;
+  return !!me && me.loginMode === 'device' && !!me.deviceId && dev.deviceId === me.deviceId;
+}
+
+/** 任一证据成立即视为「我这台机器」：强证据优先，弱证据兜底（列表标识/隐藏本机用它） */
+export function isSelfDevice(dev) {
+  return isLocalDevice(dev) || isSessionDevice(dev);
 }
 
 /** 自动识别本机：只认 127.0.0.1 Agent 自证，命中即返回设备记录 */

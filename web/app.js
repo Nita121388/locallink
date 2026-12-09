@@ -1565,7 +1565,7 @@ function renderDevices() {
   list.innerHTML = '';
   const allDevices = store.state.devices;
   // 用户可手动在左侧列表隐藏「本机」（不影响功能，只影响列表展示）
-  const devices = store.state.hideSelf ? allDevices.filter((d) => !store.isLocalDevice(d)) : allDevices;
+  const devices = store.state.hideSelf ? allDevices.filter((d) => !store.isSelfDevice(d)) : allDevices;
   const onlineCount = devices.filter((d) => d.online).length;
   // 侧栏计数只报「几台在线」，不报分数（分数是运维视角，用户只关心现在谁能收）
   if ($('device-count')) {
@@ -1591,7 +1591,13 @@ function renderDevices() {
     return;
   }
   for (const dev of devices) {
-    const isLocal = store.isLocalDevice(dev);
+    // 「本机」两种证据（见 store.isSelfDevice）：
+    //   强：同机 Agent 通过 127.0.0.1 自证（能收发）
+    //   弱：当前会话就绑在这台设备上，但 Agent 没自证（典型=装过但没跑，所以显示离线）
+    // 强证据：本机 Agent 自证；或者「会话就绑在这台设备上」且它此刻在线（Agent 正连着，
+    // 只是浏览器读不到 127.0.0.1 自证——见 server 的 /api/auth/ip-claim 注释）
+    const isLocalStrong = store.isLocalDevice(dev) || (store.isSessionDevice(dev) && !!dev.online);
+    const isLocal = isLocalStrong || store.isSessionDevice(dev);
     const unread = store.unreadCount(dev.deviceId);
     const latest = store.latestMessage(dev.deviceId);
     const node = el('div', {
@@ -1609,7 +1615,17 @@ function renderDevices() {
     const info = el('div', { class: 'device-info' });
     const top = el('div', { class: 'device-top' });
     top.append(el('span', { class: 'device-name', text: dev.label || dev.name || dev.deviceId }));
-    if (isLocal) top.append(el('span', { class: 'tag tag-self', text: '本机' }));
+    if (isLocal) {
+      top.append(
+        el('span', {
+          class: `tag tag-self${isLocalStrong ? '' : ' tag-self-session'}`,
+          text: '本机',
+          title: isLocalStrong
+            ? '就是这台电脑（本机组件已自证）'
+            : '就是这台电脑（当前页面以它的身份登录），但没检测到本机组件在运行，所以显示离线',
+        })
+      );
+    }
     // 无代理身份（CI / 外部项目）：它永远不会上线，不要让人误以为掉线了
     if (dev.agentless) {
       top.append(el('span', { class: 'tag tag-agentless', text: '🤖 无代理身份', title: '只作为申请方存在，不收发内容、不能被远程操作' }));
@@ -1800,9 +1816,14 @@ function renderWorkspaceHead() {
     wakeBtn.onclick = () => v2.wakeDevice(dev.deviceId);
   }
 
-  // 自动识别本机（loopback 自证，唯一依据；无手动认领按钮）
-  const isLocal = store.isLocalDevice(dev);
+  // 自动识别本机（loopback 自证 / 当前会话绑定的身份）
+  const isLocal = store.isSelfDevice(dev);
   $('badge-local').classList.toggle('hidden', !isLocal);
+  if (isLocal) {
+    $('badge-local').title = store.isLocalDevice(dev)
+      ? '就是这台电脑（本机组件已自证）'
+      : '就是这台电脑（当前页面以它的身份登录），但没检测到本机组件在运行';
+  }
   if ($('drag-target-name')) $('drag-target-name').textContent = dev.label || dev.name || dev.deviceId;
 
   // 接单状态三态分段开关（只建一次；显示与否由下方本机判定控制）
@@ -3784,17 +3805,6 @@ function saveInstallDir(input) {
   return p;
 }
 
-/** 打开「让这台电脑能收发」时渲染安装位置（2026-12-08 简化：不再可编辑） */
-function fillInstallDirInput() {
-  const fixed = $('enable-install-dir-fixed');
-  const platform = detectClientPlatform();
-  if (fixed) {
-    fixed.textContent =
-      platform === 'macos' || platform === 'linux' ? '~/.anydoor' : '%LOCALAPPDATA%\\AnyDoor';
-  }
-  applyPlatformLayout();
-}
-
 /**
  * 按浏览器平台切换「加入本机组件」面板：
  *  - Windows：目录输入 + 快捷 chips + 弹窗选择（PowerShell 安装）
@@ -3829,11 +3839,12 @@ function openEnableReceive() {
   if (!overlay) return;
   openOverlay('enable-receive-overlay');
   $('enable-receive-status').classList.add('hidden');
-  fillInstallDirInput();
+  // 安装位置固定为各平台默认目录（Windows %LOCALAPPDATA%\AnyDoor / macOS·Linux ~/.anydoor），
+  // 弹窗里不再啰嗦这件事；装好上线后到 ⚙️「安装目录与文件位置」改实际收文件位置。
   applyPlatformLayout();
   $('enable-receive-desc').textContent = needsSelfRegister()
-    ? '这台电脑装着组件，但服务端没有它的记录（可能被移除或换了服务器）。生成一条加入命令重跑一次即可恢复收发。'
-    : '这台电脑现在只能向外发，不收东西。装一次本机组件（生成一条命令，粘进 PowerShell 回车）就能接收文本、文件与远程命令。';
+    ? '本机组件连着别的服务器（或已被移除）。生成一条加入命令重跑一次即可恢复。'
+    : '这台电脑现在只能发、不能收。生成一条命令粘进 PowerShell 回车就能接收文本、文件与远程命令。';
   // 主路径是「生成可复制的命令」，不是「下载 .cmd 再双击」
   $('btn-enable-download').textContent = needsSelfRegister() ? '📋 重新生成加入命令' : '📋 生成加入命令';
   // 重新打开时把上一次生成的命令收起来，避免误用已过期的 15 分钟短链
@@ -3902,7 +3913,7 @@ $('btn-enable-download').onclick = async () => {
         await navigator.clipboard.writeText(cmd);
         status.className = 'ssh-status done';
         status.classList.remove('hidden');
-        status.textContent = `已复制「${data.label}」的加入命令 · 到目标电脑的 PowerShell 粘贴回车即可（会弹一次 UAC）`;
+        status.textContent = `已复制「${data.label}」的加入命令 · 粘进 PowerShell 回车即可（会弹一次 UAC）`;
         toast('加入命令已复制，粘贴到目标电脑的 PowerShell 回车即可', 'info');
       } catch {
         status.className = 'ssh-status';

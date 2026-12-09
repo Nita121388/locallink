@@ -273,6 +273,55 @@ export function maybeShowGate(me) {
       if (open) setTimeout(() => masterInput.focus(), 180);
     };
 
+    // ①.5 本机自动识别（优先于一切手动步骤）
+    // 浏览器 Local Network Access 会拦掉页面去读 127.0.0.1:8137 的自证，所以改由服务端看
+    // 「哪个在线 Agent 的出口 IP 与本浏览器相同」——本机装了组件时，正常一秒就进去了。
+    const selfPanel = el('div', { class: 'g-self-panel hidden' });
+
+    async function trySelfClaim() {
+      let info;
+      try {
+        const r = await fetch('/api/auth/ip-claim', { credentials: 'same-origin' });
+        const j = await r.json();
+        info = j?.data;
+      } catch {
+        return false;
+      }
+      if (!info?.enabled || !info.candidates?.length) return false;
+      const c = info.candidates.length === 1 ? info.candidates[0] : null;
+      if (info.auto && c) return doSelfClaim(c.deviceId, c.label);
+      // 让人看一眼再点：同一出口 IP 可能有多台设备（家里/办公室 NAT 下），必须能选。
+      selfPanel.innerHTML = '';
+      selfPanel.append(
+        el('div', { class: 'g-self-title', text: '💻 检测到这台电脑的本机组件' }),
+        el('div', { class: 'g-self-list' },
+          ...info.candidates.map((d) =>
+            el('button', {
+              class: 'g-btn g-btn-primary',
+              type: 'button',
+              text: `用「${d.label || d.deviceId.slice(0, 8)}」进入`,
+              onclick: () => doSelfClaim(d.deviceId, d.label),
+            })
+          )),
+        el('div', { class: 'g-self-hint', text: '不需要输主口令：本机组件已连在这个服务端上。' })
+      );
+      selfPanel.classList.remove('hidden');
+      return true;
+    }
+
+    async function doSelfClaim(deviceId, label) {
+      setStatus('正在用本机身份登录…');
+      try {
+        await ctx.api('/api/auth/ip-claim', { method: 'POST', body: JSON.stringify({ deviceId }) });
+        setStatus(`已识别本机组件「${label || ''}」，正在进入…`);
+        setTimeout(() => location.reload(), 600);
+        return true;
+      } catch (err) {
+        setStatus(friendlyError('本机自动登录', err), true);
+        return false;
+      }
+    }
+
     const statusMsg = el('p', { class: 'g-status' });
     const setStatus = (text, isError) => {
       statusMsg.textContent = text || '';
@@ -289,6 +338,7 @@ export function maybeShowGate(me) {
     card.append(
       header,
       el('h1', { class: 'g-title', text: '加入设备网' }),
+      selfPanel,
       el('p', { class: 'g-claim-desc', text: '给这台设备起个名字，主人同意后即可加入，之后就能互相收发文件与文本。' }),
       stepKnock,
       stepWait,
@@ -299,6 +349,11 @@ export function maybeShowGate(me) {
       statusMsg
     );
     root.append(card);
+
+    // 进页面先问一句服务端「这台电脑有没有在线的本机组件」；有就不该让人手输口令
+    trySelfClaim().then((shown) => {
+      if (shown) claimToggle.classList.remove('hidden');
+    });
 
     let pollTimer = null;
     let countdownTimer = null;
