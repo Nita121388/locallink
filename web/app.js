@@ -500,10 +500,13 @@ function renderSettingsMenu() {
   // 身份信息区
   const av = $('settings-avatar');
   const localDev = me.deviceId ? store.deviceById(me.deviceId) : null;
+  // 顺序很重要：本机设备会话下「设备记录里的头像」才是最新的（换 Emoji 经 SSE 更新到这里），
+  // me.avatar 是登录那一刻的快照，放在前面会让菜单头像永远停在旧值。
   const a =
-    me.avatar ||
-    localDev?.avatar ||
-    (me.loginMode === 'admin' || isAdmin ? { emoji: '👑', bg: 'linear-gradient(135deg,#fde68a,#d97706)' } : { emoji: '🦊', bg: 'linear-gradient(135deg,#fbcfe8,#ec4899)' });
+    (me.loginMode === 'device' ? localDev?.avatar || me.avatar : me.avatar || localDev?.avatar) ||
+    (me.loginMode === 'admin' || isAdmin
+      ? { emoji: '👑', bg: 'linear-gradient(135deg,#fde68a,#d97706)' }
+      : { emoji: '🦊', bg: 'linear-gradient(135deg,#fbcfe8,#ec4899)' });
   av.textContent = a.emoji || '⚙️';
   av.style.background = a.bg || '';
   $('settings-name').textContent =
@@ -1352,6 +1355,8 @@ function connectSse() {
     const { deviceId, avatar } = JSON.parse(ev.data);
     const dev = store.deviceById(deviceId);
     if (dev) store.upsertDevice({ ...dev, avatar });
+    // 改的是自己这台：同步会话快照，否则菜单里的头像会一直停在登录时的旧值
+    if (store.state.me?.deviceId === deviceId) store.state.me = { ...store.state.me, avatar };
     renderDevices();
     renderWorkspaceHead();
     renderSettingsMenu();

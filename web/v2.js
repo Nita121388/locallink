@@ -86,6 +86,18 @@ export const isPersonal = () => store.state.serverInfo?.personal === true;
 /** 移动端视口判定（≤768px）：app.js 与 v2.js 统一用这一处（R5，避免各处 matchMedia 判定分叉） */
 const mobileViewportMq = window.matchMedia('(max-width: 767px)');
 export const isMobileViewport = () => mobileViewportMq.matches;
+/**
+ * 谁能看到并执行「审批」：只有管理员。
+ * 管理员 = 主口令认领的 master（isMaster）或 SSH 认证过的 admin（scopes 含 admin）。
+ * 普通设备会话只是「这台电脑的持有者」，不自动获得审批新设备/批授权的权力。
+ */
+export const isApprover = () => {
+  if (!isPersonal()) return false;
+  const me = store.state.me;
+  if (!me || !me.authenticated) return false;
+  return !!(me.isMaster || (me.scopes || []).includes('admin'));
+};
+
 export const isOwner = () => {
   const me = store.state.me;
   if (!me) return false;
@@ -1146,7 +1158,7 @@ let grantReqs = [];
 let pendingPollTimer = null;
 
 async function refreshPending({ quiet = true } = {}) {
-  if (!isPersonal() || !isOwner()) return;
+  if (!isApprover()) return;
   const jobs = [
     ctx
       .api('/api/pair/pending')
@@ -1172,7 +1184,7 @@ function renderApprovalUi() {
   const total = pendingRequests.length + grantReqs.length;
   const badge = $('v2-approval-badge');
   const bell = $('v2-approval-bell');
-  bell?.classList.toggle('hidden', !isPersonal());
+  bell?.classList.toggle('hidden', !isApprover());
   badge?.classList.toggle('hidden', total === 0);
   if (badge) badge.textContent = String(total);
   const mobileBadge = $('v2-approve-badge');
@@ -1520,7 +1532,7 @@ export function handleSseEvent(name, payload) {
 
 // app.js 转发的授权事件（document 事件，避免反向依赖）：徽标与待办列表实时更新
 document.addEventListener('locallink:grants', () => {
-  if (isPersonal() && isOwner()) refreshPending();
+  if (isApprover()) refreshPending();
 });
 
 // ================================================================ 移动端（P6）
@@ -1533,8 +1545,9 @@ function mountMobileNav() {
 
   // 公司内网模式没有「审批」概念：隐藏审批 Tab，Tab 栏三等分（否则手机端没有设备/聊天入口）
   const approveTab = bar?.querySelector('[data-mtab="approve"]');
-  if (approveTab) approveTab.classList.toggle('hidden', !isPersonal());
-  if (bar) bar.style.gridTemplateColumns = isPersonal() ? '' : 'repeat(3, 1fr)';
+  const approver = isApprover();
+  if (approveTab) approveTab.classList.toggle('hidden', !approver);
+  if (bar) bar.style.gridTemplateColumns = approver ? '' : 'repeat(3, 1fr)';
   // 「我的」面板里，环境切换与「登记为手机」都是个人模式专属
   const meLabel = $('v2-m-me')?.querySelector('label');
   if (meLabel) meLabel.classList.toggle('hidden', !isPersonal());
