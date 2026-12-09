@@ -609,7 +609,11 @@ export class AuthManager {
     // 登录前提仍是「能读到本机 127.0.0.1:8137/identity 的 webLoginKey」，
     // 不是按请求 IP 判断，所以反向代理伪造 X-Forwarded-For 拿不到这个身份。
     const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
-    const scopes = entry && entry.builtin === true ? MASTER_SCOPES.slice() : policy.scopes;
+    let scopes = entry && entry.builtin === true ? MASTER_SCOPES.slice() : policy.scopes.slice();
+    // 个人模式：这台云是你自己的，本机组件自证就是管理员。
+    // 服务端 isOwnerSession 早就这么判定（personal && deviceId 即 owner），
+    // 但会话 scopes 里没有 admin，界面就会显示「不是管理员」——两边必须对齐。
+    if (this.config.serverMode === 'personal' && !scopes.includes('admin')) scopes = [...scopes, 'admin'];
     return {
       token: this._sign({ d: deviceId, iat, exp, s: scopes, e: entry?.sessionEpoch || 0 }),
       maxAgeSec: Math.floor(hours * 3600),

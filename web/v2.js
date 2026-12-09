@@ -1229,6 +1229,9 @@ let grantReqs = [];
 let pendingPollTimer = null;
 
 async function refreshPending({ quiet = true } = {}) {
+  // 先按当前身份把「审批入口」的显隐刷一次，再决定要不要拉待办；
+  // 否则非管理员/管理员的切换会导致铃铛一直停在 HTML 里的初始 hidden 状态。
+  renderApprovalUi();
   if (!isApprover()) return;
   const jobs = [
     ctx
@@ -1773,8 +1776,7 @@ function mountOwnerActions() {
     };
   }
 
-  store.on('devices', refresh);
-  refresh();
+  // 只有「断开本机连接」需要绑定；身份区的显隐已由 app.js 的 renderSettingsMenu 统一处理
 }
 
 // ================================================================ 设备网入口（见上方 mountEnvBox）

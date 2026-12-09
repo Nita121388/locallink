@@ -26,6 +26,12 @@ import {
   toast,
 } from './components/ui.js';
 
+/** 兼容不同版本的 store.js（浏览器可能缓存着旧版）：没有 isSelfDevice 就退回 isLocalDevice */
+function isSelf(dev) {
+  if (typeof store.isSelfDevice === 'function') return store.isSelfDevice(dev);
+  return typeof store.isLocalDevice === 'function' ? store.isLocalDevice(dev) : false;
+}
+
 // ---------------------------------------------------------------- 可见性工具（设计 §9.1）
 //
 // 规则：按钮为什么不可用，只有两种原因，必须分开处理——
@@ -523,7 +529,7 @@ function renderAuthBadge() {
     if (isAdmin) {
       badge.className = 'identity-pill auth-badge admin-badge';
       badge.textContent = '👑 管理员';
-      badge.title = '已通过 SSH 免密认证的管理员（同时绑定本机：既可全局管理，也可切换本机执行权限）';
+      badge.title = '管理员（本机组件已认证）：可审批新设备、管理全部设备与本机执行权限';
     } else {
       badge.className = 'identity-pill auth-badge device-badge';
       badge.textContent = `💻 本机 · ${label}`;
@@ -586,7 +592,11 @@ function renderSettingsMenu() {
         ? '管理员'
         : me.displayName || '访客';
   $('settings-role').textContent = isAdmin
-    ? '👑 管理员（SSH 免密认证）'
+    ? me.loginMode === 'device'
+      ? '👑 管理员（本机组件已认证）'
+      : me.isMaster
+        ? '👑 管理员（主口令认领）'
+        : '👑 管理员（SSH 口令认证）'
     : me.loginMode === 'device'
       ? '💻 本机设备（仅管理这台电脑）'
       : '🦊 匿名访客';
@@ -605,7 +615,9 @@ function renderSettingsMenu() {
   // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
   // 管理员身份：一个入口（未认证）+ 一个取消（已认证）。是否显示只看「现在是不是管理员」。
   $('btn-admin-identity').classList.toggle('hidden', isAdmin);
-  $('btn-admin-off').classList.toggle('hidden', !isAdmin);
+  // 设备会话天生就是管理员，没有「取消」这回事；只有主口令/SSH 登录进来的才显示取消
+  const canCancelAdmin = !!(me.isMaster || me.loginMode === 'admin');
+  $('btn-admin-off').classList.toggle('hidden', !canCancelAdmin);
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
@@ -1718,7 +1730,7 @@ function renderDevices() {
     const avatar = avatarNode(dev.avatar, { size: '' });
     avatar.appendChild(el('span', { class: `avatar-dot ${dev.online ? '' : 'offline'}` }));
     // 管理员身份在「自己这台」的头像上也标出来（左栏第一眼就能看到）
-    markAdminAvatar(avatar, store.state.isAdmin && store.isSelfDevice(dev));
+    markAdminAvatar(avatar, store.state.isAdmin && isSelf(dev));
     node.appendChild(avatar);
 
     const info = el('div', { class: 'device-info' });
@@ -1904,7 +1916,7 @@ function renderWorkspaceHead() {
     headAvatar.textContent = a.emoji || '💻';
     headAvatar.style.background = a.bg || '#e2e8f0';
     // 管理员身份在头像上也要看得出来（只标「他自己的设备 / 本机」那一台）
-    markAdminAvatar(headAvatar, store.state.isAdmin && (store.isSelfDevice(dev) || store.state.me?.loginMode === 'admin'));
+    markAdminAvatar(headAvatar, store.state.isAdmin && (isSelf(dev) || store.state.me?.loginMode === 'admin'));
   }
   const badge = $('cur-device-badge');
   if (dev.cached) {
@@ -1928,7 +1940,7 @@ function renderWorkspaceHead() {
   }
 
   // 自动识别本机（loopback 自证 / 当前会话绑定的身份）
-  const isLocal = store.isSelfDevice(dev);
+  const isLocal = isSelf(dev);
   $('badge-local').classList.toggle('hidden', !isLocal);
   if (isLocal) {
     $('badge-local').title = store.isLocalDevice(dev)
