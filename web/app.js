@@ -3245,6 +3245,28 @@ async function browse(path, pattern) {
     }
     return;
   }
+  // 离线/缓存快照的设备根本没法列目录：以前照样发请求 → 503 弹红 toast，
+  // 用户以为「点一下设备就坏了」。这里直接渲染空态说明原因，一次请求都不发。
+  if (!dev.online) {
+    store.state.files = [];
+    renderBrowse();
+    // renderBrowse 会画自己的「空目录」行；这里替换成更准确的原因，避免误导
+    const body = $('file-list-body');
+    if (body) {
+      body.innerHTML = '';
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'muted small-text';
+      td.style.padding = '18px 10px';
+      td.textContent = dev.cached
+        ? '这是本机缓存快照，看不到对方的文件列表。'
+        : '设备离线，连上后才能浏览文件（在线后自动可看）。';
+      tr.append(td);
+      body.append(tr);
+    }
+    return;
+  }
   if (browseLoading) return;
   browseLoading = true;
   const qs = new URLSearchParams();
