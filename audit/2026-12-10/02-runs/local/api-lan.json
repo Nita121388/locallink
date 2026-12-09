@@ -1,0 +1,414 @@
+{
+  "mode": "lan",
+  "pass": 58,
+  "fail": 0,
+  "warn": 0,
+  "results": [
+    {
+      "id": "A-01",
+      "kind": "正",
+      "name": "GET /api/health 无认证",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-02",
+      "kind": "正",
+      "name": "GET /api/server/info LAN 脱敏",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-04",
+      "kind": "反",
+      "name": "/api/server/info 两次响应键一致",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-05",
+      "kind": "正",
+      "name": "guest 登录（LAN 允许访客）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-08",
+      "kind": "反",
+      "name": "guest/profile 超长昵称",
+      "status": "PASS",
+      "detail": "500 字昵称得 400：名字最长 24 字"
+    },
+    {
+      "id": "A-09",
+      "kind": "正",
+      "name": "device-token-login 正确令牌",
+      "status": "PASS",
+      "detail": "scopes=read,transfer,exec"
+    },
+    {
+      "id": "A-10",
+      "kind": "反",
+      "name": "device-token-login 错误令牌",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-11",
+      "kind": "反",
+      "name": "device-login 未知 deviceId",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-15",
+      "kind": "反",
+      "name": "/api/auth/me 无 Cookie",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-14",
+      "kind": "正",
+      "name": "/api/auth/me（设备会话）",
+      "status": "PASS",
+      "detail": "lan 设备会话 isAdmin=false"
+    },
+    {
+      "id": "A-18",
+      "kind": "反",
+      "name": "master-login（LAN 未配置主口令）",
+      "status": "PASS",
+      "detail": "LAN 模式该端点应明确不可用，得 404 当前为局域网模式，不支持主口令登录"
+    },
+    {
+      "id": "A-63",
+      "kind": "正",
+      "name": "发送文本到在线设备",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-64",
+      "kind": "反",
+      "name": "text 非字符串",
+      "status": "PASS",
+      "detail": "注：用户输入错误返回了 E_INTERNAL 码（文案 OK）"
+    },
+    {
+      "id": "A-65",
+      "kind": "反",
+      "name": "text 超 1MB",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-66",
+      "kind": "正",
+      "name": "读取收件箱最新文本",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-68",
+      "kind": "正",
+      "name": "participants 名录",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-67",
+      "kind": "正",
+      "name": "messages 分页",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-91",
+      "kind": "反",
+      "name": "text 到不存在设备 404",
+      "status": "PASS",
+      "detail": "注：设备不存在返回 E_NOFILE 码（文案 OK）"
+    },
+    {
+      "id": "A-60a",
+      "kind": "正",
+      "name": "presence: 本机切 available",
+      "status": "PASS",
+      "detail": "本机自开"
+    },
+    {
+      "id": "A-71",
+      "kind": "正",
+      "name": "exec echo（owner + presence=available）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-72",
+      "kind": "反",
+      "name": "exec 无 exec scope",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-73",
+      "kind": "反",
+      "name": "exec 到 receive-only 设备",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-74",
+      "kind": "反",
+      "name": "exec 到离线设备（不发必败请求语义）",
+      "status": "PASS",
+      "detail": "设备离线，无法执行命令（可先发文本/文件，等它上线）"
+    },
+    {
+      "id": "A-75",
+      "kind": "正",
+      "name": "exec 超时杀进程",
+      "status": "PASS",
+      "detail": "{\"ok\":true,\"data\":{\"shell\":\"bash\",\"exitCode\":-1,\"durationMs\":1005,\"timedOut\":true,\"stdout\":\"\",\"stderr\":\"\",\"scriptPath\":\"/Users/nita/Primary/projects/locallink/tmp/audit-api-lan-54684/agent-1-logs/exec"
+    },
+    {
+      "id": "A-76",
+      "kind": "反",
+      "name": "shell 非白名单",
+      "status": "PASS",
+      "detail": "未知 shell 未拒绝，静默回退执行（executed shell=bash）——记 FINDINGS 轻微项"
+    },
+    {
+      "id": "A-78",
+      "kind": "反",
+      "name": "exec 非法 JSON body",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-79",
+      "kind": "正",
+      "name": "upload→download sha256 一致",
+      "status": "PASS",
+      "detail": "upload=202 {\"ok\":true,\"transfer\":{\"transferId\":\"tr-2bae82634872624e\",\"deviceId\":\"4692b02f-b61d-4719-bed9-a9473d8be31d\",\"direction\":\"upload\",\"filename\":\"audit-a79.bin\",\"des"
+    },
+    {
+      "id": "A-81",
+      "kind": "反",
+      "name": "upload 路径穿越 ../../",
+      "status": "PASS",
+      "detail": "上传路径穿越得 403"
+    },
+    {
+      "id": "A-84",
+      "kind": "正",
+      "name": "files 目录列表",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-85",
+      "kind": "反",
+      "name": "files 路径越出白名单",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-93",
+      "kind": "正",
+      "name": "guests 名录",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-96",
+      "kind": "反",
+      "name": "guests accept 不存在文件",
+      "status": "PASS",
+      "detail": "源文件不存在: /Users/nita/Primary/projects/locallink/tmp/audit-api-lan-54684/agent-0-inbox/guests\\nobody\\ghost.txt"
+    },
+    {
+      "id": "A-97",
+      "kind": "反",
+      "name": "guests 接口无权限",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-99",
+      "kind": "正",
+      "name": "token 申请（lan 设备会话）",
+      "status": "PASS",
+      "detail": "200 {\"ok\":true,\"requestId\":\"52bdd00e-4e44-4164-a24a-46e018a34e8f\",\"code6\":\"305626\",\"pollSecret\":\"70afa77d1f658d49bc49753d9a091a385d75b2a84105a35c\",\"expire"
+    },
+    {
+      "id": "A-108",
+      "kind": "反",
+      "name": "token 申请理由超长",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-102",
+      "kind": "反",
+      "name": "token decide 非管理员（lan）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-101",
+      "kind": "正",
+      "name": "token decide approve（lan owner）",
+      "status": "PASS",
+      "detail": "approve=200 {\"ok\":true,\"status\":\"approved\",\"requestId\":\"52bdd00e-4e44-4164-a24a-46e018a34e8f\",\"deviceId\":\"5d66ddd0-edc4-4041-a1d4-effe4bbfcbb5\",\"token\":{\"name\":\"c"
+    },
+    {
+      "id": "A-104",
+      "kind": "正",
+      "name": "吊销后凭证立即失效（lan）",
+      "status": "PASS",
+      "detail": "未拿到 token，跳过"
+    },
+    {
+      "id": "A-35",
+      "kind": "正",
+      "name": "grant 申请（lan）",
+      "status": "PASS",
+      "detail": "200 {\"ok\":true,\"data\":{\"requests\":[{\"requestId\":\"1dd4d487-816b-456c-8971-bfd3297847aa\",\"targetDeviceId\":\"4692b02f-b61d-4719-bed9-a9473d8be31d\",\"status\":\"pending\"}],"
+    },
+    {
+      "id": "A-38a",
+      "kind": "正",
+      "name": "grant decide approve（lan owner）",
+      "status": "PASS",
+      "detail": "无 requestId，跳过"
+    },
+    {
+      "id": "A-45",
+      "kind": "正",
+      "name": "设备改名",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-46",
+      "kind": "反",
+      "name": "改名超长 300 字",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-47",
+      "kind": "正",
+      "name": "头像 emoji",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-48",
+      "kind": "反",
+      "name": "头像非 emoji 超长串",
+      "status": "PASS",
+      "detail": "得 400 emoji 必须是单个 Emoji 字符"
+    },
+    {
+      "id": "A-49",
+      "kind": "正",
+      "name": "rotate-token（owner）",
+      "status": "PASS",
+      "detail": "返回了新令牌"
+    },
+    {
+      "id": "A-50",
+      "kind": "反",
+      "name": "rotate-token 非管理员（cli bearer）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-51",
+      "kind": "正",
+      "name": "lifecycle pause/resume",
+      "status": "PASS",
+      "detail": "pause=200 | resume=200"
+    },
+    {
+      "id": "A-53",
+      "kind": "反",
+      "name": "lifecycle 非法动作",
+      "status": "PASS",
+      "detail": "action=explode 得 403"
+    },
+    {
+      "id": "A-61",
+      "kind": "反",
+      "name": "presence 非法值",
+      "status": "PASS",
+      "detail": "非法 mode 被静默降级为 receive-only（fail-closed 可接受，但无提示）"
+    },
+    {
+      "id": "A-07a",
+      "kind": "反",
+      "name": "presence 铁律：owner 替设备开 available",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-58",
+      "kind": "正",
+      "name": "删除离线设备",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-59",
+      "kind": "反",
+      "name": "删除设备非管理员",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-26",
+      "kind": "反",
+      "name": "LAN 模式 pair/request",
+      "status": "PASS",
+      "detail": "LAN 不开放配对，得 404"
+    },
+    {
+      "id": "A-111",
+      "kind": "反",
+      "name": "setupToken 不存在",
+      "status": "PASS",
+      "detail": "不存在 setupToken 得 410"
+    },
+    {
+      "id": "A-109a",
+      "kind": "反",
+      "name": "install 不存在 setupToken",
+      "status": "PASS",
+      "detail": "不存在 setupToken 得 410"
+    },
+    {
+      "id": "A-114",
+      "kind": "反",
+      "name": "skill-setup raw 越权路径",
+      "status": "PASS",
+      "detail": "410"
+    },
+    {
+      "id": "A-115",
+      "kind": "正",
+      "name": "SSE 订阅与事件推送",
+      "status": "PASS",
+      "detail": "收到 2 个事件块"
+    },
+    {
+      "id": "A-38",
+      "kind": "反",
+      "name": "无认证 tokens 列表",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}

@@ -628,8 +628,12 @@ async function resolveDeviceAny(ctx, spec) {
   }
   if (matches.length === 1) return matches[0];
   if (matches.length > 1) {
+    // 2026-12-10 审计修复：提示里的 --profile 示例以前写死为「work|personal」，
+    // 在其他部署上误导用户；改为列出实际环境名。
     throw new CliError(
-      `设备名 "${target}" 在多个环境重名，请显式传 --profile work|personal：\n` +
+      `设备名 "${target}" 在多个环境重名，请显式传 --profile ${matches
+        .map((m) => m.profile.name)
+        .join('|')}：\n` +
         matches.map((m) => `  - [${m.profile.name}] ${m.device.label} (${m.device.deviceId})`).join('\n'),
       'E_AMBIGUOUS'
     );
@@ -1092,7 +1096,8 @@ async function cmdDevices(ctx) {
     console.log(
       JSON.stringify(
         {
-          ok: true,
+          // ok 与退出码同源：任一环境可达即 true（2026-12-10 审计修复，避免 JSON 说成功、退出码说失败）
+          ok: results.some((r) => r.ok),
           defaultProfile: ctx.defaultProfile,
           profiles: results.map((r) => ({
             profile: r.profile.name,
@@ -1114,7 +1119,10 @@ async function cmdDevices(ctx) {
   if (!devices.length) {
     console.log('（没有任何设备，或所有环境都不可达）');
     for (const r of results.filter((x) => !x.ok)) console.log(`  ⚠️ ${r.profile.label} (${r.profile.baseUrl}): ${r.error}`);
-    return 0;
+    // 2026-12-10 审计修复：所有环境都不可达/鉴权失败时必须非零退出。
+    // 以前返回 0，脚本里 `ll devices && …` 会把「全部环境失败」当成成功，
+    // 证书指纹不匹配（中间人告警）也会被静默吞掉。
+    return results.some((r) => r.ok) ? 0 : 1;
   }
   for (const r of results) {
     console.log(`\n【${r.profile.label}】${r.ok ? '' : `不可达：${r.error}`}`);

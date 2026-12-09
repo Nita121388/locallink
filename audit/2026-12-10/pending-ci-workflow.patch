@@ -1,0 +1,12 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 4a67c22..adde4fc 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -92,6 +92,7 @@ jobs:
+           node .\tests\token-request-test.mjs
+           node .\tests\token-cli-test.mjs
+           node .\tests\cli-ops-test.mjs
++          node .\tests\pair-join-test.mjs
+ 
+       - name: 端到端联调（20 项）
+         shell: pwsh

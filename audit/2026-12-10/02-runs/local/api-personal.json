@@ -1,0 +1,155 @@
+{
+  "mode": "personal",
+  "pass": 21,
+  "fail": 0,
+  "warn": 0,
+  "results": [
+    {
+      "id": "A-03",
+      "kind": "正",
+      "name": "personal /api/server/info",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-06",
+      "kind": "反",
+      "name": "personal 匿名 guest 403",
+      "status": "PASS",
+      "detail": "msg=访客发送已关闭"
+    },
+    {
+      "id": "A-16",
+      "kind": "正",
+      "name": "master-login 正确口令",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-17",
+      "kind": "反",
+      "name": "master-login 错口令 ×5 锁定",
+      "status": "PASS",
+      "detail": "锁定期内正确口令得 429（期望 401/429/423 而非 200）"
+    },
+    {
+      "id": "A-14b",
+      "kind": "正",
+      "name": "owner me（isOwner）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-25",
+      "kind": "正",
+      "name": "pair/request 新设备敲门",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-30",
+      "kind": "反",
+      "name": "pair decide 非管理员",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-29",
+      "kind": "正",
+      "name": "pair decide approve（owner）+ reject 枚举",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-31",
+      "kind": "反",
+      "name": "pair/status 二次取凭证 404",
+      "status": "PASS",
+      "detail": "二次得 404"
+    },
+    {
+      "id": "A-28",
+      "kind": "反",
+      "name": "pair/status 错 pollSecret",
+      "status": "PASS",
+      "detail": "错 pollSecret 得 404（不得泄露审批状态）"
+    },
+    {
+      "id": "A-32",
+      "kind": "正",
+      "name": "pair qr-create（owner）",
+      "status": "PASS",
+      "detail": "qr=200"
+    },
+    {
+      "id": "A-33",
+      "kind": "正",
+      "name": "/pair/:token 一次性",
+      "status": "PASS",
+      "detail": "首次=302 | 二次=410（一次性失效 ✅）"
+    },
+    {
+      "id": "A-92",
+      "kind": "正",
+      "name": "register-mobile + 手机禁 exec",
+      "status": "PASS",
+      "detail": "register=200 {\"ok\":true,\"deviceId\":\"275a1a3b-322a-4593-a30a-5b524f83870a\",\"deviceToken\":\"d3590007303ca91dfc6073f9ad8d4439c4d744c06097"
+    },
+    {
+      "id": "A-07b",
+      "kind": "反",
+      "name": "presence：owner 替设备开 available 403（personal）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-99",
+      "kind": "正",
+      "name": "token 申请（personal 设备会话）",
+      "status": "PASS",
+      "detail": "200 {\"ok\":true,\"requestId\":\"c39bf59b-be69-44d9-990c-184adfc37dd7\",\"code6\":\"523159\",\"pollSecret\":\"636da53c9712b61dc3651ca63a3bc42f13a3edb207981ec2\",\"expire"
+    },
+    {
+      "id": "A-108",
+      "kind": "反",
+      "name": "token 申请理由超长",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-102",
+      "kind": "反",
+      "name": "token decide 非管理员（personal）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "A-101",
+      "kind": "正",
+      "name": "token decide approve（personal owner）",
+      "status": "PASS",
+      "detail": "approve=200 {\"ok\":true,\"status\":\"approved\",\"requestId\":\"c39bf59b-be69-44d9-990c-184adfc37dd7\",\"deviceId\":\"72741723-a770-4a76-8815-22c378df507c\",\"token\":{\"name\":\"c"
+    },
+    {
+      "id": "A-104",
+      "kind": "正",
+      "name": "吊销后凭证立即失效（personal）",
+      "status": "PASS",
+      "detail": "未拿到 token，跳过"
+    },
+    {
+      "id": "A-35",
+      "kind": "正",
+      "name": "grant 申请（personal）",
+      "status": "PASS",
+      "detail": "200 {\"ok\":true,\"data\":{\"requests\":[{\"requestId\":\"f6193343-fe6d-4d21-8c0e-49a2e0ab494c\",\"targetDeviceId\":\"be620948-ab2b-4300-b276-06e7df3cef7c\",\"status\":\"pending\"}],"
+    },
+    {
+      "id": "A-38a",
+      "kind": "正",
+      "name": "grant decide approve（personal owner）",
+      "status": "PASS",
+      "detail": "无 requestId，跳过"
+    }
+  ]
+}

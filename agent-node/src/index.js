@@ -89,11 +89,44 @@ const shutdown = (signal) => {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
+// 2026-12-10 审计修复：stdout/stderr 管道断开（EPIPE）不再升级为异常。
+// 以前：父进程死后写日志报 EPIPE → uncaughtException → console.error 又写 stderr 再抛 →
+// 在异常处理器里无限递归，孤儿进程 100% CPU 死转（性能红线事故，已实测复现）。
+const silenceBrokenPipe = (stream) => {
+  if (stream && typeof stream.on === 'function') {
+    stream.on('error', (err) => {
+      if (err && (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED')) return;
+      throw err;
+    });
+  }
+};
+silenceBrokenPipe(process.stdout);
+silenceBrokenPipe(process.stderr);
+
+const safeConsoleError = (msg) => {
+  try {
+    console.error(msg);
+  } catch {
+    // 管道已断：吞掉，避免在异常处理器里再抛
+  }
+};
+let lastUncaughtAt = 0;
+let uncaughtBurst = 0;
 process.on('uncaughtException', (err) => {
-  console.error('[agent-node] uncaught:', err && err.stack ? err.stack : err);
+  // 同一毫秒级内连续未捕获异常说明状态已不可恢复（写日志/上报本身都在失败）：
+  // 主动退出，交给 launchd/systemd/崩溃自动重启拉起，绝不停在死循环里烧 CPU。
+  const now = Date.now();
+  if (now - lastUncaughtAt < 1000) uncaughtBurst += 1;
+  else uncaughtBurst = 1;
+  lastUncaughtAt = now;
+  safeConsoleError('[agent-node] uncaught:' + (err && err.stack ? err.stack : err));
+  if (uncaughtBurst >= 10) {
+    safeConsoleError('[agent-node] 10 秒内连续未捕获异常，判定不可恢复，主动退出等待重启');
+    process.exit(1);
+  }
 });
 process.on('unhandledRejection', (err) => {
-  console.error('[agent-node] unhandled rejection:', err && err.stack ? err.stack : err);
+  safeConsoleError('[agent-node] unhandled rejection:' + (err && err.stack ? err.stack : err));
 });
 
 startAll().catch((err) => {

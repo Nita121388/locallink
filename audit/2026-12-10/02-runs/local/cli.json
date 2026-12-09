@@ -1,0 +1,279 @@
+{
+  "pass": 39,
+  "fail": 0,
+  "results": [
+    {
+      "id": "C-01",
+      "kind": "正",
+      "name": "ll doctor",
+      "status": "PASS",
+      "detail": "{\"cli\":\"2.2.0\",\"configPath\":\"/Users/nita/Primary/projects/locallink/tmp/cli-audit/config.json\",\"node\":\"v26.3.0\",\"defaultProfile\":\"lan\",\"profiles\":[{\"profile\":\"lan\",\"label\":\"内网\",\"baseUrl\":\"https://127."
+    },
+    {
+      "id": "C-02",
+      "kind": "正",
+      "name": "ll info",
+      "status": "PASS",
+      "detail": "{\"ok\":true,\"profiles\":[{\"profile\":\"lan\",\"label\":\"内网\",\"baseUrl\":\"https://127.0.0.1:63014\",\"ok\":true,\"serverMode\":\"lan\",\"personal\":false,\"certFingerprintShort\":\"C"
+    },
+    {
+      "id": "C-04",
+      "kind": "正",
+      "name": "ll devices --json 多环境聚合",
+      "status": "PASS",
+      "detail": "5 台设备"
+    },
+    {
+      "id": "C-03",
+      "kind": "正",
+      "name": "ll whoami",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-05",
+      "kind": "反",
+      "name": "无配置文件时明确引导（E_NOCONFIG）",
+      "status": "PASS",
+      "detail": "❌ 未找到 LocalLink 配置文件: /nonexistent/locallink-cli.json"
+    },
+    {
+      "id": "C-06",
+      "kind": "正",
+      "name": "login --device --device-token（无 Agent 机器）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-15",
+      "kind": "正",
+      "name": "send-text",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-20",
+      "kind": "正",
+      "name": "get-text 取回刚发的文本",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-18",
+      "kind": "反",
+      "name": "不存在的设备名",
+      "status": "PASS",
+      "detail": "❌ 未找到设备: NO-SUCH-DEVICE（已探测环境: 内网、云端）"
+    },
+    {
+      "id": "C-19",
+      "kind": "反",
+      "name": "send-text 缺参数给用法",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-16",
+      "kind": "正",
+      "name": "send-text --title",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-21",
+      "kind": "正",
+      "name": "ls 白名单目录",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-23",
+      "kind": "反",
+      "name": "ls 越界路径被拒",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-24",
+      "kind": "正",
+      "name": "push 本地文件",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-27",
+      "kind": "正",
+      "name": "pull 下载并校验 sha256",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-29",
+      "kind": "反",
+      "name": "pull 不存在文件",
+      "status": "PASS",
+      "detail": "❌ 文件不存在: /Users/nita/Primary/projects/locallink/tmp/audit-cli-lan-60704/agent-1-inbox/no-such-file.txt"
+    },
+    {
+      "id": "C-26",
+      "kind": "正",
+      "name": "push 同名文件默认 rename 不覆盖",
+      "status": "PASS",
+      "detail": "副本=push-audit (1).txt,push-audit.txt"
+    },
+    {
+      "id": "C-31",
+      "kind": "正",
+      "name": "exec echo",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-32",
+      "kind": "正",
+      "name": "exec 非零退出码透传",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-33",
+      "kind": "正",
+      "name": "exec --timeout 超时",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-34",
+      "kind": "反",
+      "name": "exec 到 receive-only 设备",
+      "status": "PASS",
+      "detail": "❌ 该机器当前为「仅收件」模式：请在它自己的网页上打开「允许远程执行」，或稍等自动回退后再试"
+    },
+    {
+      "id": "C-35",
+      "kind": "正",
+      "name": "history 列表",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-36",
+      "kind": "正",
+      "name": "history --offline 不联网",
+      "status": "PASS",
+      "detail": "（本机离线缓存里没有匹配记录；在公司连上过服务端后才会产生缓存）"
+    },
+    {
+      "id": "C-38",
+      "kind": "反",
+      "name": "history --clear 无 --yes 拒绝",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-39",
+      "kind": "正",
+      "name": "wake 离线设备（等待语义，不悬挂）",
+      "status": "PASS",
+      "detail": "{\"ok\":false,\"code\":\"E_UNAVAILABLE\",\"msg\":\"这台设备尚未上报网卡 MAC 地址，无法唤醒\"}"
+    },
+    {
+      "id": "C-40",
+      "kind": "正",
+      "name": "label 改名",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-42",
+      "kind": "正",
+      "name": "avatar --emoji",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-43",
+      "kind": "正",
+      "name": "transfers 列表",
+      "status": "PASS",
+      "detail": "{\n  \"ok\": true,\n  \"transfers\": [\n    {\n      \"transferId\": \"tr-28786abf8662dd57\",\n      \"deviceId\": "
+    },
+    {
+      "id": "C-44",
+      "kind": "正",
+      "name": "storage 占用",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-45",
+      "kind": "正",
+      "name": "guests 名录",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-48",
+      "kind": "正",
+      "name": "device presence receive-only",
+      "status": "PASS",
+      "detail": "exit=0 "
+    },
+    {
+      "id": "C-47a",
+      "kind": "反",
+      "name": "device rm 不带 --yes 拒绝",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-49",
+      "kind": "正",
+      "name": "grant request（不等待）",
+      "status": "PASS",
+      "detail": "{\"ok\":true,\"status\":\"pending\",\"code6\":\"116743\",\"requestIds\":[\"6115ee75-73bc-4faf-9765-b25fc0ade136\"],\"targets\":[{\"requestId\":\"6115ee75-73bc-4faf-9765-b25fc0ade1"
+    },
+    {
+      "id": "C-50",
+      "kind": "正",
+      "name": "grant approve（owner 令牌）",
+      "status": "PASS",
+      "detail": "✅ 已批准（grantId=2f54fc34-a64d-42ee-9d14-e05a215ff2c6）"
+    },
+    {
+      "id": "C-51",
+      "kind": "正",
+      "name": "grant list",
+      "status": "PASS",
+      "detail": "exit=0 "
+    },
+    {
+      "id": "C-54",
+      "kind": "正",
+      "name": "token request（不等待）",
+      "status": "PASS",
+      "detail": "{\n  \"ok\": true,\n  \"status\": \"pending\",\n  \"requestId\": \"ed8dacc1-30ae-462b-8be4-f99a04beedfb\",\n  \"code6\": \"421693\",\n  \"scopes\": [\n    \"read\"\n  ],\n  \"days\": 1\n}\nC"
+    },
+    {
+      "id": "C-58",
+      "kind": "正",
+      "name": "多 profile：同名命令按设备自动路由",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-56",
+      "kind": "反",
+      "name": "假 token 立即 401（证书固定 + 鉴权）",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "id": "C-57",
+      "kind": "反",
+      "name": "证书指纹不匹配必须失败（安全红线）",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}

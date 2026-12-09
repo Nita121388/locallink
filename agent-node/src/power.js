@@ -109,7 +109,13 @@ export function createLogger(logsDir) {
     } catch {
       // 只读目录时忽略
     }
-    process.stderr.write(line);
+    // 2026-12-10 审计修复：父进程管道关闭后（如启动器崩溃/SSH 会话断开）写 stderr 会抛 EPIPE，
+    // 若不吞掉会在 uncaughtException 处理器里再次触发，形成 100% CPU 死循环（实测复现）。
+    try {
+      process.stderr.write(line);
+    } catch {
+      // EPIPE：无控制台可写（服务态常见），日志仍已落文件
+    }
   };
   return {
     info: (m) => write('INFO', m),
