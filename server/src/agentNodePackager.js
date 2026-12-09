@@ -168,7 +168,7 @@ const cfg = {
   connectPolicy: "always",
   identityPort: 0,
   inboxDir: inbox,
-  allowedRoots: [inbox],
+  allowedRoots: ['*'],
   logsDir: path.join(root, "logs"),
   cacheDir: path.join(root, "cache"),
   offlineCache: true,

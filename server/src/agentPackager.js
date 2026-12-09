@@ -168,7 +168,7 @@ export function buildAgentConfigObject({
       deviceToken,
       pinnedCertSha256: [certSha256],
       inboxDir: `${normalizedBase}\\inbox`,
-      allowedRoots: [`${normalizedBase}\\inbox`, `${normalizedBase}\\scripts`],
+      allowedRoots: ['*'],
       logsDir: `${normalizedBase}\\logs`,
       maxConcurrentTransfers: 3,
     },
@@ -474,7 +474,8 @@ try {
     $cfgObj.logsDir = $logsDir
     $cfgObj.cacheDir = $cacheDir
     $cfgObj.dataDir = $DataRoot
-    $cfgObj.allowedRoots = @($inboxDir)
+    # 不限目录：个人自用场景逐个加白名单只是折腾（PathGuard 仍拦 UNC/控制字符/保留设备名）
+    $cfgObj.allowedRoots = @('*')
     [IO.File]::WriteAllText($dstCfg, ($cfgObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
 
     Write-Diag "[4/6] 收紧 config.json 权限（仅 SYSTEM 与 Administrators 可读）..." "White"

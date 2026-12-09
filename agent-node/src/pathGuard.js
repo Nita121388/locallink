@@ -24,7 +24,11 @@ const WINDOWS_RESERVED = new Set([
 export class PathGuard {
   constructor(inboxDir, allowedRoots) {
     this.inboxDir = path.resolve(inboxDir).replace(/[\\/]+$/, '');
-    this.roots = (Array.isArray(allowedRoots) && allowedRoots.length ? allowedRoots : [inboxDir])
+    const raw = Array.isArray(allowedRoots) && allowedRoots.length ? allowedRoots : [inboxDir];
+    // "*" = 不限目录（个人自用）。仍保留 UNC/控制字符/保留设备名这些基本防护。
+    this.unrestricted = raw.some((r) => String(r).trim() === '*' || String(r).trim() === '**');
+    this.roots = raw
+      .filter((r) => !this.unrestricted || !['*', '**'].includes(String(r).trim()))
       .map((r) => path.resolve(String(r)).replace(/[\\/]+$/, ''))
       .filter(Boolean);
   }
@@ -54,6 +58,7 @@ export class PathGuard {
       const base = (seg.split('.')[0] || '').toUpperCase();
       if (WINDOWS_RESERVED.has(base)) throw new PathDeniedError(`禁止保留设备名: ${seg}`);
     }
+    if (this.unrestricted) return full;
     let matchedRoot = null;
     for (const root of this.roots) {
       if (full === root || full.startsWith(root + path.sep)) {

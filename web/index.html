@@ -552,27 +552,6 @@
             </div>
             <div id="dir-modal-data-hint" class="muted small-text"></div>
           </div>
-
-          <details id="dir-advanced" class="dir-advanced" open>
-            <summary>允许其他设备浏览的目录</summary>
-            <div class="muted small-text" style="margin:2px 0 8px;">
-              其他设备只能在你列出的目录里读写（默认只有收件目录）。这是本机的安全边界：不在此列表里的路径，对方跟你要也会被拒。
-            </div>
-            <div id="dir-modal-roots-list" class="dir-roots-list"></div>
-            <div class="input-action-row" style="margin-top:6px;">
-              <input id="dir-modal-root-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="输入或粘贴要共享的本地绝对路径…" />
-              <button id="btn-dir-root-paste" class="btn btn-secondary small" type="button" title="从剪贴板粘贴路径">📥 粘贴</button>
-              <button id="btn-dir-root-browse" class="btn btn-secondary small" type="button" title="浏览选择要添加的目录">📂 浏览</button>
-              <button id="btn-dir-root-add" class="btn btn-secondary small" type="button">＋ 添加</button>
-            </div>
-            <label class="check-row" style="margin-top:4px;">
-              <input id="dir-modal-keep-old" type="checkbox" checked />
-              <div>
-                <strong>更换收件目录时保留原目录在共享列表里</strong>
-                <div class="check-sub">防止此前已经收发过的文件历史记录无法访问。</div>
-              </div>
-            </label>
-          </details>
         </div>
         <div id="dir-agent-status" class="ssh-status hidden"></div>
       </div>

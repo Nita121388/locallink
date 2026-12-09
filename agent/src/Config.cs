@@ -15,6 +15,8 @@ namespace AnyDoorAgent
         public string InboxDir { get; set; }
         /// <summary>数据根目录（inbox/logs/cache 的上一级）。安装器写入；用户只需要关心这一个目录。</summary>
         public string DataDir { get; set; }
+        /// <summary>不限目录：allowedRoots 里含 "*" 时为 true（个人自用，不逐个加白名单）。</summary>
+        public bool AllowAnyPath { get; set; }
         public List<string> AllowedRoots { get; set; }
         public string LogsDir { get; set; }
         public int MaxConcurrentTransfers { get; set; }
@@ -71,6 +73,13 @@ namespace AnyDoorAgent
             cfg.ExecEnabled = GetBool(raw, "execEnabled", false);
             cfg.PinnedCertSha256 = GetStringList(raw, "pinnedCertSha256");
             cfg.AllowedRoots = GetStringList(raw, "allowedRoots");
+            // "*" 是不能交给 Path.GetFullPath 的（Windows 下会抛“路径含非法字符”），
+            // 先抽成布尔位，再从白名单里移除；PathGuard 凭这个位放开目录限制。
+            for (int i = cfg.AllowedRoots.Count - 1; i >= 0; i--)
+            {
+                string r = (cfg.AllowedRoots[i] ?? "").Trim();
+                if (r == "*" || r == "**") { cfg.AllowAnyPath = true; cfg.AllowedRoots.RemoveAt(i); }
+            }
 
             // ---- 仪器身份稳定：机器级 identity.json 优先于安装包写入的凭据 ----
             // 重装/重新加入时 config.json 会带一个全新 deviceId，直接用它等于把同一台仪器
@@ -91,26 +100,34 @@ namespace AnyDoorAgent
                 cfg.DeviceToken = rememberedToken;
             }
 
-            if (cfg.AllowedRoots.Count == 0)
+            if (cfg.AllowAnyPath)
+            {
+                // 不限目录：不往白名单里塞 inbox/logs（它们已经包含在“无限”里了）
+                if (cfg.AllowedRoots.Count == 0) cfg.AllowedRoots.Add(cfg.InboxDir);
+            }
+            else if (cfg.AllowedRoots.Count == 0)
             {
                 cfg.AllowedRoots.Add(cfg.InboxDir);
             }
 
             // logs 目录也纳入白名单（storage.stat / storage.clean 需要经由 PathGuard 校验）
-            string logsFull = Path.GetFullPath(cfg.LogsDir).TrimEnd('\\', '/');
-            bool logsAllowed = false;
-            for (int i = 0; i < cfg.AllowedRoots.Count; i++)
+            if (!cfg.AllowAnyPath)
             {
-                string rootFull = Path.GetFullPath(cfg.AllowedRoots[i]).TrimEnd('\\', '/');
-                if (string.Equals(rootFull, logsFull, StringComparison.OrdinalIgnoreCase))
+                string logsFull = Path.GetFullPath(cfg.LogsDir).TrimEnd('\\', '/');
+                bool logsAllowed = false;
+                for (int i = 0; i < cfg.AllowedRoots.Count; i++)
                 {
-                    logsAllowed = true;
-                    break;
+                    string rootFull = Path.GetFullPath(cfg.AllowedRoots[i]).TrimEnd('\\', '/');
+                    if (string.Equals(rootFull, logsFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        logsAllowed = true;
+                        break;
+                    }
                 }
-            }
-            if (!logsAllowed)
-            {
-                cfg.AllowedRoots.Add(cfg.LogsDir);
+                if (!logsAllowed)
+                {
+                    cfg.AllowedRoots.Add(cfg.LogsDir);
+                }
             }
 
             // 规范化指纹（去空格/冒号，转小写）

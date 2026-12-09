@@ -80,7 +80,7 @@ export function buildPairBundle({ config, sess, installToken }) {
     powerMode: 'battery-friendly',
     presence: 'receive-only',
     inboxDir: '~/locallink/inbox/personal',
-    allowedRoots: ['~/locallink/inbox/personal', '~/locallink/inbox/work', '~/locallink/share'],
+    allowedRoots: ['*'],
     offlineCache: true,
     runtime: { connectPolicy: 'always', identityPort: 0, maxConcurrentTransfers: 3 },
   };

@@ -4072,6 +4072,7 @@ function setDirAgentStatus(msg, cls = '') {
 }
 
 function renderDirRootsList() {
+  // 界面已不再提供「允许浏览的目录」设置（本机 Agent 默认不限目录），保留空实现兼容旧调用
   const list = $('dir-modal-roots-list');
   if (!list) return;
   list.innerHTML = '';
@@ -4399,26 +4400,20 @@ $('btn-dir-agent-save')?.addEventListener('click', async () => {
   if (!dataDir) return toast('数据目录不能为空', 'error');
   dataDir = dataDir.replace(/[\/]+$/, '');
   if (/[\/]inbox$/i.test(dataDir)) dataDir = dataDir.replace(/[\/]inbox$/i, '');
-  const keepOldInbox = !!$('dir-modal-keep-old')?.checked;
   const btn = $('btn-dir-agent-save');
   btn.disabled = true;
   setDirAgentStatus('正在保存并热更新本机数据目录…');
   try {
     const res = await callLocalAgent(identity, '/local/config', {
       method: 'POST',
-      body: {
-        dataDir,
-        allowedRoots: dirModalState.roots,
-        keepOldInbox,
-      },
+      // 不再传 allowedRoots：本机 Agent 现在「不限目录」，传任何值都只会把范围改小
+      body: { dataDir },
     });
     dirModalState.inboxDir = res.inboxDir;
     dirModalState.logsDir = res.logsDir || dirModalState.logsDir;
     dirModalState.dataDir = res.dataDir || dataDir;
-    dirModalState.roots = Array.isArray(res.allowedRoots) ? res.allowedRoots : [];
     if ($('dir-modal-inbox-input')) $('dir-modal-inbox-input').value = dirModalState.dataDir;
     renderDirAgentMeta({ dataDir: dirModalState.dataDir, inboxDir: res.inboxDir });
-    renderDirRootsList();
     setDirAgentStatus(`✅ 已保存并立即生效：数据目录 ${dirModalState.dataDir}（收到的文件在 inbox）`, 'done');
     toast('数据目录已更新', 'info');
   } catch (err) {

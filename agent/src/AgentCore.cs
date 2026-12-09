@@ -64,7 +64,7 @@ namespace AnyDoorAgent
         {
             _config = config;
             _log = log;
-            _pathGuard = new PathGuard(config.InboxDir, config.AllowedRoots);
+            _pathGuard = new PathGuard(config.InboxDir, config.AllowedRoots, config.AllowAnyPath);
 
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             ServicePointManager.DefaultConnectionLimit = 16;
@@ -2269,6 +2269,35 @@ namespace AnyDoorAgent
                     string nextInbox = ResolveWindowsLocalPath(rawInbox);
                     bool keepOldInbox = GetBool(body, "keepOldInbox", true);
 
+                    // 不限目录（allowedRoots 含 "*"）：不重建白名单，否则会把你改小的范围又撑回去
+                    bool wasUnrestricted = _config.AllowedRoots != null &&
+                        _config.AllowedRoots.Exists(delegate(string r) { return r != null && r.Trim() == "*"; });
+                    if (wasUnrestricted)
+                    {
+                        Directory.CreateDirectory(nextInbox);
+                        if (nextDataDir.Length > 0)
+                        {
+                            _config.DataDir = nextDataDir;
+                            _config.LogsDir = Path.Combine(nextDataDir, "logs");
+                            try { Directory.CreateDirectory(_config.LogsDir); } catch { }
+                        }
+                        _config.InboxDir = nextInbox;
+                        _pathGuard = new PathGuard(nextInbox, _config.AllowedRoots, _config.AllowAnyPath);
+                        RestartInboxWatcher();
+                        bool p2 = PersistLocalDirs(nextInbox, _config.AllowedRoots, nextDataDir.Length > 0 ? nextDataDir : null);
+                        _log.Info("本机目录已更新（不限目录）: inboxDir=" + nextInbox + " dataDir=" + (_config.DataDir ?? ""));
+                        return new LocalHttpResponse(200, serializer.Serialize(new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "persisted", p2 },
+                            { "inboxDir", nextInbox },
+                            { "dataDir", _config.DataDir ?? "" },
+                            { "unrestricted", true },
+                            { "allowedRoots", _config.AllowedRoots.ToArray() },
+                            { "logsDir", _config.LogsDir ?? "" }
+                        }));
+                    }
+
                     var nextRoots = new List<string>();
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     Action<string> addRoot = delegate(string r)
@@ -2304,7 +2333,7 @@ namespace AnyDoorAgent
                     }
                     _config.InboxDir = nextInbox;
                     _config.AllowedRoots = nextRoots;
-                    _pathGuard = new PathGuard(nextInbox, nextRoots);
+                    _pathGuard = new PathGuard(nextInbox, nextRoots, _config.AllowAnyPath);
                     RestartInboxWatcher();
                     bool persisted = PersistLocalDirs(nextInbox, nextRoots, nextDataDir.Length > 0 ? nextDataDir : null);
                     _log.Info("本机目录已更新 (persisted=" + persisted + "): inboxDir=" + nextInbox + " dataDir=" + (_config.DataDir ?? ""));

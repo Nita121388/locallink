@@ -24,9 +24,15 @@ namespace AnyDoorAgent
         private readonly string _inboxDir;
         private readonly List<string> _rootsWithSlash;
         private readonly List<string> _rootsExact;
+        /// <summary>不限目录（allowedRoots 含 "*"）：个人自用时不需要逐个加白名单，
+        /// 仍然保留 UNC/控制字符/保留设备名/ADS 这些基本防护。</summary>
+        private readonly bool _unrestricted;
 
-        public PathGuard(string inboxDir, IEnumerable<string> allowedRoots)
+        public PathGuard(string inboxDir, IEnumerable<string> allowedRoots) : this(inboxDir, allowedRoots, false) { }
+
+        public PathGuard(string inboxDir, IEnumerable<string> allowedRoots, bool allowAnyPath)
         {
+            _unrestricted = allowAnyPath;
             _inboxDir = Path.GetFullPath(inboxDir).TrimEnd('\\', '/');
             _rootsWithSlash = new List<string>();
             _rootsExact = new List<string>();
@@ -34,11 +40,15 @@ namespace AnyDoorAgent
             foreach (string r in allowedRoots)
             {
                 if (string.IsNullOrWhiteSpace(r)) continue;
-                string full = Path.GetFullPath(r).TrimEnd('\\', '/');
+                string trimmedRoot = r.Trim();
+                if (trimmedRoot == "*" || trimmedRoot == "**") { _unrestricted = true; continue; }
+                string full = Path.GetFullPath(trimmedRoot).TrimEnd('\\', '/');
                 _rootsExact.Add(full);
                 _rootsWithSlash.Add(full + "\\");
             }
         }
+
+        public bool Unrestricted { get { return _unrestricted; } }
 
         public string InboxDir { get { return _inboxDir; } }
 
@@ -106,7 +116,9 @@ namespace AnyDoorAgent
                 }
             }
 
-            // 第 3 步：补齐尾分隔符后做大小写不敏感前缀比对
+            // 第 3 步：补齐尾分隔符后做大小写不敏感前缀比对（不限目录时跳过）
+            if (_unrestricted) return fullPath;
+
             string matchedRoot = null;
             for (int i = 0; i < _rootsExact.Count; i++)
             {
