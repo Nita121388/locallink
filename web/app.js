@@ -461,6 +461,24 @@ function startGuestUpgradeWatch() {
   }, 8000);
 }
 
+// ---------------------------------------------------------------- 改名后的全局同步
+/**
+ * 改名要同步的地方不止左栏和头部：
+ *   左栏列表 / 工作区标题 / ⚙️ 菜单里的名字 / 顶栏身份胶囊 / 时间线的参与者名 / 拖拽提示
+ * 其中顶栏和菜单读的是 me.deviceLabel（登录那一刻的快照），不更新就会一直是旧名。
+ */
+function applyDeviceLabel(deviceId, label) {
+  const dev = store.deviceById(deviceId);
+  if (dev) store.upsertDevice({ ...dev, label });
+  if (store.state.me?.deviceId === deviceId) store.state.me = { ...store.state.me, deviceLabel: label };
+  renderDevices();
+  renderWorkspaceHead();
+  renderAuthBadge(); // 内部会再调 renderSettingsMenu
+  renderSettingsMenu();
+  renderTimeline(); // 参与者 chips 里也有名字
+  if ($('drag-target-name') && store.state.selectedDeviceId === deviceId) $('drag-target-name').textContent = label;
+}
+
 // ---------------------------------------------------------------- 管理员角标（头像上更明显）
 
 /**
@@ -1399,10 +1417,7 @@ function connectSse() {
   });
   es.addEventListener('device.label', (ev) => {
     const { deviceId, label } = JSON.parse(ev.data);
-    const dev = store.deviceById(deviceId);
-    if (dev) store.upsertDevice({ ...dev, label });
-    renderDevices();
-    renderWorkspaceHead();
+    applyDeviceLabel(deviceId, label);
   });
   es.addEventListener('device.avatar', (ev) => {
     const { deviceId, avatar } = JSON.parse(ev.data);
@@ -4542,10 +4557,7 @@ $('btn-rename-device').onclick = async () => {
       method: 'POST',
       body: JSON.stringify({ action: 'random' }),
     });
-    store.upsertDevice({ ...dev, label: data.label });
-    renderDevices();
-    renderWorkspaceHead();
-    renderSettingsMenu();
+    applyDeviceLabel(dev.deviceId, data.label);
     toast(`已改名为「${data.label}」`, 'info');
   } catch (err) {
     toast(friendlyError('改名', err), 'error');
@@ -4587,10 +4599,7 @@ $('btn-rename-custom').onclick = async () => {
       method: 'POST',
       body: JSON.stringify({ label }),
     });
-    store.upsertDevice({ ...dev, label: data.label });
-    renderDevices();
-    renderWorkspaceHead();
-    renderSettingsMenu();
+    applyDeviceLabel(dev.deviceId, data.label);
     toast(`已改名为「${data.label}」`, 'info');
   } catch (err) {
     toast(friendlyError('改名', err), 'error');
