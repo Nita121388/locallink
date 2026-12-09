@@ -599,7 +599,7 @@ export class AuthManager {
   }
 
   /** 设备免登录会话：主体是 device:<deviceId>，不是某个真人账号 */
-  createDeviceSession(deviceId, { remember = true } = {}) {
+  createDeviceSession(deviceId, { remember = true, admin = true } = {}) {
     const policy = this.deviceLoginPolicy;
     if (!policy.enabled) throw codedError('E_DENY', '设备免登录已关闭');
     const hours = remember ? this.config.auth.rememberTtlDays * 24 : this.config.auth.sessionTtlHours;
@@ -613,7 +613,8 @@ export class AuthManager {
     // 个人模式：这台云是你自己的，本机组件自证就是管理员。
     // 服务端 isOwnerSession 早就这么判定（personal && deviceId 即 owner），
     // 但会话 scopes 里没有 admin，界面就会显示「不是管理员」——两边必须对齐。
-    if (this.config.serverMode === 'personal' && !scopes.includes('admin')) scopes = [...scopes, 'admin'];
+    if (admin && this.config.serverMode === 'personal' && !scopes.includes('admin')) scopes = [...scopes, 'admin'];
+    if (!admin) scopes = scopes.filter((sc) => sc !== 'admin');
     return {
       token: this._sign({ d: deviceId, iat, exp, s: scopes, e: entry?.sessionEpoch || 0 }),
       maxAgeSec: Math.floor(hours * 3600),

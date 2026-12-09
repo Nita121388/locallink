@@ -747,6 +747,20 @@ export function createServerApp(configPathArg) {
     });
   });
 
+  // ③.5 降级：设备会话从管理员退回普通设备（不清 Cookie，只重签一张不带 admin 的）
+  // 「本机组件＝管理员」是默认给的能力，但用户想以普通身份运行时得能收回去。
+  app.post('/api/auth/demote', (req, res) => {
+    const result = auth.authenticateRequest(req, 'read');
+    if (!result.ok) return res.status(401).json({ ok: false, code: 'E_AUTH', msg: '会话已失效，请刷新页面' });
+    if (!result.deviceId) {
+      return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '只有设备会话可以降级为普通身份' });
+    }
+    const sess = auth.createDeviceSession(result.deviceId, { remember: true, admin: false });
+    setSessionCookie(res, sess.token, sess.maxAgeSec);
+    audit.write({ action: 'auth.demoted', actor: result.actor, deviceId: result.deviceId, scopes: sess.scopes });
+    res.json({ ok: true, deviceId: result.deviceId, scopes: sess.scopes, loginMode: 'device', isAdmin: false });
+  });
+
   // ④ 退出管理员身份（清除 Cookie，前端自动回退为本机主人/访客）
   app.post('/api/auth/admin-logout', (req, res) => {
     res.setHeader('Set-Cookie', `${auth.cookieName}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`);

@@ -141,6 +141,9 @@ function friendlyError(action, err) {
  * 探测端口清单。默认 8137-8146；自动化测试可用 `window.LOCALLINK_IDENTITY_PORTS = [18137]`
  * 在页面加载前覆盖，避免被本机真实跑着的 Agent 干扰（测试确定性）。
  */
+/** 用户主动取消过管理员：以后不再自动升级，直到他再次点「管理员登录」 */
+const LS_NO_ADMIN = 'locallink_no_admin';
+
 const IDENTITY_PORTS = (() => {
   const override = globalThis.LOCALLINK_IDENTITY_PORTS;
   if (Array.isArray(override) && override.length) return override.map((p) => Number(p)).filter(Boolean);
@@ -262,6 +265,7 @@ function closeAdminIdentity() {
 
 async function openAdminIdentity() {
   closeSettingsMenu();
+  try { localStorage.removeItem(LS_NO_ADMIN); } catch {}
   openOverlay('admin-identity-overlay', { focus: '#btn-admin-identity-copy' });
   if ($('admin-identity-pass')) $('admin-identity-pass').value = '';
   await renewAdminChallenge();
@@ -343,12 +347,20 @@ async function submitAdminPassphrase() {
 
 async function cancelAdminIdentity() {
   closeSettingsMenu();
+  const me = store.state.me || {};
   try {
-    await api('/api/auth/admin-logout', { method: 'POST', body: JSON.stringify({}) });
-    toast('已取消管理员身份', 'info');
+    if (me.loginMode === 'device') {
+      // 设备会话：降级为普通设备身份（不注销、不断开），并记住「不要自动升回管理员」
+      await api('/api/auth/demote', { method: 'POST', body: JSON.stringify({}) });
+      localStorage.setItem(LS_NO_ADMIN, '1');
+    } else {
+      await api('/api/auth/admin-logout', { method: 'POST', body: JSON.stringify({}) });
+      localStorage.setItem(LS_NO_ADMIN, '1');
+    }
+    toast('已取消管理员权限', 'info');
     setTimeout(() => location.reload(), 500);
   } catch (err) {
-    toast(friendlyError('取消管理员身份', err), 'error');
+    toast(friendlyError('取消管理员权限', err), 'error');
   }
 }
 
@@ -405,7 +417,7 @@ async function establishSession() {
     // 老会话升级：会话权限是登录时签进 Cookie 的。服务端后来把「个人模式设备＝管理员」
     // 补齐后，旧 Cookie 里仍然只有 read/transfer/exec —— 刷新多少次都是「本机不是管理员」。
     // 这里静默换一张新会话（本机自证 → 失败再按出口 IP 认领），用户无感。
-    if (me.authenticated && me.loginMode === 'device' && !me.isAdmin) {
+    if (me.authenticated && me.loginMode === 'device' && !me.isAdmin && localStorage.getItem(LS_NO_ADMIN) !== '1') {
       let upgraded = false;
       if (me.deviceLoginEnabled !== false && localAgentIdentities.length) {
         upgraded = !!(await deviceLoginAnyAgent());
@@ -644,9 +656,8 @@ function renderSettingsMenu() {
   // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
   // 管理员身份：一个入口（未认证）+ 一个取消（已认证）。是否显示只看「现在是不是管理员」。
   $('btn-admin-identity').classList.toggle('hidden', isAdmin);
-  // 设备会话天生就是管理员，没有「取消」这回事；只有主口令/SSH 登录进来的才显示取消
-  const canCancelAdmin = !!(me.isMaster || me.loginMode === 'admin');
-  $('btn-admin-off').classList.toggle('hidden', !canCancelAdmin);
+  // 只要现在是管理员就允许取消：设备会话走降级（保留设备身份），主口令/SSH 走注销
+  $('btn-admin-off').classList.toggle('hidden', !isAdmin);
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
