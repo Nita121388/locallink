@@ -402,6 +402,24 @@ async function establishSession() {
       const hit = await deviceLoginAnyAgent();
       if (hit) me = await fetchMe();
     }
+    // 老会话升级：会话权限是登录时签进 Cookie 的。服务端后来把「个人模式设备＝管理员」
+    // 补齐后，旧 Cookie 里仍然只有 read/transfer/exec —— 刷新多少次都是「本机不是管理员」。
+    // 这里静默换一张新会话（本机自证 → 失败再按出口 IP 认领），用户无感。
+    if (me.authenticated && me.loginMode === 'device' && !me.isAdmin) {
+      let upgraded = false;
+      if (me.deviceLoginEnabled !== false && localAgentIdentities.length) {
+        upgraded = !!(await deviceLoginAnyAgent());
+      }
+      if (!upgraded) {
+        try {
+          await api('/api/auth/ip-claim', { method: 'POST', body: JSON.stringify({}) });
+          upgraded = true;
+        } catch {
+          // 都失败就保持现状，界面按普通设备显示
+        }
+      }
+      if (upgraded) me = await fetchMe();
+    }
     return me;
   }
   if ((!me.authenticated || me.loginMode === 'guest') && me.deviceLoginEnabled !== false) {
