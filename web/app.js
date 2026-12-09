@@ -103,7 +103,18 @@ function classifyError(err) {
   if (err?.name === 'TypeError' || /failed to fetch|network ?error|load failed/i.test(m)) {
     return { reason: '连不上服务器', next: '检查网络后重试' };
   }
+  // 认证类错误要单独给话，否则「主口令不正确」会被说成「身份没有权限」
+  if (code === 'E_UNCONFIGURED' || /尚未设置个人主口令/.test(m)) {
+    return { reason: '服务器还没设置主口令', next: '用上方那条服务器命令认证即可' };
+  }
+  if (code === 'E_AUTH' && /主口令/.test(m)) {
+    return { reason: '主口令不正确', next: '确认后再试，或直接用上方那条服务器命令' };
+  }
+  if (/校验码已过期|已过期或已使用/.test(m)) {
+    return { reason: '命令已过期', next: '点「↻ 换一条」重新生成' };
+  }
   if (/\b401\b|会话已失效|unauthorized/i.test(m)) return { reason: '登录状态已过期', next: '刷新页面即可恢复' };
+  if (code === 'E_AUTH') return { reason: '认证失败', next: '检查凭据，或用上方那条服务器命令' };
   // 设备授权（Grant）：跨设备敏感操作现在会返回 E_NO_GRANT / E_EXPIRED / E_REVOKED 三种
   if (code === 'E_NO_GRANT' || /需要先向管理员申请|授权不含/.test(m)) {
     return { reason: '你对这台设备还没有操作授权', next: '点设备头部的「🎫 申请操作这台设备」向管理员申请' };
