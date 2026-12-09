@@ -7,7 +7,7 @@
   <title>AnyDoor</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="style.css?v=20261209b" />
+  <link rel="stylesheet" href="style.css?v=20261209c" />
 </head>
 <body>
 <div class="app">
@@ -71,24 +71,14 @@
           </div>
           <div class="settings-divider"></div>
           <div class="settings-section">
-            <button id="btn-ssh-admin" class="settings-item admin-entry" type="button">
-              <span class="settings-item-title">🔑 认证管理员</span>
-              <span class="settings-item-sub">能在服务器上执行命令即可免口令认证，一次有效一年</span>
+            <!-- 管理员身份：一个入口（未认证）/ 一个取消（已认证）。文案即功能，不加解释。
+                 弹窗里两种方式并列：服务器命令（免口令，推荐）+ 主口令（兜底）。 -->
+            <button id="btn-admin-identity" class="settings-item hidden" type="button">
+              <span class="settings-item-title">👑 管理员身份</span>
             </button>
-            <button id="btn-admin-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
-            <!-- v2-personal:begin -->
-            <!-- 个人模式身份区：默认显示「已经是管理员」的状态行（不是按钮）。
-                 只有本机真没有组件、也没有 SSH 办法时，才退化成「用主口令认领」。
-                 2026-12-09 用户明确要求：不要动不动就让人输口令。 -->
-            <div id="v2-owner-state" class="settings-item settings-item-static hidden">
-              <span class="settings-item-title">👑 管理员</span>
-              <span class="settings-item-sub">本机组件已认证，无需口令</span>
-            </div>
-            <button id="v2-btn-claim-owner" class="settings-item hidden" type="button">
-              <span class="settings-item-title">👑 用主口令认领为管理员</span>
-              <span class="settings-item-sub">仅当本机没有组件、也无法 SSH 登录服务器时才需要</span>
+            <button id="btn-admin-off" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🚪 取消管理员身份</span>
             </button>
-            <button id="v2-btn-owner-logout" class="settings-item hidden" type="button">🚪 退出管理员身份</button>
             <button id="v2-btn-disconnect" class="settings-item hidden" type="button">
               <span class="settings-item-title">🔌 断开本机连接</span>
               <span class="settings-item-sub">回到未登录状态，可重走认领 / 审批流程</span>
@@ -484,24 +474,24 @@
   </div>
 </div>
 
-<!-- 弹窗 4：SSH 免密管理员认证（设计 08 §3） -->
-<div id="ssh-auth-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ssh-auth-title">
-  <div class="modal">
+<!-- 弹窗 4：管理员身份（服务器命令 / 主口令，二选一） -->
+<div id="admin-identity-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-identity-title">
+  <div class="modal sm">
     <div class="modal-head">
-      <span id="ssh-auth-title" class="modal-title">🔑 认证管理员（SSH 免密）</span>
-      <button id="btn-ssh-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
+      <span id="admin-identity-title" class="modal-title">👑 管理员身份</span>
+      <button id="btn-admin-identity-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
-      <p class="muted small-text" style="margin:0;">在已配置 SSH 免密的终端粘贴命令并回车，无需密码；提示 Permission denied 说明当前电脑没有管理员权限，日常收发无需认证。</p>
-      <pre id="ssh-command" class="guide-cmd ssh-command">生成中…</pre>
+      <pre id="admin-identity-cmd" class="guide-cmd mono-text">生成中…</pre>
       <div class="ssh-actions">
-        <button id="btn-ssh-copy" class="btn btn-primary small" type="button">📋 一键复制</button>
-        <button id="btn-ssh-renew" class="btn btn-secondary small" type="button">↻ 重新生成</button>
+        <button id="btn-admin-identity-copy" class="btn btn-primary small" type="button">📋 复制命令</button>
+        <button id="btn-admin-identity-renew" class="btn btn-secondary small" type="button">↻ 换一条</button>
       </div>
-      <div id="ssh-status" class="ssh-status">⏳ 正在生成一次性校验码…</div>
-    </div>
-    <div class="modal-foot">
-      <button id="btn-ssh-cancel" class="btn btn-secondary small" type="button">关闭</button>
+      <div id="admin-identity-status" class="ssh-status hidden"></div>
+      <div class="admin-identity-pass">
+        <input id="admin-identity-pass" class="input" type="password" autocomplete="off" placeholder="个人主口令" />
+        <button id="btn-admin-identity-pass" class="btn btn-secondary small" type="button">认证</button>
+      </div>
     </div>
   </div>
 </div>
@@ -703,6 +693,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=20261209b"></script>
+<script type="module" src="app.js?v=20261209c"></script>
 </body>
 </html>

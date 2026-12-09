@@ -226,109 +226,134 @@ async function ensureGuestSession() {
   }
 }
 
-// ---------------------------------------------------------------- SSH 免密管理员认证（设计 08 §3）
+// ---------------------------------------------------------------- 管理员身份（服务器命令 / 主口令）
+//
+// 一个入口、一个弹窗，界面本身说明两种方式：上面是可在服务器上执行的命令（免口令），
+// 下面是主口令输入。任一成功即成为管理员（1 年）。不再有「认领」「认证」两个相似菜单项。
 
-let sshState = null; // { challengeId, expiresAt, timer, lastPoll }
+let adminState = null; // { challengeId, expiresAt, timer, lastPoll }
 
-function stopSshPoll() {
-  if (sshState?.timer) clearInterval(sshState.timer);
-  sshState = null;
-}
-function closeSshAuth() {
-  stopSshPoll();
-  const overlay = $('ssh-auth-overlay');
-  overlay?.classList.add('hidden');
-  overlay._restoreFocus?.();
+function stopAdminPoll() {
+  if (adminState?.timer) clearInterval(adminState.timer);
+  adminState = null;
 }
 
-async function startSshAuth() {
+function closeAdminIdentity() {
+  stopAdminPoll();
+  closeOverlay('admin-identity-overlay');
+}
+
+async function openAdminIdentity() {
   closeSettingsMenu();
-  const overlay = $('ssh-auth-overlay');
-  const trigger = document.activeElement;
-  overlay.classList.remove('hidden');
-  const restore = () => { if (trigger && document.contains(trigger)) trigger.focus(); };
-  overlay._restoreFocus = restore;
-  const firstBtn = overlay.querySelector('button:not(.hidden)');
-  firstBtn?.focus();
-  await renewSshChallenge();
+  openOverlay('admin-identity-overlay', { focus: '#btn-admin-identity-copy' });
+  if ($('admin-identity-pass')) $('admin-identity-pass').value = '';
+  await renewAdminChallenge();
 }
 
-async function renewSshChallenge() {
-  stopSshPoll();
-  const status = $('ssh-status');
-  const cmd = $('ssh-command');
+async function renewAdminChallenge() {
+  stopAdminPoll();
+  const status = $('admin-identity-status');
+  const cmd = $('admin-identity-cmd');
+  if (!status || !cmd) return;
   status.className = 'ssh-status';
-  status.textContent = '⏳ 正在生成一次性校验码…';
+  status.textContent = COPY.generating;
   cmd.textContent = COPY.generating;
   try {
     const data = await api('/api/auth/ssh-challenge', { method: 'POST', body: JSON.stringify({}) });
-    sshState = { challengeId: data.challengeId, expiresAt: data.expiresAt, lastPoll: 0, timer: null };
+    adminState = { challengeId: data.challengeId, expiresAt: data.expiresAt, lastPoll: 0, timer: null };
     cmd.textContent = data.command;
     cmd.title = data.command;
+    copyText(data.command).catch(() => {});
     const tick = async () => {
-      if (!sshState) return;
-      const remain = Math.max(0, Math.round((sshState.expiresAt - Date.now()) / 1000));
+      if (!adminState) return;
+      const remain = Math.max(0, Math.round((adminState.expiresAt - Date.now()) / 1000));
       if (remain <= 0) {
         status.className = 'ssh-status error';
-        status.textContent = '⌛ 校验码已过期，请点「↻ 重新生成」';
-        stopSshPoll();
+        status.textContent = '命令已过期 · ↻ 换一条';
+        stopAdminPoll();
         return;
       }
-      // 1.5s 轮询核销结果
-      if (Date.now() - sshState.lastPoll >= 1400) {
-        sshState.lastPoll = Date.now();
+      if (Date.now() - adminState.lastPoll >= 1400) {
+        adminState.lastPoll = Date.now();
         try {
           const r = await api('/api/auth/ssh-claim', {
             method: 'POST',
-            body: JSON.stringify({ challengeId: sshState.challengeId }),
+            body: JSON.stringify({ challengeId: adminState.challengeId }),
           });
           if (r.status === 'approved') {
             status.className = 'ssh-status done';
-            status.textContent = '✅ 认证成功，已切换为管理员';
-            stopSshPoll();
-            const me = await fetchMe();
-            if (me && me.authenticated) await onLoggedIn(me);
-            setTimeout(() => $('ssh-auth-overlay').classList.add('hidden'), 1200);
+            status.textContent = '✅ 认证成功';
+            stopAdminPoll();
+            setTimeout(() => location.reload(), 700);
             return;
           }
         } catch {
-          // 挑战被消费/过期等：下一次 tick 会发现并提示
+          // 未核销/已被消费：下一轮再看
         }
       }
       status.className = 'ssh-status';
-      status.textContent = `⏳ 等待在终端执行上方命令（剩余 ${remain}s）…`;
+      status.textContent = `⏳ 等待命令执行… ${remain}s`;
     };
-    sshState.timer = setInterval(tick, 1000);
+    adminState.timer = setInterval(tick, 1000);
     tick();
   } catch (err) {
     status.className = 'ssh-status error';
-    status.textContent = friendlyError('生成认证命令', err);
+    status.textContent = friendlyError('生成命令', err);
   }
 }
 
-$('btn-ssh-admin').onclick = () => startSshAuth();
-$('btn-ssh-copy').onclick = async () => {
-  const ok = await copyText($('ssh-command').textContent);
-  toast(ok ? `${COPY.copyOk('SSH 认证命令')}，粘到终端回车即可` : COPY.copyFailed, ok ? 'info' : 'error');
-};
-$('btn-ssh-renew').onclick = () => renewSshChallenge();
-$('btn-ssh-close').onclick = closeSshAuth;
-$('btn-ssh-cancel').onclick = closeSshAuth;
-$('ssh-auth-overlay').addEventListener('click', (ev) => {
-  if (ev.target.id === 'ssh-auth-overlay') closeSshAuth();
-});
+async function submitAdminPassphrase() {
+  const input = $('admin-identity-pass');
+  const status = $('admin-identity-status');
+  const pass = String(input?.value || '').trim();
+  if (!pass) {
+    input?.focus();
+    return;
+  }
+  status.className = 'ssh-status';
+  status.textContent = '验证中…';
+  try {
+    await api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
+    status.className = 'ssh-status done';
+    status.textContent = '✅ 认证成功';
+    stopAdminPoll();
+    setTimeout(() => location.reload(), 700);
+  } catch (err) {
+    status.className = 'ssh-status error';
+    status.textContent = friendlyError('认证', err);
+  }
+}
 
-// 退出管理员身份：清 Cookie 后刷新页面（自动回退为本机主人或访客）
-$('btn-admin-logout').onclick = async () => {
+async function cancelAdminIdentity() {
+  closeSettingsMenu();
   try {
     await api('/api/auth/admin-logout', { method: 'POST', body: JSON.stringify({}) });
-    closeSettingsMenu();
-    toast('已退出管理员身份，正在回退…', 'info');
-    setTimeout(() => location.reload(), 600);
+    toast('已取消管理员身份', 'info');
+    setTimeout(() => location.reload(), 500);
   } catch (err) {
-    toast(friendlyError('退出管理员', err), 'error');
+    toast(friendlyError('取消管理员身份', err), 'error');
   }
+}
+
+$('btn-admin-identity').onclick = () => openAdminIdentity();
+$('btn-admin-off').onclick = () => cancelAdminIdentity();
+$('btn-admin-identity-close').onclick = () => closeAdminIdentity();
+$('btn-admin-identity-renew').onclick = () => renewAdminChallenge();
+$('btn-admin-identity-copy').onclick = async () => {
+  const text = $('admin-identity-cmd')?.textContent || '';
+  const ok = await copyText(text);
+  toast(ok ? COPY.copyOk('命令') : COPY.copyFailed, ok ? 'info' : 'error');
 };
+$('btn-admin-identity-pass').onclick = () => submitAdminPassphrase();
+$('admin-identity-pass')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) {
+    ev.preventDefault();
+    submitAdminPassphrase();
+  }
+});
+$('admin-identity-overlay')?.addEventListener('click', (ev) => {
+  if (ev.target.id === 'admin-identity-overlay') closeAdminIdentity();
+});
 
 /** 刷新本机 agent 身份列表；命中即标记「本机已装 Agent」 */
 async function detectAgent() {
@@ -533,10 +558,9 @@ function renderSettingsMenu() {
   if (canRename) $('btn-rename-custom').title = `当前设备：${dev.label || dev.name || dev.deviceId}`;
   // 分割线下的运维管理项
   // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
-  // 个人模式也开放：能 SSH 登录服务器 = 主人，免口令拿管理员（方案 B）
-  const sshEntryEnabled = true;
-  $('btn-ssh-admin').classList.toggle('hidden', isAdmin || !sshEntryEnabled);
-  $('btn-admin-logout').classList.toggle('hidden', !isAdmin);
+  // 管理员身份：一个入口（未认证）+ 一个取消（已认证）。是否显示只看「现在是不是管理员」。
+  $('btn-admin-identity').classList.toggle('hidden', isAdmin);
+  $('btn-admin-off').classList.toggle('hidden', !isAdmin);
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
@@ -884,6 +908,9 @@ function grantStateFor(dev) {
   const me = store.state.me;
   if (!dev || !grantSelf || !me?.deviceId) return null;
   if ((grantSelf.enforce || 'auto') === 'off') return null; // 未启用校验：不展示任何授权 UI
+  // 管理员本来就能操作任何设备（服务端 assertDeviceAccess 对 admin scope 直接放行），
+  // 再让他「申请操作这台设备」是自相矛盾的。
+  if (store.state.isAdmin || v2.isApprover()) return null;
   if (dev.deviceId === me.deviceId || dev.cached) return null;
   const pending = (grantSelf.pendingMine || []).find((r) => r.targetDeviceId === dev.deviceId) || null;
   const active =

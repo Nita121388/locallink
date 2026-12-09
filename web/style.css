@@ -1629,3 +1629,10 @@ body.v2-mobile .ver-badge { display: none; }
   cursor: default;
 }
 .settings-item-static .settings-item-title { font-weight: 600; }
+
+/* 管理员身份弹窗：命令 + 主口令，两段并排说明 */
+.admin-identity-pass {
+  display: flex; gap: 8px; align-items: center;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+}
+.admin-identity-pass .input { flex: 1; }

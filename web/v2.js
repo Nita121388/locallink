@@ -1753,50 +1753,9 @@ function mountComposerResize() {
 
 /** 个人模式：主人认领 / 退出 / 回到未连接（方便完整走一遍流程与自测） */
 function mountOwnerActions() {
-  const claim = $('v2-btn-claim-owner');
-  const logout = $('v2-btn-owner-logout');
   const disconnect = $('v2-btn-disconnect');
-  if (!claim || claim.dataset.bound === '1') return;
-  claim.dataset.bound = '1';
-
-  const isMaster = () => !!store.state.me?.isMaster;
-  const ownerState = $('v2-owner-state');
-  const refresh = () => {
-    const personal = isPersonal();
-    const me = store.state.me;
-    // 「认领为管理员」不该是一个要人输口令的动作：
-    //   · 本机组件在线 / SSH 已认证 / 主口令已认领 → 显示「已经是管理员」状态行
-    //   · 以上都没有（真·裸机器）→ 才露出主口令兜底入口
-    const isAdminNow = !!me && (!!me.isMaster || isApprover());
-    const hasLocalAgent = !!store.state.loopbackDeviceId;
-    if (ownerState) ownerState.classList.toggle('hidden', !personal || !isAdminNow);
-    const needFallback = personal && !isAdminNow && !hasLocalAgent;
-    claim.classList.toggle('hidden', !needFallback);
-    logout.classList.toggle('hidden', !personal || !isMaster());
-    if (disconnect) disconnect.classList.toggle('hidden', !personal);
-  };
-
-  claim.onclick = async () => {
-    const pass = window.prompt('输入个人主口令（认领后即成为管理员，可审批新设备）');
-    if (!pass) return;
-    try {
-      await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
-      ctx.toast('认领成功，本浏览器现在是管理员身份', 'info');
-      setTimeout(() => location.reload(), 600);
-    } catch (err) {
-      ctx.toast(friendlyError('认领', err), 'error');
-    }
-  };
-
-  logout.onclick = async () => {
-    try {
-      await ctx.api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
-      ctx.toast('已退出管理员身份', 'info');
-      setTimeout(() => location.reload(), 600);
-    } catch (err) {
-      ctx.toast(friendlyError('退出管理员身份', err), 'error');
-    }
-  };
+  if (!disconnect || disconnect.dataset.bound === '1') return;
+  disconnect.dataset.bound = '1';
 
   if (disconnect) {
     disconnect.onclick = async () => {
