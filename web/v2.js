@@ -87,15 +87,24 @@ export const isPersonal = () => store.state.serverInfo?.personal === true;
 const mobileViewportMq = window.matchMedia('(max-width: 767px)');
 export const isMobileViewport = () => mobileViewportMq.matches;
 /**
- * 谁能看到并执行「审批」：只有管理员。
- * 管理员 = 主口令认领的 master（isMaster）或 SSH 认证过的 admin（scopes 含 admin）。
- * 普通设备会话只是「这台电脑的持有者」，不自动获得审批新设备/批授权的权力。
+ * 谁能看到并执行「审批」：管理员。
+ *
+ * 「管理员」在本产品里有三种拿到方式，都是同一个人（你）：
+ *   1. 本机装了组件 → 免登录的设备会话（个人模式下与服务端 isOwnerSession 等价，即本机主人）；
+ *   2. 主口令认领（master）——没装组件时的兜底；
+ *   3. SSH 认证（scopes 含 admin）——公司内网运维身份。
+ *
+ * 不算的：访客、无代理身份（agentless，CI/外部项目签出来的令牌）。
+ * 判定必须跟服务端 isOwnerSession 对齐，否则会出现「按钮在但点了 403」。
  */
 export const isApprover = () => {
   if (!isPersonal()) return false;
   const me = store.state.me;
   if (!me || !me.authenticated) return false;
-  return !!(me.isMaster || (me.scopes || []).includes('admin'));
+  if (me.isMaster || (me.scopes || []).includes('admin')) return true;
+  if (!me.deviceId) return false;
+  const dev = store.deviceById(me.deviceId);
+  return !(dev && dev.agentless === true);
 };
 
 export const isOwner = () => {
