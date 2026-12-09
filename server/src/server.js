@@ -667,7 +667,9 @@ export function createServerApp(configPathArg) {
       code,
       expiresAt,
       ttlSeconds: 120,
-      command: `ssh -o BatchMode=yes ${sa.sshUser}@${sa.host} "node ${sa.scriptPath} ${code}"`,
+      // StrictHostKeyChecking=accept-new：只凭域名连（本机 known_hosts 里通常只有 IP）时
+      // BatchMode 会直接报 Host key verification failed。首连自动记账，之后照常校验。
+      command: `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new ${sa.sshUser}@${sa.host} "node ${sa.scriptPath} ${code}"`,
       sshUser: sa.sshUser,
       host: sa.host,
     });
