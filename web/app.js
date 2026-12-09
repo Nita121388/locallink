@@ -539,7 +539,7 @@ function renderSettingsMenu() {
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
-  // 设备授权入口（设计 §8.2/§8.3）：「授权管理」给管理员/主人；「谁能操作我」给本机主人
+  // 设备授权入口（设计 §8.2/§8.3）：「授权管理」给管理员；「本机访问授权」给本机主人
   const canManageGrants = isAdmin || v2.isOwner();
   $('btn-grant-manage').classList.toggle('hidden', !canManageGrants);
   $('btn-grant-incoming').classList.toggle('hidden', !me.deviceId);
@@ -825,7 +825,7 @@ async function loadMessages(deviceId) {
 
 // ---------------------------------------------------------------- 设备授权（Grant）UI
 // 设计：docs/design/2026-12-08-设备授权-grant.md §8
-// 三态胶囊（申请 / 待审批 / 已授权）+ 管理员授权管理面板 + 本机「谁能操作我」。
+// 三态胶囊（申请 / 待审批 / 已授权）+ 管理员授权管理面板 + 本机访问授权。
 
 const GRANT_SCOPE_NAMES = { read: '读取', transfer: '传文件', exec: '执行' };
 const grantScopeText = (scopes) =>
@@ -1166,7 +1166,7 @@ async function submitGrantReject() {
   }
 }
 
-// ---------------------------------------------------------------- 本机「谁能操作我」（§8.3）
+// ---------------------------------------------------------------- 本机访问授权（§8.3）
 
 async function openGrantIncoming() {
   openOverlay('grant-incoming-overlay', { focus: '#btn-grant-incoming-done' });
@@ -1186,7 +1186,7 @@ async function refreshGrantIncoming() {
   box.innerHTML = '';
   const incoming = (grantSelf?.incoming || []).filter((g) => g.active);
   if (!incoming.length) {
-    box.append(el('div', { class: 'muted small-text pad', text: '现在没有任何设备被允许操作本机。' }));
+    box.append(el('div', { class: 'muted small-text pad', text: '目前没有任何设备被授权访问本机。' }));
     return;
   }
   for (const g of incoming) {

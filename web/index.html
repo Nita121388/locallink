@@ -55,14 +55,14 @@
               <span class="settings-item-title">💾 存储占用</span>
               <span class="settings-item-sub">这台电脑与服务器的已用空间</span>
             </button>
-            <!-- 设备授权（Grant）：管理员审批面板 / 本机「谁能操作我」（设计 2026-12-08 §8.2/§8.3） -->
+            <!-- 设备授权（Grant）：管理员审批面板 / 本机访问授权（设计 2026-12-08 §8.2/§8.3） -->
             <button id="btn-grant-manage" class="settings-item hidden" type="button">
               <span class="settings-item-title">🎫 授权管理</span>
               <span class="settings-item-sub">审批跨设备操作申请 · 吊销已发的授权</span>
             </button>
             <button id="btn-grant-incoming" class="settings-item hidden" type="button">
-              <span class="settings-item-title">🔒 谁能操作我</span>
-              <span class="settings-item-sub">查看并吊销被允许操作本机的设备</span>
+              <span class="settings-item-title">🔒 本机访问授权</span>
+              <span class="settings-item-sub">查看并撤销其他设备对本机的操作权限</span>
             </button>
             <button id="btn-clear-device" class="settings-item hidden" type="button">
               <span class="settings-item-title">🧹 清空这台设备的记录</span>
@@ -660,11 +660,11 @@
   </div>
 </div>
 
-<!-- 弹窗 10：本机「谁能操作我」（设计 §8.3） -->
+<!-- 弹窗 10：本机访问授权（哪些设备被允许操作本机，设计 §8.3） -->
 <div id="grant-incoming-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grant-incoming-title">
   <div class="modal modal-card">
     <div class="modal-head">
-      <span id="grant-incoming-title" class="modal-title">🔒 谁能操作我</span>
+      <span id="grant-incoming-title" class="modal-title">🔒 本机访问授权</span>
       <button id="btn-grant-incoming-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">

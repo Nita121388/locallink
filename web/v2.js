@@ -1700,7 +1700,10 @@ function mountOwnerActions() {
   const isMaster = () => !!store.state.me?.isMaster;
   const refresh = () => {
     const personal = isPersonal();
-    claim.classList.toggle('hidden', !personal || isMaster());
+    // 已经是管理员（本机组件自证 / SSH admin / 主口令）就不用再「用主口令认领」了，
+    // 否则会让人以为「必须输口令」，而实际上他已经有权限。
+    const alreadyAdmin = isMaster() || isApprover();
+    claim.classList.toggle('hidden', !personal || alreadyAdmin);
     logout.classList.toggle('hidden', !personal || !isMaster());
     if (disconnect) disconnect.classList.toggle('hidden', !personal);
   };

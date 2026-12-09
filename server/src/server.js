@@ -3093,7 +3093,17 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   // ========== Web 静态资源 ==========
   const webRoot = path.resolve(SERVER_ROOT, '../web');
   if (fs.existsSync(webRoot)) {
-    app.use(express.static(webRoot));
+    // 零构建前端没有 hash 文件名：不设 Cache-Control 会导致「服务器已更新、浏览器还在用旧 JS」，
+    // 现场表现就是「改了文案但页面还是旧的、要说几次才算」。HTML/JS/CSS 一律 no-cache，每次校验 ETag。
+    app.use(
+      express.static(webRoot, {
+        setHeaders: (res, filePath) => {
+          if (/\.(?:html|js|mjs|css|webmanifest|json)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
   }
 
   const tlsOptions = {
