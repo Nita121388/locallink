@@ -1636,3 +1636,22 @@ body.v2-mobile .ver-badge { display: none; }
   margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
 }
 .admin-identity-pass .input { flex: 1; }
+
+/* ---------------- 管理员头像角标（金圈 + 小皇冠） ---------------- */
+.avatar-admin {
+  position: relative;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #d4a017 !important;
+}
+.avatar-admin .avatar-admin-pin {
+  position: absolute; top: -8px; left: -6px;
+  font-size: 12px; line-height: 1;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+  pointer-events: none;
+}
+.avatar.lg.avatar-admin { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #d4a017 !important; }
+.avatar.lg.avatar-admin .avatar-admin-pin { font-size: 16px; top: -10px; left: -8px; }
+/* 顶栏身份胶囊：管理员用金色，别和普通设备胶囊混 */
+#auth-badge.admin-badge {
+  background: linear-gradient(135deg, #fde68a, #f59e0b);
+  color: #4a2c00; font-weight: 700; border-color: #d4a017;
+}

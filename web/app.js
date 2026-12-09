@@ -461,6 +461,29 @@ function startGuestUpgradeWatch() {
   }, 8000);
 }
 
+// ---------------------------------------------------------------- 管理员角标（头像上更明显）
+
+/**
+ * 给头像打「管理员」角标：金圈 + 左上角小皇冠。
+ * 用途：设置菜单头像、工作区头部头像、本机设备行头像——一眼能看出现在是谁在管。
+ */
+export function markAdminAvatar(node, isAdmin) {
+  if (!node) return;
+  node.classList.toggle('avatar-admin', !!isAdmin);
+  let pin = node.querySelector('.avatar-admin-pin');
+  if (isAdmin) {
+    if (!pin) {
+      pin = document.createElement('span');
+      pin.className = 'avatar-admin-pin';
+      pin.textContent = '👑';
+      pin.setAttribute('aria-hidden', 'true');
+      node.appendChild(pin);
+    }
+  } else if (pin) {
+    pin.remove();
+  }
+}
+
 // ---------------------------------------------------------------- 身份徽标（三层身份，设计 08 §2）
 
 function renderAuthBadge() {
@@ -534,6 +557,7 @@ function renderSettingsMenu() {
       : { emoji: '🦊', bg: 'linear-gradient(135deg,#fbcfe8,#ec4899)' });
   av.textContent = a.emoji || '⚙️';
   av.style.background = a.bg || '';
+  markAdminAvatar(av, isAdmin);
   $('settings-name').textContent =
     me.loginMode === 'device'
       ? me.deviceLabel || '本机设备'
@@ -1859,6 +1883,8 @@ function renderWorkspaceHead() {
     const a = dev.avatar || { emoji: '💻', bg: '#e2e8f0' };
     headAvatar.textContent = a.emoji || '💻';
     headAvatar.style.background = a.bg || '#e2e8f0';
+    // 管理员身份在头像上也要看得出来（只标「他自己的设备 / 本机」那一台）
+    markAdminAvatar(headAvatar, store.state.isAdmin && (store.isSelfDevice(dev) || store.state.me?.loginMode === 'admin'));
   }
   const badge = $('cur-device-badge');
   if (dev.cached) {

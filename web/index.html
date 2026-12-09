@@ -7,7 +7,7 @@
   <title>AnyDoor</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="style.css?v=20261209c" />
+  <link rel="stylesheet" href="style.css?v=20261209d" />
 </head>
 <body>
 <div class="app">
@@ -43,6 +43,13 @@
             <button id="btn-rename-device" class="settings-item hidden" type="button">🎲 随机换名（形容词+名词）</button>
             <button id="btn-rename-custom" class="settings-item hidden" type="button">✏️ 自定义改名</button>
             <button id="btn-edit-guest-name" class="settings-item hidden" type="button">✏️ 修改我的昵称</button>
+            <!-- 管理员身份属于「我是谁」，跟头像/改名同组：未登录显示登录入口，已登录显示取消 -->
+            <button id="btn-admin-identity" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🔑 管理员登录</span>
+            </button>
+            <button id="btn-admin-off" class="settings-item hidden" type="button">
+              <span class="settings-item-title">🚪 取消管理员权限</span>
+            </button>
           </div>
           <div class="settings-divider"></div>
           <div class="settings-section">
@@ -71,14 +78,6 @@
           </div>
           <div class="settings-divider"></div>
           <div class="settings-section">
-            <!-- 管理员身份：一个入口（未认证）/ 一个取消（已认证）。文案即功能，不加解释。
-                 弹窗里两种方式并列：服务器命令（免口令，推荐）+ 主口令（兜底）。 -->
-            <button id="btn-admin-identity" class="settings-item hidden" type="button">
-              <span class="settings-item-title">👑 管理员身份</span>
-            </button>
-            <button id="btn-admin-off" class="settings-item hidden" type="button">
-              <span class="settings-item-title">🚪 取消管理员身份</span>
-            </button>
             <button id="v2-btn-disconnect" class="settings-item hidden" type="button">
               <span class="settings-item-title">🔌 断开本机连接</span>
               <span class="settings-item-sub">回到未登录状态，可重走认领 / 审批流程</span>
@@ -478,7 +477,7 @@
 <div id="admin-identity-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-identity-title">
   <div class="modal sm">
     <div class="modal-head">
-      <span id="admin-identity-title" class="modal-title">👑 管理员身份</span>
+      <span id="admin-identity-title" class="modal-title">🔑 管理员登录</span>
       <button id="btn-admin-identity-close" class="btn btn-ghost small" type="button" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
@@ -693,6 +692,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=20261209c"></script>
+<script type="module" src="app.js?v=20261209d"></script>
 </body>
 </html>
