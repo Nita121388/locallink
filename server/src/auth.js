@@ -130,7 +130,7 @@ export class AuthManager {
       this.config.auth.sshAdmin = {};
     }
     const sa = this.config.auth.sshAdmin;
-    if (!sa.sshUser) sa.sshUser = 'mengzhonghua';
+    if (!sa.sshUser) sa.sshUser = this.config.serverMode === 'personal' ? 'root' : 'mengzhonghua';
     if (!sa.host) {
       try {
         const u = new URL(this.config.publicBaseUrl || '');

@@ -1610,3 +1610,13 @@ body.v2-mobile .ver-badge { display: none; }
 .dir-advanced > summary::before { content: '▸ '; color: var(--text-muted); }
 .dir-advanced[open] > summary::before { content: '▾ '; }
 .dir-advanced[open] > summary { margin-bottom: 4px; }
+
+/* 门禁页：免口令（SSH 核销）区块 */
+.g-ssh-box { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.g-ssh-cmd {
+  margin: 0; padding: 10px 12px; border-radius: var(--radius-sm, 8px);
+  background: var(--bg-subtle, #f6f6f5); border: 1px solid var(--border, #e5e5e3);
+  font-size: 12px; line-height: 1.5; word-break: break-all; white-space: pre-wrap;
+}
+.g-ssh-cmd.hidden { display: none; }
+.g-ssh-status { font-size: 12px; color: #6b7280; min-height: 16px; }

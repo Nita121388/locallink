@@ -570,17 +570,35 @@ namespace AnyDoorAgent
         private Dictionary<string, object> HandleUninstall(Dictionary<string, object> data)
         {
             bool keepLogs = GetBool(data, "keepLogs", true);
+            // 安装目录必须从「配置文件的位置」推（<安装目录>gent\config.json），
+            // 不能用 logs 的上一级：数据目录现在在「文档\AnyDoor」，那样会连用户收到的文件一起删掉。
             string installDir = null;
             try
             {
-                string logs = _config.LogsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                installDir = Path.GetDirectoryName(logs);
+                string cfgPath = _config.ConfigPath;
+                if (!string.IsNullOrEmpty(cfgPath))
+                {
+                    string agentDir = Path.GetDirectoryName(cfgPath);
+                    if (!string.IsNullOrEmpty(agentDir)) installDir = Path.GetDirectoryName(agentDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                }
             }
             catch { }
             if (string.IsNullOrEmpty(installDir))
             {
+                try
+                {
+                    string logs = _config.LogsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    installDir = Path.GetDirectoryName(logs);
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(installDir))
+            {
                 throw new AgentCodedException("E_INTERNAL", "无法确定安装目录");
             }
+            // 数据目录（inbox 等）绝不能被「移除组件」带走
+            string dataDir = "";
+            try { dataDir = _config.DataDir ?? ""; } catch { }
 
             string cmd =
                 "ping -n 4 127.0.0.1 >nul & " +
@@ -597,7 +615,27 @@ namespace AnyDoorAgent
             }
             else
             {
-                cmd += "rmdir /s /q \"" + installDir + "\" >nul 2>&1";
+                // 连安装目录一起清，但绝不碰数据目录（inbox 里的文件是用户的）
+                string dataFull = string.IsNullOrEmpty(dataDir)
+                    ? ""
+                    : Path.GetFullPath(dataDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string installFull = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!string.IsNullOrEmpty(dataFull) && string.Equals(dataFull, installFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    // 数据目录就是安装目录（旧布局）：只删程序与配置，保留 inbox/logs
+                    cmd += "del /f /q \"" + Path.Combine(installDir, "agent") + "\\*\" >nul 2>&1 & ";
+                    cmd += "rmdir /s /q \"" + Path.Combine(installDir, "agent") + "\" >nul 2>&1 & ";
+                    cmd += "del /f /q \"" + Path.Combine(installDir, "presence.txt") + "\" >nul 2>&1";
+                }
+                else
+                {
+                    cmd += "rmdir /s /q \"" + installDir + "\" >nul 2>&1";
+                    if (!string.IsNullOrEmpty(dataFull) &&
+                        dataFull.StartsWith(installFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _log.Warn("数据目录位于安装目录内，移除时保留: " + dataDir);
+                    }
+                }
             }
 
             var psi = new ProcessStartInfo

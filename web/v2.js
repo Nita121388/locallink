@@ -288,6 +288,68 @@ export function maybeShowGate(me) {
       claimBtn
     );
     claimInner.append(claimBox);
+
+    // —— 免口令路径：能 SSH 登录服务器的人，本来就是主人。
+    //   不用口令、不用组件：生成一条命令，在终端回车，浏览器轮询到批准即拿 1 年管理员会话。
+    const sshBox = el('div', { class: 'g-ssh-box' });
+    const sshCmd = el('pre', { class: 'g-ssh-cmd mono-text hidden' });
+    const sshStatus = el('div', { class: 'g-ssh-status' });
+    const sshBtn = el('button', {
+      class: 'g-btn g-btn-ghost',
+      type: 'button',
+      text: '🖥️ 能 SSH 登录服务器？用一条命令免口令进入',
+    });
+    let sshTimer = null;
+    sshBtn.onclick = async () => {
+      if (sshTimer) {
+        clearInterval(sshTimer);
+        sshTimer = null;
+      }
+      sshBtn.disabled = true;
+      sshStatus.textContent = '正在生成命令…';
+      try {
+        const data = await ctx.api('/api/auth/ssh-challenge', { method: 'POST', body: JSON.stringify({}) });
+        sshCmd.textContent = data.command;
+        sshCmd.classList.remove('hidden');
+        sshStatus.textContent = '把上面这条粘到终端回车（2 分钟内有效）';
+        try {
+          await navigator.clipboard.writeText(data.command);
+          sshStatus.textContent = '命令已复制，粘到终端回车即可（2 分钟内有效）';
+        } catch {
+          // 复制被拦截：用户手选
+        }
+        const deadline = data.expiresAt;
+        sshTimer = setInterval(async () => {
+          if (Date.now() > deadline) {
+            clearInterval(sshTimer);
+            sshTimer = null;
+            sshStatus.textContent = '命令已过期，点上面的按钮重新生成';
+            return;
+          }
+          try {
+            const r = await ctx.api('/api/auth/ssh-claim', {
+              method: 'POST',
+              body: JSON.stringify({ challengeId: data.challengeId }),
+            });
+            if (r?.status === 'approved') {
+              clearInterval(sshTimer);
+              sshTimer = null;
+              sshStatus.textContent = '✅ 已验证，正在进入…';
+              setTimeout(() => location.reload(), 600);
+            }
+          } catch {
+            // 还没核销 / 已被消费：下一轮再看
+          }
+        }, 1500);
+      } catch (err) {
+        sshStatus.textContent = friendlyError('生成免口令命令', err);
+      } finally {
+        sshBtn.disabled = false;
+      }
+    };
+    sshBox.append(sshBtn, sshCmd, sshStatus);
+    claimInner.append(sshBox);
+
     claimPanel.append(claimInner);
     // 主口令只是「本机没装组件」（新机器 / 组件坏了）时的兜底：检测到本机组件就把这条收起来，
     // 否则用户会以为非输口令不可。识别失败再露出来，保证还有路可走。

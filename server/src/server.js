@@ -1450,6 +1450,17 @@ export function createServerApp(configPathArg) {
     const deviceToken = crypto.randomBytes(32).toString('hex');
     const setupToken = crypto.randomBytes(24).toString('hex');
     const expiresAt = Date.now() + 15 * 60 * 1000;
+
+    // 「移除本机组件」后装回来：浏览器还拿着这台设备的会话（身份是被保留的），
+    // 直接复用同一 deviceId 并轮换 token，不再新建身份、不需要审批、不需要口令。
+    // 这样重装后仍是同一台设备：聊天记录、授权、名字、头像全部接上。
+    const reuseToken = crypto.randomBytes(32).toString('hex');
+    const ownDeviceId = (() => {
+      const cur = auth.authenticateRequest(req, 'read');
+      if (!cur.ok || !cur.deviceId) return null;
+      const exists = (config.devices || []).some((d) => d.deviceId === cur.deviceId);
+      return exists ? cur.deviceId : null;
+    })();
     // 安装目录：用户在网页上自己选（默认 C:\LocalLink），不合法性直接 400
     let installBaseDir;
     try {
@@ -1473,41 +1484,70 @@ export function createServerApp(configPathArg) {
     }
 
     try {
-      const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
-      if (!Array.isArray(rawCfg.devices)) rawCfg.devices = [];
-      const entry = {
-        deviceId,
-        label,
-        tokenSha256: sha256Hex(deviceToken),
-        selfEnrolled: true,
-        createdAt: Date.now(),
-      };
-      rawCfg.devices.push(entry);
-      fs.writeFileSync(config.configPath, JSON.stringify(rawCfg, null, 2) + '\n', 'utf8');
-      config.devices.push(entry);
+      if (ownDeviceId) {
+        // 复用路径：只轮换 token，保留 label / 头像 / 授权 / 历史
+        const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+        const target = (rawCfg.devices || []).find((d) => d.deviceId === ownDeviceId);
+        if (target) {
+          target.tokenSha256 = sha256Hex(reuseToken);
+          target.uninstalledAt = null;
+          target.selfEnrolled = true;
+          fs.writeFileSync(config.configPath, JSON.stringify(rawCfg, null, 2) + '\n', 'utf8');
+        }
+        const live = config.devices.find((d) => d.deviceId === ownDeviceId);
+        if (live) {
+          live.tokenSha256 = sha256Hex(reuseToken);
+          live.uninstalledAt = null;
+          live.selfEnrolled = true;
+        }
+      } else {
+        const rawCfg = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+        if (!Array.isArray(rawCfg.devices)) rawCfg.devices = [];
+        const entry = {
+          deviceId,
+          label,
+          tokenSha256: sha256Hex(deviceToken),
+          selfEnrolled: true,
+          createdAt: Date.now(),
+        };
+        rawCfg.devices.push(entry);
+        fs.writeFileSync(config.configPath, JSON.stringify(rawCfg, null, 2) + '\n', 'utf8');
+        config.devices.push(entry);
+      }
     } catch (err) {
       return res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '写入配置失败: ' + err.message });
     }
 
+    // 复用身份时：对外一切用原 deviceId / 原 label，token 用新轮换出来的
+    const finalDeviceId = ownDeviceId || deviceId;
+    const finalLabel = (config.devices || []).find((d) => d.deviceId === finalDeviceId)?.label || label;
+    const finalToken = ownDeviceId ? reuseToken : deviceToken;
+
     setupSessions.set(setupToken, {
-      deviceId,
-      deviceToken,
-      label,
+      deviceId: finalDeviceId,
+      deviceToken: finalToken,
+      label: finalLabel,
       installBaseDir,
       pickDir,
       platform: clientPlatform,
       expiresAt,
     });
 
-    audit.write({ action: 'device.self_enrolled', deviceId, label, ip: normalizeIp(req.socket?.remoteAddress) });
-    broadcastSse('device.added', { deviceId, label, online: false });
+    audit.write({
+      action: ownDeviceId ? 'device.reenrolled_same_identity' : 'device.self_enrolled',
+      deviceId: finalDeviceId,
+      label: finalLabel,
+      ip: normalizeIp(req.socket?.remoteAddress),
+    });
+    broadcastSse('device.added', { deviceId: finalDeviceId, label: finalLabel, online: false });
 
-    const { psOneLiner } = buildSingleFileCmd({ config, setupToken, label, pickDir, installBaseDir });
+    const { psOneLiner } = buildSingleFileCmd({ config, setupToken, label: finalLabel, pickDir, installBaseDir });
     res.json({
       ok: true,
-      deviceId,
-      label,
-      avatar: avatarFor(`device:${deviceId}`),
+      deviceId: finalDeviceId,
+      label: finalLabel,
+      reused: !!ownDeviceId,
+      avatar: avatarFor(`device:${finalDeviceId}`),
       expiresAt,
       cmdDownloadUrl: `/setup/${setupToken}/install.cmd`,
       zipDownloadUrl: `/setup/${setupToken}/package.zip`,
@@ -1625,18 +1665,29 @@ export function createServerApp(configPathArg) {
         return res.json({ ok: true, action, presence: 'receive-only' });
       }
       if (action === 'uninstall') {
-        // 先告诉 agent 自删（detached），再清服务端记录并作废会话
+        // 「移除本机组件」≠「移除这台设备」。
+        // 只停程序、删服务，**保留身份记录**（deviceId + tokenSha256 + 授权 + 历史），
+        // 这样装回来时能直接复用同一身份：不需要审批、不需要口令、聊天记录与授权都还在。
+        // 真要抹掉一台设备请用「移除设备」（DELETE /api/devices/:id）。
         await hub.sendRpc(deviceId, 'system.uninstall', { keepLogs: req.body?.keepLogs !== false }, 8000).catch(() => null);
-        audit.write({ action: 'device.uninstalled', actor: req.auth.actor, deviceId });
-        const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
-        raw.devices = (raw.devices || []).filter((d) => d.deviceId !== deviceId);
-        fs.writeFileSync(config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
-        config.devices = config.devices.filter((d) => d.deviceId !== deviceId);
+        audit.write({ action: 'device.uninstalled', actor: req.auth.actor, deviceId, identityKept: true });
+        try {
+          const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
+          const target = (raw.devices || []).find((d) => d.deviceId === deviceId);
+          if (target) {
+            target.uninstalledAt = Date.now();
+            fs.writeFileSync(config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
+          }
+          const live = config.devices.find((d) => d.deviceId === deviceId);
+          if (live) live.uninstalledAt = Date.now();
+        } catch (err) {
+          audit.write({ action: 'device.uninstall_mark_failed', deviceId, error: String(err.message || err) });
+        }
         for (const [tok, sess] of setupSessions) {
           if (sess.deviceId === deviceId) setupSessions.delete(tok);
         }
-        broadcastSse('device.removed', { deviceId });
-        res.json({ ok: true, action, uninstalling: true });
+        broadcastSse('device.offline', { deviceId });
+        res.json({ ok: true, action, uninstalling: true, identityKept: true });
         return;
       }
       res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'action 只能是 pause / resume / uninstall' });

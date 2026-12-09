@@ -533,7 +533,8 @@ function renderSettingsMenu() {
   if (canRename) $('btn-rename-custom').title = `当前设备：${dev.label || dev.name || dev.deviceId}`;
   // 分割线下的运维管理项
   // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
-  const sshEntryEnabled = !v2.isPersonal();
+  // 个人模式也开放：能 SSH 登录服务器 = 主人，免口令拿管理员（方案 B）
+  const sshEntryEnabled = true;
   $('btn-ssh-admin').classList.toggle('hidden', isAdmin || !sshEntryEnabled);
   $('btn-admin-logout').classList.toggle('hidden', !isAdmin);
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）

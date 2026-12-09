@@ -44,10 +44,11 @@ if (!/^[0-9a-f]{64}$/i.test(secret)) {
   fail(`内部密钥文件内容不合法: ${SECRET_PATH}`);
 }
 
+// 端口：config.json 里可能是 tls.port（公网 443）或 port（局域网 8100），都要认
 let port = 8100;
 try {
   const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-  port = Number(cfg.port) || 8100;
+  port = Number(cfg.tls?.port) || Number(cfg.port) || 8100;
 } catch {
   // 配置读不到时按默认端口尝试
 }

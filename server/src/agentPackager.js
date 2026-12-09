@@ -472,8 +472,10 @@ try {
     $cfgObj = $cfgJson | ConvertFrom-Json
     $cfgObj.inboxDir = $inboxDir
     $cfgObj.logsDir = $logsDir
-    $cfgObj.cacheDir = $cacheDir
-    $cfgObj.dataDir = $DataRoot
+    # ConvertFrom-Json 出来的对象只有模板里已有的属性；新增字段必须 Add-Member -Force，
+    # 直接赋值会抛「在此对象上找不到属性 cacheDir」（2026-12-09 现场踩到，装到一半就断）。
+    $cfgObj | Add-Member -NotePropertyName cacheDir -NotePropertyValue $cacheDir -Force
+    $cfgObj | Add-Member -NotePropertyName dataDir -NotePropertyValue $DataRoot -Force
     # 不限目录：个人自用场景逐个加白名单只是折腾（PathGuard 仍拦 UNC/控制字符/保留设备名）
     $cfgObj.allowedRoots = @('*')
     [IO.File]::WriteAllText($dstCfg, ($cfgObj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
