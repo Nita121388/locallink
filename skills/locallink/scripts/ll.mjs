@@ -18,7 +18,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const DEFAULT_CONFIG = path.join(os.homedir(), '.locallink', 'config.json');
 
 // ---------------------------------------------------------------- 参数解析
@@ -74,6 +74,11 @@ function parseArgv(argv) {
     else if (a === '--all') flags.all = true;
     else if (a === '--master') flags.master = true;
     else if (a === '--agentless') flags.agentless = true;
+    else if (a === '--ip-claim') flags.ipClaim = true;
+    else if (a === '--ssh') flags.ssh = true;
+    else if (a === '--force') flags.force = true;
+    else if (a === '--server') flags.server = argv[++i];
+    else if (a === '--fingerprint' || a === '--cert-sha256') flags.fingerprint = argv[++i];
     else if (a === '--passphrase') flags.passphrase = argv[++i];
     else if (a === '--logout') flags.logout = true;
     else if (a === '--yes' || a === '-y') flags.yes = true;
@@ -701,6 +706,124 @@ function dropPendingRequest(requestId) {
   }
 }
 
+// ---------------------------------------------------------------- 新设备敲门（申请加入设备网络）
+//
+// 与服务端 POST /api/pair/request + GET /api/pair/status/:id 对齐（网页「新设备敲门」同一套）。
+// 为什么 CLI 需要它：新机器往往只有浏览器、没有配置文件；而服务器 / CI 机器没有图形界面。
+// 有了它，一台 Linux 服务器可以自己敲门、等主人批、拿到设备身份，全程不开浏览器。
+
+function savePairKnock(entry) {
+  const store = readGrantStore();
+  store.pairRequests = store.pairRequests || {};
+  store.pairRequests[entry.requestId] = entry;
+  writeGrantStore(store);
+}
+
+/** 取一条敲门记录：显式 requestId > 最新未到期的 */
+function takePairKnock(requestId) {
+  const store = readGrantStore();
+  const all = Object.values(store.pairRequests || {});
+  if (requestId) return store.pairRequests?.[requestId] || null;
+  const live = all.filter((e) => !e.expiresAt || e.expiresAt > Date.now()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return live[0] || all.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] || null;
+}
+
+function dropPairKnock(requestId) {
+  const store = readGrantStore();
+  if (store.pairRequests?.[requestId]) {
+    delete store.pairRequests[requestId];
+    writeGrantStore(store);
+  }
+}
+
+/** 临时 profile：--server 指定的服务端（可能还没有配置文件 / 证书指纹） */
+function ephemeralPairProfile(baseUrl, certSha256 = '') {
+  const url = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(url)) {
+    throw new CliError('--server 需要写成 https://IP:端口（例：--server https://192.168.1.100:8100）', 'E_USAGE');
+  }
+  return normalizeProfile('knock', { label: '敲门目标', baseUrl: url, certSha256: String(certSha256 || '').replace(/:/g, ''), offlineCache: false });
+}
+
+/** 首次连接读服务端证书指纹（TOFU，打印出来让人核对后再固定） */
+async function fetchCertFingerprint(profile) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const settle = (fp) => {
+      if (done || !fp) return;
+      done = true;
+      resolve(fp);
+    };
+    const { options } = makeRequestOptions(profile, 'GET', '/api/health', {}, null);
+    const req = https.request(options, (res) => {
+      res.resume();
+      res.on('end', () => {
+        if (!done) {
+          done = true;
+          reject(new CliError('连接成功但读不到证书（无法固定指纹）', 'E_TLS'));
+        }
+      });
+    });
+    req.on('socket', (socket) => {
+      const read = () => {
+        try {
+          const cert = socket.getPeerCertificate(true);
+          if (cert?.raw) settle(fingerprint(cert.raw));
+        } catch {
+          /* ignore */
+        }
+      };
+      if (socket.encrypted && !socket.connecting) read();
+      else socket.once('secureConnect', read);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** 获批后把设备身份写进配置：同 baseUrl 的 profile 直接补 deviceId/deviceToken，否则新建一个 */
+function saveJoinedIdentity(cfgPath, { baseUrl, certSha256, deviceId, deviceToken, label }) {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  const fp = String(certSha256 || '').replace(/:/g, '').toLowerCase();
+  let raw = null;
+  try {
+    raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  } catch {
+    raw = null;
+  }
+  let name = '';
+  if (raw && raw.profiles && typeof raw.profiles === 'object') {
+    const hit = Object.entries(raw.profiles).find(([, p]) => String(p?.baseUrl || '').replace(/\/+$/, '') === cleanBase);
+    if (hit) {
+      name = hit[0];
+      raw.profiles[name] = { ...raw.profiles[name], deviceId, deviceToken };
+      if (!raw.profiles[name].certSha256 && fp) raw.profiles[name].certSha256 = fp;
+    } else {
+      name = cleanBase.replace(/^https:\/\//, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'joined';
+      let unique = name;
+      for (let i = 2; raw.profiles[unique]; i++) unique = `${name}-${i}`;
+      name = unique;
+      raw.profiles[name] = { label: label || name, baseUrl: cleanBase, certSha256: fp, deviceId, deviceToken };
+    }
+    raw.defaultProfile = raw.defaultProfile || name;
+  } else if (raw && raw.baseUrl) {
+    // 旧版单配置结构：就地补令牌
+    if (String(raw.baseUrl).replace(/\/+$/, '') === cleanBase) {
+      Object.assign(raw, { deviceId, deviceToken });
+      name = 'default';
+    } else {
+      raw = { defaultProfile: 'joined', profiles: { joined: { label: label || 'joined', baseUrl: cleanBase, certSha256: fp, deviceId, deviceToken } } };
+      name = 'joined';
+    }
+  } else {
+    raw = { defaultProfile: 'joined', profiles: { joined: { label: label || 'joined', baseUrl: cleanBase, certSha256: fp, deviceId, deviceToken } } };
+    name = 'joined';
+  }
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+  fs.writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  return name;
+}
+
 /** 用 profile 里配置的 deviceId/deviceToken 换设备会话（无 Agent 机器的唯一途径） */
 async function deviceTokenSession(profile) {
   if (!profile.deviceId || !profile.deviceToken) return null;
@@ -798,6 +921,7 @@ const HELP = `LocalLink CLI v${VERSION}
 
 命令:
   doctor                                 自检：配置/证书指纹/Token 权限/全部环境健康
+  info                                  服务端信息：模式/版本/证书指纹/配对开关
   devices                                聚合列出所有环境的设备（含 online / status / profile）
   send-text <dev> <文本|@文件> [--title "标题"]  发送文本到设备收件箱
   get-text <dev>                         读取收件箱最新文本
@@ -829,6 +953,7 @@ const HELP = `LocalLink CLI v${VERSION}
   device presence <dev> <paused|receive-only|available> [--ttl 分钟]   接单状态
   device lifecycle <pause|resume|uninstall> <dev> [--yes]   本机组件生命周期
   device participants <dev>              会话参与者名录
+  device merge <源设备> <目标设备> [--force] --yes   重装后合并身份（消息/记录并入新身份）
 
 设备授权（操作别人的设备要先申请，人批准后 N 天有效）:
   grant request <dev...> --reason "..."  申请（可一次多台）[--scopes read,transfer,exec] [--days 3] [--wait]
@@ -839,6 +964,8 @@ const HELP = `LocalLink CLI v${VERSION}
   whoami                                 当前身份 + 授权概况
   login --device <id> --device-token <t> 为没有 Agent 的机器绑定设备身份
   login --master --passphrase "主口令"   个人模式：以主人身份登录（审批/签发/全局台账类命令需要）
+  login --ip-claim [--device <dev>]     本机 IP 认领：装了本机组件的机器直接认领管理员会话
+  login --ssh                           人在服务器上：打印核销命令，终端执行后自动领管理员会话
   login --logout                         登出并删除本机保存的主人会话 Cookie
   device provision --agentless --device <名字>   管理员：签发无代理设备身份（只给身份，不装程序）
   device install [--label 名字]          管理员：生成带 Agent 的安装包链接（15 分钟有效）
@@ -855,6 +982,8 @@ AI / CLI 凭证（任何设备都能申请；主人批了就能用）:
   token pending / approve / deny         主人：待审批 / 批准 --days N / 拒绝 --note "理由"
 
 新设备入网审批（个人模式）:
+  pair request --server https://IP:端口 --label "名字" [--wait]   新机器：敲门申请加入（无需配置文件）
+  pair status [requestId] [--wait]      查看敲门结果；获批自动写入设备身份，立即可用
   pair [pending]                         待审批的新设备敲门
   pair qr [--label 手机]                 生成 5 分钟一次性手机扫码凭证
   pair approve <requestId> [--kind mobile|desktop]    批准加入
@@ -1627,8 +1756,143 @@ async function cmdGuests(ctx) {
 }
 
 /** 新设备敲门审批（个人模式的 6 位码 / 手机扫码入网） */
+/** pair request：新机器敲门申请加入（网页「新设备敲门」的 CLI 版，服务器/CI 不开浏览器也能入网） */
+async function cmdPairRequest(ctx) {
+  const label = String(ctx.flags.label || ctx.positionals[1] || `CLI-${os.hostname()}`).trim().slice(0, 40);
+  const kind = ctx.flags.kind === 'mobile' ? 'mobile' : 'desktop';
+
+  // 目标服务端：--server（新机器，可能还没有配置文件）或已有 profile
+  let profile = null;
+  if (ctx.flags.server) {
+    profile = ephemeralPairProfile(ctx.flags.server, ctx.flags.fingerprint);
+    if (!profile.certSha256) {
+      // 首次连接：TOFU 读证书指纹并固定（打印出来供人与服务器侧显示核对）
+      profile.certSha256 = await fetchCertFingerprint(profile);
+      if (!ctx.flags.json)
+        console.log(`ℹ️  首次连接，已固定服务端证书指纹：\n   ${profile.certSha256}\n   （请与服务器网页上显示的指纹核对，不一致则可能存在中间人）`);
+    }
+  } else {
+    if (!ctx.profiles.length)
+      throw new CliError('这台机器还没有配置文件；新机器敲门用：\n  ll.mjs pair request --server https://192.168.1.100:8100 --label "我的服务器" --wait', 'E_NOCONFIG');
+    profile = pickProfile(ctx);
+  }
+
+  const res = await api(profile, 'POST', '/api/pair/request', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceName: label, platform: process.platform, deviceKind: kind }),
+  });
+  const entry = {
+    requestId: res.requestId,
+    code6: res.code6,
+    pollSecret: res.pollSecret,
+    baseUrl: profile.baseUrl,
+    certSha256: profile.certSha256,
+    label,
+    createdAt: Date.now(),
+    expiresAt: res.expiresAt,
+  };
+  savePairKnock(entry);
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, ...entry, configNote: '敲门已记录，用 pair status --wait 等待审批' }, null, 2));
+  } else {
+    console.log(`✅ 已敲门：${label} → ${profile.baseUrl}`);
+    // 不再打印 6 位校验码：审批人不需要它（凭证只有本机拿着 pollSecret 才能领），
+    // 门禁页也不再要求人对暗号。真正要核对的是「主人那边看到的设备名/IP 是不是这台」。
+    console.log(`   ${Math.round((res.expiresAt - Date.now()) / 1000)} 秒内有效；请主人在已加入的设备上点「同意加入」`);
+    console.log(`   然后：ll.mjs pair status --wait`);
+  }
+  if (ctx.flags.wait) {
+    const sub = { ...ctx, flags: { ...ctx.flags, wait: true } };
+    return await waitPairStatus(sub, profile, entry);
+  }
+  return 0;
+}
+
+/** pair status：轮询敲门结果；获批自动把设备身份写进本机配置 */
+async function cmdPairStatus(ctx, requestId) {
+  const entry = takePairKnock(requestId);
+  if (!entry)
+    throw new CliError(
+      '没有敲门记录。先用：\n  ll.mjs pair request --server https://IP:端口 --label "名字" --wait',
+      'E_NOFILE'
+    );
+  const profile =
+    ctx.profiles.find((p) => p.baseUrl === entry.baseUrl) || ephemeralPairProfile(entry.baseUrl, entry.certSha256);
+  if (!profile.certSha256 && ctx.flags.fingerprint) profile.certSha256 = String(ctx.flags.fingerprint).replace(/:/g, '');
+  if (!profile.certSha256) profile.certSha256 = await fetchCertFingerprint(profile);
+  return waitPairStatus(ctx, profile, entry);
+}
+
+/** 敲门结果的等待/轮询核心：--wait 时等到终态（或过期），否则查一次就返回 */
+async function waitPairStatus(ctx, profile, entry) {
+  const waitMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
+  const deadline = Math.min(Date.now() + waitMs, entry.expiresAt || Date.now() + waitMs);
+  let announced = false;
+  while (true) {
+    const res = await request(profile, 'GET', `/api/pair/status/${encodeURIComponent(entry.requestId)}?pollSecret=${encodeURIComponent(entry.pollSecret)}`);
+    const j = res.json || {};
+    if (res.status === 200 && j.ok) {
+      if (j.status === 'pending') {
+        if (ctx.flags.wait && Date.now() < deadline) {
+          if (!ctx.flags.json && !announced) {
+            process.stderr.write('⏳ 等待主人审批…（Ctrl+C 退出，稍后可用 pair status 再查）\n');
+            announced = true;
+          }
+          await sleep(2000);
+          continue;
+        }
+        if (ctx.flags.json) console.log(JSON.stringify({ ok: true, status: 'pending', requestId: entry.requestId, expiresAt: j.expiresAt }, null, 2));
+        else console.log('⏳ 还没批；稍后用 ll.mjs pair status --wait 继续等');
+        return 4;
+      }
+      if (j.status === 'rejected') {
+        dropPairKnock(entry.requestId);
+        if (ctx.flags.json) console.log(JSON.stringify({ ok: false, status: 'rejected' }, null, 2));
+        else console.log('❌ 被拒绝了（主人没有说明理由，可以网页问问）');
+        return 3;
+      }
+      if (j.status === 'approved') {
+        dropPairKnock(entry.requestId);
+        // 获批：拿到 deviceId + deviceToken（一次性），直接写进配置 → 这台机器从此有身份
+        const cfgPath = ctx.cfgPath || DEFAULT_CONFIG;
+        const profileName = saveJoinedIdentity(cfgPath, {
+          baseUrl: entry.baseUrl,
+          certSha256: profile.certSha256,
+          deviceId: j.deviceId,
+          deviceToken: j.deviceToken,
+          label: entry.label,
+        });
+        if (ctx.flags.json) {
+          console.log(
+            JSON.stringify(
+              { ok: true, status: 'approved', profile: profileName, deviceId: j.deviceId, deviceKind: j.deviceKind, configPath: cfgPath, install: j.install || undefined },
+              null,
+              2
+            )
+          );
+        } else {
+          console.log(`✅ 已加入！新身份：${entry.label}（${j.deviceId}）`);
+          console.log(`   已写入 ${cfgPath}（profile「${profileName}」）——现在 devices / send-text 等命令直接可用。`);
+          if (j.install?.shUrl) {
+            const base = entry.baseUrl;
+            console.log(`   想装本机 Agent（可选）：${base}${j.install.shUrl}`);
+            console.log(`   或 Windows 安装页：${base}${j.install.installPageUrl}`);
+          }
+        }
+        return 0;
+      }
+    }
+    // 终态错误（过期 / 已被消费 / 不存在）
+    dropPairKnock(entry.requestId);
+    const msg = j.msg || `HTTP ${res.status}`;
+    throw new CliError(`${msg}\n敲门记录已清理；请重新发起：ll.mjs pair request ...`, j.code || 'E_EXPIRED');
+  }
+}
+
 async function cmdPair(ctx) {
   const [sub = 'pending', requestId] = ctx.positionals;
+  if (sub === 'request') return cmdPairRequest(ctx);
+  if (sub === 'status') return cmdPairStatus(ctx, requestId);
   const results = await probeProfiles(ctx);
   const reachable = results.filter((r) => r.ok);
   if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
@@ -1647,7 +1911,7 @@ async function cmdPair(ctx) {
     else {
       for (const q of all) {
         console.log(
-          `[${q.profileLabel}] ${q.label || q.deviceId || q.requestId} 校验码 ${q.code6 || '-'}  ${q.kind || q.deviceKind || '-'}  到期 ${fmtTime(q.expiresAt)}\n  requestId=${q.requestId}`
+          `[${q.profileLabel}] ${q.label || q.deviceName || q.requestId}  ${q.kind || q.deviceKind || '-'}  来源 ${q.ip || '未知'}  到期 ${fmtTime(q.expiresAt)}\n  requestId=${q.requestId}`
         );
       }
       console.log('\n批准：pair approve <requestId>  · 拒绝：pair deny <requestId> --note "理由"');
@@ -1682,11 +1946,13 @@ async function cmdPair(ctx) {
   if (sub === 'approve' || sub === 'deny') {
     if (!requestId) throw new CliError(`用法: pair ${sub} <requestId>${sub === 'deny' ? ' --note "理由"' : ''}`, 'E_USAGE');
     if (sub === 'deny' && !String(ctx.flags.note || '').trim()) throw new CliError('拒绝必须带 --note "理由"', 'E_USAGE');
+    // 服务端只认 approve / reject（历史 bug：这里曾直传 deny，于是 pair deny 永远被拒）
+    const action = sub === 'approve' ? 'approve' : 'reject';
     for (const r of reachable) {
       try {
         const res = await api(r.profile, 'POST', `/api/pair/${encodeURIComponent(requestId)}/decide`, {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: sub, deviceKind: ctx.flags.kind || undefined, note: ctx.flags.note || undefined }),
+          body: JSON.stringify({ action, deviceKind: ctx.flags.kind || undefined, note: ctx.flags.note || undefined }),
         });
         if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
         else console.log(sub === 'approve' ? `✅ 已批准 ${res.deviceId || requestId} 加入` : '✅ 已拒绝这次申请');
@@ -1699,7 +1965,15 @@ async function cmdPair(ctx) {
     throw new CliError(`没找到这条申请：${requestId}`, 'E_NOFILE');
   }
 
-  throw new CliError('用法: pair [pending] | pair qr [--label 手机] | pair approve <requestId> | pair deny <requestId> --note "理由"', 'E_USAGE');
+  throw new CliError(
+    '用法:\n' +
+      '  pair request --server https://IP:端口 --label "名字" [--wait]   新机器：敲门申请加入\n' +
+      '  pair status [requestId] [--wait]                              查看敲门结果（获批自动写入身份）\n' +
+      '  pair [pending]                                               主人：待审批列表\n' +
+      '  pair qr [--label 手机]                                       主人：手机扫码入网\n' +
+      '  pair approve <requestId> [--kind mobile|desktop] | deny <requestId> --note "理由"',
+    'E_USAGE'
+  );
 }
 
 /** pull --msg：取回别人发来的消息附件（服务端暂存，例如手机上传的文件） */
@@ -2544,6 +2818,8 @@ function updateClientConfig(cfgPath, profileName, patch) {
 
 async function cmdLogin(ctx) {
   if (ctx.flags.master) return masterLogin(ctx);
+  if (ctx.flags.ipClaim) return ipClaimLogin(ctx);
+  if (ctx.flags.ssh) return sshLogin(ctx);
   if (ctx.flags.logout) return masterLogout(ctx);
   const deviceId = String(ctx.flags.device || '').trim();
   const deviceToken = String(ctx.flags.deviceToken || '').trim();
@@ -2629,6 +2905,107 @@ async function masterLogout(ctx) {
   if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: profile.name, loggedOut: true }, null, 2));
   else console.log(`✅ 已登出主人会话（环境 ${profile.label}），配置里的会话 Cookie 已删除`);
   return 0;
+}
+
+/** 本机 IP 认领（lan/personal 通用）：和网页「本机连服即自动管理员」同一机制。
+ *  服务端只认「此刻在线且与请求同 IP」的设备，离线设备/跨机器均不可认领。 */
+async function ipClaimLogin(ctx) {
+  const profile = pickProfile(ctx);
+  let data;
+  try {
+    const res = await api(profile, 'GET', '/api/auth/ip-claim');
+    data = res.data || {};
+  } catch (err) {
+    if (err.code === 'E_DENY') throw new CliError('本机 IP 认领未开启（个人模式默认开启，局域网模式需服务端 auth.ipClaim.enabled: true）', 'E_DENY');
+    throw err;
+  }
+  if (!data.enabled)
+    throw new CliError('本机 IP 认领未开启（个人模式默认开启，局域网模式需服务端 auth.ipClaim.enabled: true）', 'E_DENY');
+  const candidates = data.candidates || [];
+  if (!candidates.length)
+    throw new CliError(
+      '这台电脑没有「此刻在线、且与本 CLI 同 IP」的本机组件候选；\n先装本机组件（device install 生成安装包），或改用 login --master / login --ssh',
+      'E_NOFILE'
+    );
+  let chosen = null;
+  if (ctx.flags.device) chosen = candidates.find((c) => c.deviceId === ctx.flags.device || c.label === ctx.flags.device);
+  else if (candidates.length === 1) chosen = candidates[0];
+  if (!chosen) {
+    throw new CliError(
+      `本机 IP 下有 ${candidates.length} 台候选，请加 --device 明确指定：\n` +
+        candidates.map((c) => `  - ${c.label || c.deviceId} (${c.deviceId})`).join('\n'),
+      'E_AMBIGUOUS'
+    );
+  }
+  const r = await request(profile, 'POST', '/api/auth/ip-claim', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: chosen.deviceId }),
+  });
+  const setCookie = (r.headers['set-cookie'] || [])[0] || '';
+  const cookie = setCookie.split(';')[0];
+  if (r.status !== 200 || !cookie) {
+    throw new CliError(r.json?.msg || `认领失败 HTTP ${r.status}`, r.json?.code || 'E_AUTH');
+  }
+  const savedName = updateClientConfig(ctx.cfgPath, profile.name, {
+    session: { cookie, actor: r.json?.actor || 'device', savedAt: Date.now(), maxAgeSec: r.json?.maxAgeSec || 0, via: 'ip-claim' },
+  });
+  localSessions.set(profile.name, cookie);
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: savedName, actor: r.json?.actor, deviceId: r.json?.deviceId, label: r.json?.label, loginMode: r.json?.loginMode }, null, 2));
+  } else {
+    console.log(`✅ 已认领本机设备「${r.json?.label || chosen.label}」（环境 ${savedName}，会话已写入配置）`);
+    console.log(`   本机组件＝管理员：审批/签发类命令现在可用；用完可 login --logout。`);
+  }
+  return 0;
+}
+
+/** SSH 终端核销认领管理员：适合「人 SSH 在服务器上」的场景，无需主口令。
+ *  流程与服务端 2026-12-09 设计一致：CLI 拿挑战码 → 人在服务器终端跑核销命令 → CLI 轮询领 Cookie。 */
+async function sshLogin(ctx) {
+  const profile = pickProfile(ctx);
+  const ch = await request(profile, 'POST', '/api/auth/ssh-challenge', {
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (ch.status !== 200 || !ch.json?.ok) {
+    throw new CliError(ch.json?.msg || `SSH 认领不可用 HTTP ${ch.status}`, ch.json?.code || 'E_AUTH');
+  }
+  const { challengeId, code, expiresAt, command } = ch.json;
+  if (!ctx.flags.json) {
+    console.log('请在服务器终端（SSH 进去后）执行下面这条命令核销：');
+    console.log(`  ${command}`);
+    console.log(`（校验码 ${code}，${Math.round((expiresAt - Date.now()) / 1000)} 秒内有效）`);
+  } else {
+    process.stderr.write(`请在服务器终端执行：${command}\n（校验码 ${code}）\n`);
+  }
+  while (Date.now() < expiresAt) {
+    const r = await request(profile, 'POST', '/api/auth/ssh-claim', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
+    });
+    const j = r.json || {};
+    if (r.status === 200 && j.ok && j.status === 'approved') {
+      const setCookie = (r.headers['set-cookie'] || [])[0] || '';
+      const cookie = setCookie.split(';')[0];
+      if (!cookie) throw new CliError('核销成功但没拿到会话 Cookie', 'E_PROTOCOL');
+      const savedName = updateClientConfig(ctx.cfgPath, profile.name, {
+        session: { cookie, actor: j.actor || 'admin', savedAt: Date.now(), maxAgeSec: j.maxAgeSec || 0, via: 'ssh' },
+      });
+      localSessions.set(profile.name, cookie);
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, profile: savedName, actor: j.actor, scopes: j.scopes || [], maxAgeSec: j.maxAgeSec }, null, 2));
+      } else {
+        console.log(`✅ 已认领管理员身份（${j.actor}，会话已写入环境 ${savedName}）`);
+        console.log(`   审批/签发/全局台账类命令现在可用；用完可 login --logout。`);
+      }
+      return 0;
+    }
+    if (r.status !== 200) {
+      throw new CliError(j.msg || `HTTP ${r.status}`, j.code || 'E_AUTH');
+    }
+    await sleep(1500);
+  }
+  throw new CliError('校验码已过期（120 秒内没在服务器终端核销）；重新跑一次 login --ssh', 'E_EXPIRED');
 }
 
 /** 命令作用于哪个环境：--profile > defaultProfile > 第一个 */
@@ -2810,12 +3187,77 @@ async function cmdDevice(ctx) {
     return 0;
   }
 
+  // 同一台机器重装后变成两个身份时，把旧身份的消息/传输/拉黑记录并进新身份
+  if (sub === 'merge') {
+    const fromSpec = ctx.positionals[1];
+    const toSpec = ctx.positionals[2];
+    if (!fromSpec || !toSpec) throw new CliError('用法: device merge <源设备> <目标设备> [--force] [--yes]', 'E_USAGE');
+    const from = await resolveDeviceAny(ctx, fromSpec);
+    const to = await resolveDeviceAny(ctx, toSpec);
+    if (from.profile.name !== to.profile.name)
+      throw new CliError('两个设备不在同一个环境，不能合并（可用 --profile 指定）', 'E_USAGE');
+    if (from.device.deviceId === to.device.deviceId) throw new CliError('源与目标是同一台设备', 'E_USAGE');
+    requireYes(ctx, `把「${from.device.label}」的身份与记录合并进「${to.device.label}」`);
+    try {
+      const res = await api(from.profile, 'POST', `/api/devices/${encodeURIComponent(from.device.deviceId)}/merge-into/${encodeURIComponent(to.device.deviceId)}`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: !!ctx.flags.force }),
+      });
+      if (ctx.flags.json)
+        console.log(JSON.stringify({ ok: true, profile: from.profile.name, from: from.device.label, to: to.device.label, ...res }, null, 2));
+      else {
+        console.log(`✅ 已合并：${from.device.label} → ${to.device.label}`);
+        console.log(`   迁移消息 ${res.movedMessages || 0} 条，传输记录 ${res.movedTransfers || 0} 条，源身份已删除。`);
+      }
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_BUSY')
+        throw new CliError(`${err.message}\n确认它真的报废/重装过了，就加 --force 再跑。`, 'E_BUSY');
+      throw err;
+    }
+  }
+
   throw new CliError(
     '用法: ll.mjs device <provision --agentless --device <名字> | rotate <deviceId> | rm <dev> [--yes]\n' +
       '                      presence <dev> <paused|receive-only|available> [--ttl 分钟]\n' +
-      '                      lifecycle <pause|resume|uninstall> <dev> [--yes] | participants <dev>>',
+      '                      lifecycle <pause|resume|uninstall> <dev> [--yes] | participants <dev>\n' +
+      '                      merge <源设备> <目标设备> [--force] [--yes]   同一台机器重装后合并身份>',
     'E_USAGE'
   );
+}
+
+/** 服务端信息：模式 / 版本 / 证书指纹 / 配对开关（GET /api/server/info，公开接口） */
+async function cmdInfo(ctx) {
+  const profiles = ctx.flags.profile ? ctx.profiles.filter((p) => p.name === ctx.flags.profile) : ctx.profiles;
+  if (!profiles.length) throw new CliError('这台机器还没有配置文件；新机器先用 pair request --server ... 敲门入网', 'E_NOCONFIG');
+  const rows = [];
+  for (const profile of profiles) {
+    try {
+      const res = await request(profile, 'GET', '/api/server/info');
+      const j = res.json || {};
+      if (!j.ok) throw new CliError(j.msg || `HTTP ${res.status}`, j.code || 'E_API');
+      rows.push({ profile: profile.name, label: profile.label, baseUrl: profile.baseUrl, ...j });
+    } catch (err) {
+      rows.push({ profile: profile.name, label: profile.label, baseUrl: profile.baseUrl, ok: false, error: err.message });
+    }
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: rows.some((r) => r.ok !== false), profiles: rows }, null, 2));
+  } else {
+    for (const r of rows) {
+      if (r.ok === false) {
+        console.log(`【${r.label}】${r.baseUrl}  ❌ ${r.error}`);
+        continue;
+      }
+      const mode = r.personal ? 'personal（个人模式）' : 'lan（局域网模式）';
+      const v = r.versionInfo?.version || r.versionInfo?.git || '-';
+      console.log(`【${r.label}】${r.baseUrl}`);
+      console.log(`  模式：${mode}  版本：${v}  心跳：${r.heartbeatSec || '-'}s`);
+      console.log(`  证书指纹：${r.certSha256 || '-'}（${r.certFingerprintShort || '-'}）`);
+      console.log(`  配对：${r.pairing?.enabled ? `开启（敲门 ${r.pairing.requestTtlSec}s / 扫码 ${r.pairing.qrTtlSec}s）` : '关闭'}  主口令：${r.masterConfigured ? '已设置' : '未设置'}  访客：${r.guestEnabled ? '开' : '关'}`);
+    }
+  }
+  return rows.some((r) => r.ok !== false) ? 0 : 1;
 }
 
 // ---------------------------------------------------------------- 入口
@@ -2831,10 +3273,21 @@ async function main() {
     return flags.help ? 0 : 1;
   }
   const command = positionals.shift();
-  const { cfgPath, profiles, defaultProfile } = loadClientConfig(flags.config);
-  // 已保存的主人会话（login --master）直接当 Cookie 用，让 ownerGuard 类命令能跑
-  for (const p of profiles) if (p.session?.cookie) localSessions.set(p.name, p.session.cookie);
-  const ctx = { cfgPath, profiles, defaultProfile, flags, positionals };
+  // pair request/status 允许还没有配置文件（新机器敲门）；其它命令照常校验
+  let ctx;
+  try {
+    const { cfgPath, profiles, defaultProfile } = loadClientConfig(flags.config);
+    // 已保存的主人会话（login --master）直接当 Cookie 用，让 ownerGuard 类命令能跑
+    for (const p of profiles) if (p.session?.cookie) localSessions.set(p.name, p.session.cookie);
+    ctx = { cfgPath, profiles, defaultProfile, flags, positionals };
+  } catch (err) {
+    const pairKnock = command === 'pair' && ['request', 'status'].includes(positionals[0]);
+    if (err.code === 'E_NOCONFIG' && pairKnock) {
+      ctx = { cfgPath: flags.config || process.env.LOCALLINK_CONFIG || DEFAULT_CONFIG, profiles: [], defaultProfile: '', flags, positionals };
+    } else {
+      throw err;
+    }
+  }
 
   switch (command) {
     case 'doctor': return cmdDoctor(ctx);
@@ -2857,6 +3310,7 @@ async function main() {
     case 'token': return cmdToken(ctx);
     case 'login': return cmdLogin(ctx);
     case 'whoami': return cmdWhoami(ctx);
+    case 'info': return cmdInfo(ctx);
     case 'device': return cmdDevice(ctx);
     default:
       throw new CliError(`未知命令: ${command}\n\n${HELP}`, 'E_USAGE');

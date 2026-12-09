@@ -41,6 +41,8 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 | 主人审批凭证申请 | `ll.mjs token pending` / `approve <id> --days N` / `deny <id> --note "..."` |
 | 主人全局凭证台账 / 直接签发 | `ll.mjs token list --all` / `ll.mjs token issue --name ci-x --scopes read,transfer` |
 | 个人模式以主人身份登录（审批类命令需要） | `ll.mjs login --master --passphrase "主口令"` / `login --logout` |
+| 本机 IP 认领（装了本机组件的机器） | `ll.mjs login --ip-claim [--device <dev>]` |
+| 人在服务器上：SSH 终端核销认领管理员 | `ll.mjs login --ssh`（打印核销命令，终端执行后自动领会话） |
 | 唤醒休眠设备 | `ll.mjs wake <设备> [--wait 15000]` |
 | 设备改名 / 换头像 | `ll.mjs label <设备> '新名字'` / `label <设备> --random` / `avatar <设备> --emoji 🐱` |
 | 传输记录 / 取消传输 | `ll.mjs transfers` / `transfers cancel <transferId>` |
@@ -49,9 +51,12 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 | 删单条消息 / 清空记录 | `ll.mjs history <设备> --delete <msgId>` / `history <设备> --clear --yes` |
 | 取回消息附件（服务端暂存） | `ll.mjs pull <设备> --msg <msgId> [本地目录]` |
 | 新设备敲门审批（个人模式） | `ll.mjs pair` / `pair approve <requestId>` / `pair deny <requestId> --note "理由"` |
+| **新机器自己敲门加入**（无需配置文件/浏览器） | `ll.mjs pair request --server https://IP:端口 --label "名字" --wait` → `pair status --wait`（获批自动写入身份） |
 | 生成带 Agent 的安装包链接 | `ll.mjs device install --label 新电脑`（15 分钟有效的一行命令 / zip） |
 | 手机扫码入网（个人模式） | `ll.mjs pair qr --label 手机` |
 | 设备移除 / 接单状态 / 会话参与者 | `ll.mjs device rm <设备> --yes` / `device presence <设备> available` / `device participants <设备>` |
+| 重装后合并身份 | `ll.mjs device merge <旧设备> <新设备> --yes`（消息/记录并入新身份，源删除） |
+| 服务端模式 / 版本 / 配对开关 | `ll.mjs info` |
 
 ### 危险动作要 `--yes`
 
@@ -169,6 +174,17 @@ node ll.mjs pull <设备> 'C:\primary\project\locallink\inbox\screenshot-<时间
 - 目标机**没有用户登录**或**锁屏**时截不到真实桌面（锁屏会得到锁屏界面/黑图）；
 - 需要在 `exec` 里跑，因此设备必须开启执行器（`capabilities` 含 `exec`）；
 - 4K 多屏机器图片会比较大（一次约 200KB–1MB），`pull` 走数据面没问题。
+
+## 新机器怎么入网（三种，按方便挑）
+
+| 场景 | 做法 |
+|---|---|
+| 新机器能用浏览器 | 打开 `https://服务器:8100` → 填设备名 → 「申请加入」→ 主人在任一已加入设备上点「同意」 |
+| 新机器只有终端 / 想让 AI 代劳 | `ll.mjs pair request --server https://服务器:8100 --label "名字" --wait` |
+| 已经有主人的会话 | 直接在别人机器上 `ll.mjs device install --label 名字` 生成安装包 |
+
+审批侧只看设备名 / 平台 / IP，**不靠 6 位确认码**：凭证需要本机持有的 `pollSecret` 才能领，别人拿到 requestId 也换不到身份。
+门禁页上有一行「🤖 复制命令，让 AI agent 加入」，一键复制的命令里路径、服务端地址、设备名都填好了，直接粘给 Claude/Codex 就能完成加入。
 
 ## 典型工作流
 

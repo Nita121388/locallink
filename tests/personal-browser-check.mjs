@@ -237,24 +237,60 @@ try {
   check('未认证访问渲染门禁页（不泄露设备列表）', /加入设备网|确认身份/.test(gateState.title) && /设备网/.test(gateState.badge) && !gateState.hasBodyList, JSON.stringify(gateState));
   check('门禁页含设备名输入与主口令折叠兜底', gateState.hasName && gateState.hasFallback);
 
-  // 敲门
+  // 「让 AI agent 替我加入」：敲门前就能一键复制（路径/服务端地址/设备名都填好）
   await evaluate(`(() => {
     const input = document.querySelector('#v2-gate .g-input');
     input.value = 'Browser-MacBook';
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  const agentCmd = await evaluate(`(() => {
+    const btns = [...document.querySelectorAll('#v2-gate .g-agent-btn')];
+    const btn = btns[0];
+    if (!btn) return null;
+    // 无头浏览器读剪贴板要权限：拦一下 writeText 把内容接住（测完还原）
+    window.__copied = '';
+    window.__origWriteText = navigator.clipboard && navigator.clipboard.writeText;
+    if (window.__origWriteText) navigator.clipboard.writeText = async (t) => { window.__copied = String(t); };
+    btn.click();
+    return btn.textContent;
+  })()`);
+  check('敲门前就有「复制命令给 AI agent」入口', /AI agent/.test(agentCmd || ''), String(agentCmd));
+  const agentCopy = await evaluate(`(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    const got = window.__copied || '';
+    if (window.__origWriteText && navigator.clipboard) navigator.clipboard.writeText = window.__origWriteText;
+    return got;
+  })()`);
+  check(
+    '复制的命令含 pair request + 服务端地址 + 设备名',
+    /pair request/.test(agentCopy) && agentCopy.includes('--server https://') && agentCopy.includes('Browser-MacBook'),
+    String(agentCopy).slice(0, 160)
+  );
+
+  // 敲门
+  await evaluate(`(() => {
     document.querySelector('#v2-gate .g-btn-primary').click();
     return true;
   })()`);
-  await waitFor(`/\\d{3}\\s\\d{3}/.test(document.querySelector('#v2-gate .g-code6')?.textContent || '')`, 15000, '6 位确认码');
-  const code6 = (await evaluate(`document.querySelector('#v2-gate .g-code6').textContent`)).replace(/\s/g, '');
-  check('敲门后展示大号 6 位确认码', /^\d{6}$/.test(code6), code6);
+  await waitFor(`!!document.querySelector('#v2-gate .g-code6')`, 15000, '等待审批态');
+  const waitState = await evaluate(`(() => {
+    const g = document.getElementById('v2-gate');
+    return {
+      name: g.querySelector('.g-code6')?.textContent || '',
+      label: g.querySelector('.g-code-label')?.textContent || '',
+      agentBtn: !!g.querySelector('.g-code-box .g-agent-btn'),
+    };
+  })()`);
+  check('等待审批只显示设备名，不再展示 6 位确认码', /Browser-MacBook/.test(waitState.name) && !/\d{3}\s\d{3}/.test(waitState.name), JSON.stringify(waitState));
+  check('等待态提示去别的设备点同意 + 可交给 AI 接手', /同意加入/.test(waitState.label) && waitState.agentBtn, JSON.stringify(waitState));
 
   // 服务端主人审批
   const master = await httpsReq('POST', '/api/auth/master-login', { body: { passphrase: MASTER } });
   const masterCookie = (master.headers['set-cookie'][0] || '').split(';')[0];
   const pending = await httpsReq('GET', '/api/pair/pending', { headers: { Cookie: masterCookie } });
-  const req = (pending.json?.requests || []).find((r) => r.code6 === code6);
-  check('主人端 ISTR 实时待审批列表含该确认码', !!req && req.code6 === code6);
+  const req = (pending.json?.requests || []).find((r) => r.deviceName === 'Browser-MacBook');
+  check('主人端待审批列表按设备名就能认出是哪台', !!req, JSON.stringify((pending.json?.requests || []).map((r) => r.deviceName)));
   await httpsReq('POST', `/api/pair/${req.requestId}/decide`, { headers: { Cookie: masterCookie }, body: { action: 'approve' } });
 
   // 新设备浏览器自动换凭证 + 展示安装引导（Windows 主推下载双击安装）

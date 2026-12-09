@@ -114,6 +114,9 @@ node ll.mjs device presence <dev> <paused|receive-only|available> [--ttl 分钟]
 node ll.mjs device lifecycle <pause|resume|uninstall> <dev> [--yes]
 node ll.mjs device participants <dev>
 node ll.mjs device install [--label 名字]              # 管理员：生成带 Agent 的安装包（15 分钟短链/zip/一行命令）
+node ll.mjs device merge <源设备> <目标设备> [--force] --yes   # 重装后合并身份：消息/传输记录并入，源删除
+node ll.mjs pair request --server https://IP:端口 --label "名字" [--wait]   # 新机器：敲门（无需配置文件，TOFU 固定指纹）
+node ll.mjs pair status [requestId] [--wait]           # 查看敲门结果；获批自动写入身份，立即可用
 node ll.mjs pair qr [--label 手机]                     # 个人模式：5 分钟一次性手机扫码凭证
 ```
 
@@ -144,9 +147,12 @@ node ll.mjs guests <dev> block|unblock <guestId>
 # 新设备入网审批（个人模式）+ 主人会话
 node ll.mjs pair [pending] | pair approve <requestId> | pair deny <requestId> --note "理由"
 node ll.mjs login --master --passphrase "主口令"        # 落盘主人会话 Cookie（0600），审批类命令可用
+node ll.mjs login --ip-claim [--device <dev>]          # 本机 IP 认领（与网页「本机连服即管理员」同机制）
+node ll.mjs login --ssh                               # 人在服务器上：打印核销命令，终端执行后自动领管理员会话
 node ll.mjs login --logout
 node ll.mjs token list --all                           # 全局凭证台账
 node ll.mjs token issue --name ci-x --scopes read,transfer [--device <dev>]
+node ll.mjs info                                      # 服务端模式 / 版本 / 证书指纹 / 配对开关
 ```
 
 危险动作（清理 / 卸载 / 移除设备 / 清空记录）必须显式 `--yes`，否则只打印可重跑的命令。
@@ -186,7 +192,7 @@ node ll.mjs token issue --name ci-x --scopes read,transfer [--device <dev>]
 | `GET /api/server/info` | 公开脱敏 | `serverMode` / `certFingerprintShort` / 配对 TTL / `masterConfigured` |
 | `POST /api/auth/master-login` | 公开 + 限流 | 主口令登录（同 IP 错 5 次锁 15 分钟），签发 365 天主人 Cookie |
 | `POST /api/pair/request` | 公开 + 限流 | 新设备敲门 → `{requestId, code6, pollSecret, expiresAt}`，SSE `pair.request` |
-| `GET /api/pair/pending` | Owner | 待审批列表（含 6 位确认码） |
+| `GET /api/pair/pending` | Owner | 待审批列表（按设备名/平台/IP 判断是谁，**不需要确认码**） |
 | `POST /api/pair/:requestId/decide` | Owner | `{action:"approve"\|"reject"}` |
 | `GET /api/pair/status/:requestId?pollSecret=...` | 凭 pollSecret | `pending` / `rejected` / `approved`（**一次性**换 Cookie + 安装凭证，二次 404） |
 | `POST /api/pair/qr-create` | Owner | 5 分钟一次性手机扫码凭证 `{token, url, expiresAt}` |
@@ -194,6 +200,9 @@ node ll.mjs token issue --name ci-x --scopes read,transfer [--device <dev>]
 | `GET /pair/:token/install.sh` `.ps1` `bundle.json` | 一次性安装 Token | 合体安装（校验 `certSha256` + `agent-node` + Skill + CLI 配置） |
 | `POST /api/devices/register-mobile` | Owner | 把当前浏览器登记为手机（仅 `text/file`） |
 | `POST /api/devices/:deviceId/wake?waitMs=15000` | Owner / Token | 同 `lanGroup` 在线节点广播 WoL，可等待上线 |
+| `GET\|POST /api/auth/ip-claim` | 公开 / 限流 | 本机 IP 认领：返回同 IP 在线候选，POST 签设备会话 Cookie（仅个人模式默认开） |
+| `POST /api/auth/ssh-challenge` → `POST /api/auth/ssh-claim` | 公开 + 限流 | SSH 终端核销认领管理员：挑战码 120s，内部接口 `/api/internal/ssh-approve`（仅回环）核销 |
+| `POST /api/devices/:fromId/merge-into/:toId` | admin | 重装后合并身份：消息/传输/拉黑并入目标，源删除；源在线时需 `force:true` |
 
 `GET /api/devices` 在个人模式新增字段：`status`（`online` / `sleep-wakeable` / `mobile-standby` / `offline`）、
 `deviceKind`、`platform`、`platformLabel`、`macAddresses`、`lanGroup`、`powerMode`、`lastSeenAt`。
@@ -214,7 +223,7 @@ node ll.mjs token issue --name ci-x --scopes read,transfer [--device <dev>]
 | `E_NO_SESSION` | Session 0 无法访问桌面剪贴板 |
 | `E_UNSUPPORTED_MOBILE` | 目标是手机设备：协议层永久禁止 `exec` |
 | `E_UNAVAILABLE` | 设备存在但当前不可执行 / 无法唤醒（无 MAC 或同网段无常开节点） |
-| `E_EXPIRED` | 6 位确认码 / 二维码 / 安装链接过期或已被使用 |
+| `E_EXPIRED` | 敲门请求 / 二维码 / 安装链接过期或已被使用 |
 | `E_AMBIGUOUS` | 设备名跨环境重名，需显式 `--profile` |
 
 ## 6 现场事实（实测，2026-12-03）

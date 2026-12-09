@@ -77,6 +77,40 @@ const el = (tag, attrs = {}, ...children) => {
 const escapeHtml = (s) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** 复制文本：优先 Clipboard API，失败回退 textarea（老 Safari / 非安全上下文） */
+async function copyToClipboard(text) {
+  const s = String(text || '');
+  try {
+    await navigator.clipboard.writeText(s);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = s;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** 生成「贴给 AI agent 就能在本机完成加入」的命令：CLI 路径 / 服务端地址 / 设备名都填好 */
+export function agentJoinCommand(kind, { label } = {}) {
+  const base = String(location.origin || '').replace(/\/+$/, '');
+  const name = String(label || '').trim().replace(/"/g, '');
+  const cli = '~/.agents/skills/locallink/scripts/ll.mjs';
+  if (kind === 'status') return `node ${cli} pair status --wait`;
+  return `node ${cli} pair request --server ${base}${name ? ` --label "${name}"` : ''} --wait`;
+}
+
 const LS_ENV = 'locallink_env';
 const LS_WORK_CACHE = 'locallink_work_cache';
 const LS_GATE_NAME = 'locallink_gate_name';
@@ -236,7 +270,19 @@ export function maybeShowGate(me) {
       text: '申请加入',
       onclick: () => doKnock(),
     });
-    stepKnock.append(fieldHeader, deviceRow, joinBtn);
+    // 让本机 AI agent 替你加入：命令里路径/服务端地址/设备名都填好，贴给 Claude/Codex 直接就能跑
+    const agentBtn = el('button', {
+      class: 'g-btn g-btn-ghost g-agent-btn',
+      type: 'button',
+      text: '🤖 复制命令，让 AI agent 加入',
+      title: '复制后粘给本机的 Claude / Codex，它会替你敲门、等待审批并拿到身份',
+      onclick: async () => {
+        const ok = await copyToClipboard(agentJoinCommand('knock', { label: nameInput.value.trim() }));
+        if (ok) setStatus('命令已复制——粘给本机的 AI 就能完成加入（主人那边批一下就行）');
+        else setStatus(`复制失败，手动复制这行：\n${agentJoinCommand('knock', { label: nameInput.value.trim() })}`, true);
+      },
+    });
+    stepKnock.append(fieldHeader, deviceRow, joinBtn, agentBtn);
 
     // ② 等待审批
     const codeDisplay = el('div', { class: 'g-code-box' });
@@ -509,12 +555,25 @@ export function maybeShowGate(me) {
         claimPanel.classList.remove('open');
 
         codeDisplay.innerHTML = '';
-        const codeEl = el('div', { class: 'g-code6', text: formatCode(res.code6) });
+        const codeEl = el('div', { class: 'g-code6', text: `「${deviceName}」` });
         const countdown = el('div', { class: 'g-countdown' });
+        // 不再展示 6 位确认码：审批人看的是「谁在敲门」（名字/平台/IP），本来就不需要口对口核代码。
+        // 门禁页这边只等结果；换成「把这步交给 AI」的复制命令，方便人切去 agent 里继续。
+        const agentWaitBtn = el('button', {
+          class: 'g-btn g-btn-ghost g-agent-btn',
+          type: 'button',
+          text: '🤖 复制命令，让 AI agent 接手等待',
+          title: '粘给本机的 Claude / Codex，它会等到批准并自动拿到设备身份',
+          onclick: async () => {
+            const ok = await copyToClipboard(agentJoinCommand('status'));
+            setStatus(ok ? '命令已复制——粘给本机的 AI，它会等到批准并自动装上身份' : '复制失败，请手动复制', !ok);
+          },
+        });
         codeDisplay.append(
-          el('div', { class: 'g-code-label', text: `「${deviceName}」等待审批 · 在另一台已加入的设备上核对确认码` }),
+          el('div', { class: 'g-code-label', text: '等待主人审批 · 在任一已加入的设备上打开网页，点「同意加入」即可' }),
           codeEl,
-          countdown
+          countdown,
+          agentWaitBtn
         );
         const tick = () => {
           const left = Math.max(0, Math.round((res.expiresAt - Date.now()) / 1000));
@@ -522,7 +581,7 @@ export function maybeShowGate(me) {
           if (left <= 0) {
             clearInterval(countdownTimer);
             clearInterval(pollTimer);
-            setStatus('确认码已过期，请重新敲门', true);
+            setStatus('这次申请已过期，请重新敲门', true);
             resetGate();
           }
         };
@@ -1310,14 +1369,14 @@ function renderApprovalUi() {
       el('span', { class: 'approval-icon', text: '🔔' }),
       el('div', {}, el('div', { class: 'approval-title', text: `新设备敲门：${platformIcon(req.platform)} ${req.deviceName}` }), el('div', { class: 'approval-sub', text: `${platformLabel(req.platform)} · 来源 ${req.ip || '未知'}${req.deviceKind === 'mobile' ? ' · 📱 手机' : ''}` }))
     );
-    const code = el('div', { class: 'approval-code' });
-    code.append(el('span', { class: 'approval-code-label', text: '确认码' }), el('span', { class: 'approval-code-val mono-text', text: formatCode(req.code6) }));
+    // 不再给审批人看 6 位确认码：凭证只有敲门那边（requestId + pollSecret）能领，
+    // 审批人判断「是不是我要放的那台」靠设备名/平台/IP 就够，对代码徒增噪音。
     const actions = el('div', { class: 'approval-actions' });
     actions.append(
       el('button', { class: 'btn btn-danger-soft small', text: '❌ 拒绝加入', onclick: () => decide(req, 'reject') }),
       el('button', { class: 'btn btn-success small', text: '✅ 同意加入', onclick: () => decide(req, 'approve') })
     );
-    row.append(info, code, actions);
+    row.append(info, actions);
     strip.append(row);
   }
   renderMobileApprovals();
@@ -1390,7 +1449,6 @@ function renderMobileApprovals() {
     card.append(
       el('div', { class: 'approve-card-title', text: `${platformIcon(req.platform)} ${req.deviceName}` }),
       el('div', { class: 'approve-card-sub', text: `${platformLabel(req.platform)} · ${req.ip || '未知 IP'}${req.deviceKind === 'mobile' ? ' · 📱' : ''}` }),
-      el('div', { class: 'approve-card-code mono-text', text: formatCode(req.code6) }),
       el('div', { class: 'approve-card-actions' },
         el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝加入', onclick: () => decide(req, 'reject') }),
         el('button', { class: 'btn btn-success', text: '✅ 同意加入', onclick: () => decide(req, 'approve') }))
@@ -1500,7 +1558,7 @@ function renderAddDeviceModal(tab) {
     urlRow.append(urlText, copyUrl);
     step1.append(
       el('div', { class: 'pair-card-title' }, el('span', { text: '方式一：新电脑打开网址敲门（最省事）' }), el('span', { class: 'tag tag-online', text: '推荐' })),
-      el('div', { class: 'muted small-text', text: '在新电脑浏览器输入下面地址 → 点「申请加入」→ 回到这里核对 6 位确认码点「同意」。' }),
+      el('div', { class: 'muted small-text', text: '新电脑浏览器输入下面地址 → 点「申请加入」（或把页上那行命令复制给 AI，让它代劳）→ 你在这里点「同意」即可。' }),
       urlRow
     );
     const step2 = el('div', { class: 'pair-card' });
@@ -1659,7 +1717,7 @@ export function handleSseEvent(name, payload) {
   if (name === 'pair.request' || name === 'pair.decided') {
     refreshPending();
     if (name === 'pair.request') {
-      ctx.toast(`🔔 新设备 ${payload.deviceName} 敲门，确认码 ${formatCode(payload.code6)}`, 'info');
+      ctx.toast(`🔔 新设备 ${payload.deviceName} 敲门，等你同意`, 'info');
     }
   }
   if (name === 'grant.request' || name === 'grant.decided' || name === 'grant.revoked') {
