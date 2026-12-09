@@ -262,23 +262,38 @@ export function maybeShowGate(me) {
       onclick: () => doClaim(),
     });
     claimBox.append(
-      el('p', { class: 'g-claim-desc', text: '首次使用时输入主口令，把这台设备设为第一个主人。' }),
+      el('p', { class: 'g-claim-desc', text: '首次使用时输入主口令，把这台设备设为管理员。' }),
       claimWrap,
       claimBtn
     );
     claimInner.append(claimBox);
     claimPanel.append(claimInner);
+    // 主口令只是「本机没装组件」（新机器 / 组件坏了）时的兜底：检测到本机组件就把这条收起来，
+    // 否则用户会以为非输口令不可。识别失败再露出来，保证还有路可走。
     const claimToggle = el('button', {
-      class: 'g-claim-toggle',
+      class: 'g-claim-toggle hidden',
       type: 'button',
       'aria-expanded': 'false',
-      html: ICO_CHEVRON + '<span>首次使用？用主口令认领为主人</span>',
+      html: ICO_CHEVRON + '<span>没有装组件？用主口令认领为管理员</span>',
     });
     claimToggle.onclick = () => {
       const open = claimPanel.classList.toggle('open');
       claimToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       if (open) setTimeout(() => masterInput.focus(), 180);
     };
+
+    let hasSelfCandidate = false;
+
+    /** 口令入口只在「本机没有在线的组件」时出现；有组件就完全不需要口令 */
+    function syncClaimVisibility() {
+      const hide = hasSelfCandidate;
+      claimToggle.classList.toggle('hidden', hide);
+      claimPanel.classList.toggle('hidden', hide);
+      if (hide) {
+        claimPanel.classList.remove('open');
+        claimToggle.setAttribute('aria-expanded', 'false');
+      }
+    }
 
     // ①.5 本机自动识别（优先于一切手动步骤）
     // 浏览器 Local Network Access 会拦掉页面去读 127.0.0.1:8137 的自证，所以改由服务端看
@@ -295,6 +310,7 @@ export function maybeShowGate(me) {
         return false;
       }
       if (!info?.enabled || !info.candidates?.length) return false;
+      hasSelfCandidate = true;
       const c = info.candidates.length === 1 ? info.candidates[0] : null;
       if (info.auto && c) return doSelfClaim(c.deviceId, c.label);
       // 让人看一眼再点：同一出口 IP 可能有多台设备（家里/办公室 NAT 下），必须能选。
@@ -346,7 +362,7 @@ export function maybeShowGate(me) {
       header,
       el('h1', { class: 'g-title', text: '加入设备网' }),
       selfPanel,
-      el('p', { class: 'g-claim-desc', text: '给这台设备起个名字，主人同意后即可加入，之后就能互相收发文件与文本。' }),
+      el('p', { class: 'g-claim-desc', text: '给这台设备起个名字，管理员同意后即可加入，之后就能互相收发文件与文本。' }),
       stepKnock,
       stepWait,
       stepDone,
@@ -357,10 +373,10 @@ export function maybeShowGate(me) {
     );
     root.append(card);
 
-    // 进页面先问一句服务端「这台电脑有没有在线的本机组件」；有就不该让人手输口令
-    trySelfClaim().then((shown) => {
-      if (shown) claimToggle.classList.remove('hidden');
-    });
+    // 进页面先问一句服务端「这台电脑有没有在线的本机组件」：
+    //   有 → 只显示「用 XXX 进入」，口令入口彻底不出现（本机能连服务器就已经是身份了）
+    //   没有 → 口令入口露出来，作为新机器/组件缺失时的兜底
+    trySelfClaim().then(() => syncClaimVisibility());
 
     let pollTimer = null;
     let countdownTimer = null;
@@ -373,8 +389,7 @@ export function maybeShowGate(me) {
       codeDisplay.innerHTML = '';
       joinBtn.disabled = false;
       joinBtn.textContent = '申请加入';
-      claimToggle.classList.remove('hidden');
-      claimPanel.classList.remove('hidden');
+      syncClaimVisibility();
       clearInterval(pollTimer);
       clearInterval(countdownTimer);
       setStatus('');
@@ -407,7 +422,7 @@ export function maybeShowGate(me) {
         stepKnock.classList.add('hidden');
         stepWait.classList.remove('hidden');
         claimToggle.classList.add('hidden');
-        claimPanel.classList.remove('hidden');
+        claimPanel.classList.add('hidden');
         claimPanel.classList.remove('open');
 
         codeDisplay.innerHTML = '';
@@ -455,7 +470,7 @@ export function maybeShowGate(me) {
       if (data.status === 'rejected') {
         stepWait.classList.add('hidden');
         stepKnock.classList.remove('hidden');
-        claimToggle.classList.remove('hidden');
+        syncClaimVisibility();
         setStatus('这次请求被拒绝了，可以重新敲门', true);
         return;
       }
@@ -480,7 +495,7 @@ export function maybeShowGate(me) {
       try {
         await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
         claimBtn.textContent = '已激活，正在进入…';
-        setStatus('验证通过，这台设备已成为主人设备');
+        setStatus('验证通过，这台设备已成为管理员');
         setTimeout(() => location.reload(), 500);
       } catch (err) {
         claimBtn.disabled = false;
@@ -1669,11 +1684,11 @@ function mountOwnerActions() {
   };
 
   claim.onclick = async () => {
-    const pass = window.prompt('输入个人主口令（认领后即成为主人，可审批新设备）');
+    const pass = window.prompt('输入个人主口令（认领后即成为管理员，可审批新设备）');
     if (!pass) return;
     try {
       await ctx.api('/api/auth/master-login', { method: 'POST', body: JSON.stringify({ passphrase: pass }) });
-      ctx.toast('认领成功，本浏览器现在是主人身份', 'info');
+      ctx.toast('认领成功，本浏览器现在是管理员身份', 'info');
       setTimeout(() => location.reload(), 600);
     } catch (err) {
       ctx.toast(friendlyError('认领', err), 'error');
@@ -1683,10 +1698,10 @@ function mountOwnerActions() {
   logout.onclick = async () => {
     try {
       await ctx.api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
-      ctx.toast('已退出主人身份', 'info');
+      ctx.toast('已退出管理员身份', 'info');
       setTimeout(() => location.reload(), 600);
     } catch (err) {
-      ctx.toast(friendlyError('退出主人身份', err), 'error');
+      ctx.toast(friendlyError('退出管理员身份', err), 'error');
     }
   };
 

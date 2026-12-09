@@ -140,7 +140,7 @@ export function createServerApp(configPathArg) {
       return res.status(result.status).json({ ok: false, code: result.code, msg: result.msg });
     }
     if (!isOwnerSession(result)) {
-      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '仅主人自己的设备可以执行此操作' });
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '仅管理员可以执行此操作' });
     }
     req.auth = result;
     next();

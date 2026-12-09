@@ -458,7 +458,7 @@ function renderAuthBadge() {
     } else {
       badge.className = 'identity-pill auth-badge device-badge';
       badge.textContent = `💻 本机 · ${label}`;
-      badge.title = '本机设备主人：可管理本机聊天框/收件箱/存储与本机执行权限开关；认证管理员请点右上 ⚙️';
+      badge.title = '这台电脑的管理员：可管理本机聊天框/收件箱/存储与本机执行权限开关；全局管理员请点右上 ⚙️';
     }
   } else if (me.loginMode === 'admin') {
     badge.className = 'identity-pill auth-badge admin-badge';
@@ -515,7 +515,7 @@ function renderSettingsMenu() {
   $('settings-role').textContent = isAdmin
     ? '👑 管理员（SSH 免密认证）'
     : me.loginMode === 'device'
-      ? '💻 本机设备主人（仅管理本机）'
+      ? '💻 本机管理员（仅管理本机）'
       : '🦊 匿名访客';
   // 个性化：所有人都能换自己的头像；昵称仅访客
   const isGuest = me.actorKind === 'guest';
@@ -1034,7 +1034,7 @@ async function refreshGrantManage() {
     $('grant-pending-block').classList.add('hidden');
     $('grant-table-body').innerHTML = '';
     $('grant-empty-hint').classList.remove('hidden');
-    $('grant-empty-hint').textContent = '加载授权列表失败：请确认当前是管理员/主人身份后刷新。';
+    $('grant-empty-hint').textContent = '加载授权列表失败：请确认当前是管理员后刷新。';
     return;
   }
   renderGrantManage();
