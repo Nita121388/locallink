@@ -54,6 +54,13 @@ export const DEVICE_SCOPES = Object.freeze(['read', 'transfer', 'exec']);
 /** 个人模式主人（master passphrase）会话权限 */
 export const MASTER_SCOPES = Object.freeze(['read', 'transfer', 'exec', 'admin']);
 
+/**
+ * CLI/AI 凭证可授予的动作上限：故意不含 admin。
+ * 凭证是「设备代理权」，不是「主人权」——批准一次不能等于永久全权，
+ * 审批类操作（批别人的申请 / 签凭证 / 吊销）永远留在人手里。
+ */
+export const TOKEN_SCOPES = Object.freeze(['read', 'transfer', 'exec']);
+
 const SCRYPT_DEFAULTS = Object.freeze({ N: 16384, r: 8, p: 1, keylen: 64 });
 
 /** scrypt 加盐哈希（设计 09 §3.2 / §9.2.4）：只落盘 salt + hash，绝不明文保存口令 */
@@ -679,11 +686,27 @@ export class AuthManager {
       const tokenHash = sha256Hex(token);
       for (const item of this.config.apiTokens) {
         if (timingSafeEqualHex(tokenHash, item.tokenSha256)) {
+          if (item.revokedAt) {
+            return { ok: false, status: 401, code: 'E_REVOKED', msg: 'CLI 凭证已被吊销，请重新申请' };
+          }
+          if (Number(item.expiresAt) > 0 && Number(item.expiresAt) <= Date.now()) {
+            return { ok: false, status: 401, code: 'E_EXPIRED', msg: 'CLI 凭证已到期，请重新申请' };
+          }
           const scopes = Array.isArray(item.scopes) ? item.scopes : [];
           if (requiredScope && !scopes.includes(requiredScope) && !scopes.includes('admin')) {
             return { ok: false, status: 403, code: 'E_DENY', msg: `Token 缺少权限: ${requiredScope}` };
           }
-          return { ok: true, actor: `token:${item.name}`, authType: 'bearer', scopes, isAdmin: scopes.includes('admin') };
+          this._touchToken(item);
+          return {
+            ok: true,
+            actor: `token:${item.name}`,
+            authType: 'bearer',
+            scopes,
+            isAdmin: scopes.includes('admin'),
+            // 凭证代表哪台设备：让它和「人坐在那台机器前」等价（本机免授权、可开 presence）
+            deviceId: item.boundDeviceId ? String(item.boundDeviceId) : null,
+            tokenName: item.name,
+          };
         }
       }
       return { ok: false, status: 401, code: 'E_AUTH', msg: '无效的 API Token' };
@@ -737,12 +760,52 @@ export class AuthManager {
   // ---------------------------------------------------------------- API Token（原有能力）
 
   listTokens() {
-    return this.config.apiTokens.map((t) => ({
-      name: t.name,
-      scopes: Array.isArray(t.scopes) ? t.scopes : [],
-      createdAt: t.createdAt || null,
-      lastUsedAt: t.lastUsedAt || null,
-    }));
+    const now = Date.now();
+    const labelOf = (deviceId) => {
+      const d = deviceId ? (this.config.devices || []).find((x) => x.deviceId === deviceId) : null;
+      return d ? d.label || String(deviceId).slice(0, 8) : '';
+    };
+    return this.config.apiTokens.map((t) => {
+      const expiresAt = Number(t.expiresAt) || 0;
+      return {
+        name: t.name,
+        scopes: Array.isArray(t.scopes) ? t.scopes : [],
+        createdAt: t.createdAt || null,
+        lastUsedAt: t.lastUsedAt || null,
+        boundDeviceId: t.boundDeviceId || null,
+        boundDeviceLabel: labelOf(t.boundDeviceId),
+        expiresAt,
+        issuedBy: t.issuedBy || '',
+        purpose: t.purpose || '',
+        status: t.revokedAt
+          ? 'revoked'
+          : expiresAt > 0 && expiresAt <= now
+            ? 'expired'
+            : 'active',
+        // 剩余期限（秒），前端直接展示，不重复算
+        remainingSec: expiresAt > 0 ? Math.max(0, Math.floor((expiresAt - now) / 1000)) : null,
+      };
+    });
+  }
+
+  /** 当前设备自己名下的凭证（非主人也能看自己的，不暴露别人的） */
+  listTokensForDevice(deviceId) {
+    const id = String(deviceId || '');
+    if (!id) return [];
+    return this.listTokens().filter((t) => t.boundDeviceId === id);
+  }
+
+  /** 记录一次凭证使用（内存里更新；最多 1 分钟落盘一次，避免每请求都写文件） */
+  _touchToken(entry) {
+    if (!entry) return;
+    entry.lastUsedAt = Date.now();
+    if (Date.now() - (this._lastTokenPersist || 0) < 60_000) return;
+    this._lastTokenPersist = Date.now();
+    try {
+      this._persistTokens();
+    } catch {
+      /* 只影响「最近使用」这行展示，不影响鉴权 */
+    }
   }
 
   _persistTokens() {
@@ -751,7 +814,22 @@ export class AuthManager {
     fs.writeFileSync(this.config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
   }
 
-  createToken({ name, scopes = ['read', 'transfer'] } = {}) {
+  /**
+   * 签一张 CLI/AI 凭证。
+   *
+   * 与旧版的区别：可以绑定到某台设备、带到期时间、记录谁批的。
+   * allowAdmin 只给「人」（master / SSH 管理员）自签时使用；请求审批流永远拿不到 admin。
+   */
+  createToken({
+    name,
+    scopes = ['read', 'transfer'],
+    allowAdmin = false,
+    boundDeviceId = '',
+    expiresAt = 0,
+    issuedBy = '',
+    purpose = '',
+    requestId = '',
+  } = {}) {
     const cleanName = String(name || '').trim();
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(cleanName)) {
       throw codedError('E_INTERNAL', 'Token 名称只能包含字母/数字/._-，长度 1-64');
@@ -759,8 +837,8 @@ export class AuthManager {
     if (this.config.apiTokens.some((t) => t.name === cleanName)) {
       throw codedError('E_EXISTS', `Token 名称已存在: ${cleanName}`);
     }
-    const allowScopes = new Set(['read', 'transfer', 'exec', 'admin']);
-    const finalScopes = Array.from(new Set(scopes.filter((s) => allowScopes.has(s))));
+    const allowScopes = new Set(allowAdmin ? ['read', 'transfer', 'exec', 'admin'] : TOKEN_SCOPES);
+    const finalScopes = Array.from(new Set((Array.isArray(scopes) ? scopes : []).filter((s) => allowScopes.has(s))));
     if (finalScopes.length === 0) finalScopes.push('read');
 
     const plaintext = crypto.randomBytes(32).toString('hex');
@@ -770,9 +848,24 @@ export class AuthManager {
       scopes: finalScopes,
       createdAt: Date.now(),
     };
+    if (boundDeviceId) entry.boundDeviceId = String(boundDeviceId);
+    if (Number(expiresAt) > 0) entry.expiresAt = Number(expiresAt);
+    if (issuedBy) entry.issuedBy = String(issuedBy);
+    if (purpose) entry.purpose = String(purpose).slice(0, 200);
+    if (requestId) entry.requestId = String(requestId);
+
     this.config.apiTokens.push(entry);
     this._persistTokens();
-    return { plaintext, entry: { name: entry.name, scopes: entry.scopes, createdAt: entry.createdAt } };
+    return {
+      plaintext,
+      entry: {
+        name: entry.name,
+        scopes: entry.scopes,
+        createdAt: entry.createdAt,
+        boundDeviceId: entry.boundDeviceId || null,
+        expiresAt: entry.expiresAt || 0,
+      },
+    };
   }
 
   deleteToken(name) {

@@ -19,6 +19,14 @@ namespace AnyDoorAgent
     public static class IdentityStore
     {
         /// <summary>
+        /// 进程内的读-改-写锁（2026-12-09）。
+        /// 多网单进程时每个 profile 的 hello 会并发 Remember 同一个 identity.json，
+        /// 以前「load → 改一个键 → delete+move 整份写回」没有互斥，两个 profile 会互相覆盖，
+        /// 结果书里只剩一个键：那台机器换网后就变成了新设备。
+        /// </summary>
+        private static readonly object BookGate = new object();
+
+        /// <summary>
         /// 身份记路径。2026-12-08 起用 %ProgramData%\AnyDoor；
         /// 升级场景下旧路径 %ProgramData%\LocalLink\identity.json 仍会被读取
         /// （见 LoadBook 调用方），避免同一台仪器被当成新机器。
@@ -123,23 +131,29 @@ namespace AnyDoorAgent
         public static bool Remember(string file, string profileName, string baseUrl, string deviceId, string deviceToken)
         {
             if (string.IsNullOrEmpty(profileName) || string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(deviceToken)) return false;
-            var profiles = LoadBook(file);
-            profiles[profileName] = new Dictionary<string, object>
+            lock (BookGate)
             {
-                { "deviceId", deviceId },
-                { "deviceToken", deviceToken },
-                { "baseUrl", TrimUrl(baseUrl) },
-                { "savedAt", DateTime.UtcNow.ToString("o") }
-            };
-            return SaveBook(file, profiles);
+                var profiles = LoadBook(file);
+                profiles[profileName] = new Dictionary<string, object>
+                {
+                    { "deviceId", deviceId },
+                    { "deviceToken", deviceToken },
+                    { "baseUrl", TrimUrl(baseUrl) },
+                    { "savedAt", DateTime.UtcNow.ToString("o") }
+                };
+                return SaveBook(file, profiles);
+            }
         }
 
         public static bool Forget(string file, string profileName)
         {
-            var profiles = LoadBook(file);
-            if (!profiles.ContainsKey(profileName)) return false;
-            profiles.Remove(profileName);
-            return SaveBook(file, profiles);
+            lock (BookGate)
+            {
+                var profiles = LoadBook(file);
+                if (!profiles.ContainsKey(profileName)) return false;
+                profiles.Remove(profileName);
+                return SaveBook(file, profiles);
+            }
         }
 
         private static string Str(Dictionary<string, object> dict, string key)

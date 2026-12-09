@@ -153,8 +153,9 @@ const IDENTITY_PORTS = (() => {
 /**
  * 探测同机全部 agent（只监听 127.0.0.1）。命中即可拿到 deviceId + webLoginKey，
  * 这是唯一不被 NAT 干扰的「本机」证据，也是免登录凭据。
- * 同机可能跑多个 agent 实例（连不同服务端）：全部探测出来，逐个尝试 device-login。
- * 每个实例还会自报 profile/baseUrl —— 这就是「这台机器加入过哪些设备网」的唯一依据（v2 的环境入口用它）。
+ * 同机可能跑多个 agent 实例，也可能是**一个进程多个设备网**（profiles 数组，2026-12-09 起）：
+ * 两种形态都展开成多条身份，逐个尝试 device-login。
+ * 每个身份自带 profile/baseUrl —— 这就是「这台机器加入过哪些设备网」的唯一依据（v2 的环境入口用它）。
  */
 async function probeLocalAgents() {
   const probes = IDENTITY_PORTS.map(async (port) => {
@@ -162,17 +163,30 @@ async function probeLocalAgents() {
     const timer = setTimeout(() => ctrl.abort(), 600);
     try {
       const res = await fetch(`http://127.0.0.1:${port}/identity`, { cache: 'no-store', signal: ctrl.signal });
-      if (!res.ok) return null;
+      if (!res.ok) return [];
       const data = await res.json();
-      return data && data.deviceId ? { ...data, identityPort: data.identityPort || port } : null;
+      if (!data || !data.deviceId) return [];
+      const base = { ...data, identityPort: data.identityPort || port };
+      // 多网单进程（2026-12-09）：一个端口会以 profiles 数组自报自己加入过的所有网
+      const list = Array.isArray(data.profiles) && data.profiles.length ? data.profiles : null;
+      if (!list) return [base];
+      return list.map((p) => ({
+        ...base,
+        ...p,
+        deviceId: p.deviceId || base.deviceId,
+        webLoginKey: p.webLoginKey || base.webLoginKey,
+        identityPort: base.identityPort,
+      }));
     } catch {
-      return null;
+      return [];
     } finally {
       clearTimeout(timer);
     }
   });
   const results = await Promise.all(probes);
-  return results.filter(Boolean);
+  const flat = [];
+  for (const list of results) for (const item of list) flat.push(item);
+  return flat;
 }
 
 /** 已探测到的同机 agent 身份列表（端口顺序） */
@@ -820,6 +834,10 @@ $('btn-edit-guest-name').onclick = async () => {
 async function onLoggedIn(me) {
   store.state.me = me;
   store.state.isAdmin = (me.scopes || []).includes('admin');
+  store.state.isOwner = !!(me.isOwner || me.isMaster || store.state.isAdmin);
+  // 「管理员」= 带 👑 徽标的身份（主口令 / SSH admin）。个人模式下每台已审批设备都算 owner，
+  // 但台账与审批只该给管理员看，否则普通设备会看到别人（甚至 admin 范围）的凭证。
+  store.state.canManageTokens = !!(me.isMaster || store.state.isAdmin);
   // 本机判定唯一依据：同机 Agent 通过 127.0.0.1 identity 自证（probeLocalAgents 拿到的 deviceId）。
   // 不能因为「浏览器持有该设备的会话 Cookie」就当作本机——否则会出现「本机 · 离线」的矛盾显示
   // （典型场景：新设备刚通过 6 位码审批、还没装 Agent）。
@@ -847,7 +865,7 @@ async function onLoggedIn(me) {
   document.querySelectorAll('.admin-only').forEach((n) => n.classList.toggle('hidden', !store.state.isAdmin));
   await Promise.all([
     refreshDevices(),
-    store.state.isAdmin ? refreshTokens() : Promise.resolve(),
+    refreshAiPanel(),
     refreshServerStorage(),
   ]);
   connectSse();
@@ -873,13 +891,37 @@ async function refreshDevices() {
   $('badge-local').classList.toggle('hidden', true);
 }
 
+/** 主人视角：全部凭证台账 + 待审批申请 */
 async function refreshTokens() {
   try {
     const data = await api('/api/tokens');
     store.setTokens(data.tokens || []);
+    store.setTokenRequests(data.requests || []);
   } catch {
     store.setTokens([]);
+    store.setTokenRequests([]);
   }
+}
+
+/** 设备视角：自己名下的凭证 + 自己在等的申请（非主人也有） */
+async function refreshMyTokens() {
+  if (!store.state.me?.deviceId) {
+    store.setMyTokens([]);
+    store.setMyTokenRequests([]);
+    return;
+  }
+  try {
+    const data = await api('/api/tokens/self');
+    store.setMyTokens(data.tokens || []);
+    store.setMyTokenRequests(data.requests || []);
+  } catch {
+    /* 拉不到就保持原状：抽屉里按空展示 */
+  }
+}
+
+/** 抽屉数据源：管理员看全局台账，普通设备只看自己（访客两边都没有） */
+function refreshAiPanel() {
+  return Promise.all([store.state.canManageTokens ? refreshTokens() : Promise.resolve(), refreshMyTokens()]);
 }
 
 /** deviceId -> 上次拉取失败原因；渲染时优先显示「加载失败」而不是伪装成空记录 */
@@ -1450,6 +1492,32 @@ function connectSse() {
       if (evt === 'grant.revoked' && payload.targetDeviceId === myGrantDeviceId()) {
         toast('一条允许操作本机的授权被吊销了', 'info');
       }
+    });
+  }
+  // CLI/AI 凭证申请实时事件：申报 → 审批结果（2026-12-09）
+  for (const evt of ['token.request', 'token.decided']) {
+    es.addEventListener(evt, (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data);
+      } catch {}
+      refreshAiPanel();
+      // 管理员：待审批提示（普通设备不该收到别人的申请播报）
+      if (evt === 'token.request' && store.state.canManageTokens) {
+        toast(`🤖 ${payload.deviceLabel || '某设备'} 申请 AI/CLI 凭证（${payload.days} 天），待审批`, 'info');
+      }
+      // 申请方：获批 / 被拒
+      const myId = store.state.me?.deviceId;
+      if (evt === 'token.decided' && myId && payload.deviceId === myId) {
+        if (payload.status === 'approved') {
+          toast(`✅ 凭证已获批：${payload.tokenName || ''}，去 AI/CLI 抽屉安装`, 'info');
+          store.setGuideOpen(true);
+        } else if (payload.status === 'rejected') {
+          toast(`凭证申请被拒${payload.note ? `：${payload.note}` : ''}`, 'error');
+        }
+      }
+      // 转发给 v2（移动端审批 Tab 徽标）
+      document.dispatchEvent(new CustomEvent('locallink:tokens', { detail: payload }));
     });
   }
   es.addEventListener('device.added', () => refreshDevices());
@@ -4607,15 +4675,18 @@ $('btn-remove-self').onclick = async () => {
 
 // ---------------------------------------------------------------- 侧栏 Skill 引导
 
-const guideBody = createInstallGuide({ api, refreshTokens });
+const guideBody = createInstallGuide({ api, toast, refreshTokens, refreshMyTokens, refreshAiPanel });
 $('install-guide').appendChild(guideBody);
 
 function renderGuideState() {
-  const isAdmin = store.state.isAdmin;
-  const open = store.state.guideOpen && isAdmin;
+  const me = store.state.me;
+  // 主体闸门：任何「有设备身份」的会话都可用 AI/CLI（申请→审批）；主人额外看到待审批与台账。
+  // 访客（无设备身份、非主人）没有可申请的主体，不展示。
+  const canUse = !!(store.state.isOwner || me?.deviceId);
+  const open = store.state.guideOpen && canUse;
   $('layout').classList.toggle('guide-collapsed', !open);
-  // 访客不展示 AI Skill 抽屉（天关：无 Token 管理能力）
-  $('guide-sidebar').classList.toggle('hidden', !isAdmin);
+  $('guide-sidebar').classList.toggle('hidden', !canUse);
+  $('btn-toggle-guide').classList.toggle('hidden', !canUse);
   $('btn-toggle-guide').classList.toggle('active', open);
 }
 $('btn-toggle-guide').onclick = () => store.setGuideOpen(!store.state.guideOpen);

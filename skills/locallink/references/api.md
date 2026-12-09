@@ -6,10 +6,16 @@
 
 | 方式 | 用法 | 说明 |
 |---|---|---|
-| 浏览器会话 | `Cookie: ll_session=...` | 网页登录后自动带，scope = `admin` |
-| API Token | `Authorization: Bearer <token>` | CLI / Agent 用；服务端只存 `sha256`，明文仅在创建时返回一次 |
+| 浏览器会话 | `Cookie: ll_session=...` | 网页登录后自动带；设备会话 scope = `read/transfer/exec`，主人口令/SSH 会话额外含 `admin` |
+| API Token（CLI/AI 凭证） | `Authorization: Bearer <token>` | CLI / Agent 用；服务端只存 `sha256`，明文仅在签发时返回一次；**可绑定设备**（`boundDeviceId`）并**带到期时间** |
 
-Token scope：`read`（列设备/读文本/列目录）、`transfer`（上传下载）、`exec`（远程执行）、`admin`（含 Token 管理与设备增删）。
+Token scope：`read`（列设备/读文本/列目录）、`transfer`（上传下载）、`exec`（远程执行）、`admin`（仅主人手工签发）。
+
+**凭证 = 设备代理权，不是主人权**（2026-12-09）：
+
+- 凭证可绑定到某台设备 → 拿到它等于「人坐在那台机器前」（本机免授权、可开 presence）；
+- 申请-审批流签出来的凭证**永远不含 `admin`**，审批类操作（批申请/签发/吊销）只留在人手里；
+- 到期/被吊销后每次请求实时判（`E_EXPIRED` / `E_REVOKED`），不靠定时任务。
 
 ## 2 端点
 
@@ -32,12 +38,20 @@ Token scope：`read`（列设备/读文本/列目录）、`transfer`（上传下
 
 ### Token 与 Skill 分发
 
-| 方法 | 路径 | scope | 说明 |
+> 推荐路径：**任何设备自己申请，主人批一次**（不需要管理员手工发 Token）。
+> agent 侧：`ll.mjs token request --reason "..." --wait` → 获批后自动写入本机配置，当场可用。
+
+| 方法 | 路径 | 谁能调 | 说明 |
 |---|---|---|---|
-| GET | `/api/tokens` | admin | `{name, scopes, createdAt}`（无明文、无哈希） |
-| POST | `/api/tokens` | admin | `{name, scopes}` → 返回 `tokenPlaintext`（仅一次）+ `psOneLiner` / `shOneLiner` / `zipDownloadUrl`（15 分钟有效 `skillSetupToken`） |
-| POST | `/api/skills/provision` | admin | 同 `POST /api/tokens`（语义别名） |
-| DELETE | `/api/tokens/:name` | admin | 删除并作废相关安装会话 |
+| POST | `/api/tokens/requests` | 任何有设备身份的会话 | `{ scopes, days, reason }` → `{ requestId, code6, pollSecret, expiresAt }`；重复申请 `E_EXISTS`，刚被拒 `E_COOLDOWN` |
+| GET | `/api/tokens/self` | 任何有设备身份的会话 | 我这台设备名下的凭证 + 我在等的申请 |
+| GET | `/api/tokens/requests/pending` | Owner | 待审批列表（含 `code6` 供口头核对） |
+| POST | `/api/tokens/requests/:id/decide` | Owner | `{ action:'approve'\|'reject', days?, scopes?, note? }`；申请人自批 → `E_SELF_APPROVE` |
+| GET | `/api/tokens/requests/:id/status?secret=` | 免登录（`pollSecret`） | 轮询结果；获批时回传 `tokenPlaintext` **仅一次** + 一键安装载荷 |
+| GET | `/api/tokens` | Owner | 全部凭证台账 + 待审批（无明文、无哈希） |
+| POST | `/api/tokens` | Owner | 手工签发（兼容旧流程；可带 `boundDeviceId`） |
+| POST | `/api/skills/provision` | Owner | 同 `POST /api/tokens`（语义别名） |
+| DELETE | `/api/tokens/:name` | Owner 或该凭证绑定的设备 | 吊销并作废相关安装会话（自己的收得回） |
 | GET | `/skill-setup/:token/install.ps1` | 免登录（短期） | Windows 安装脚本（UTF-8 BOM；**不含** `-EncodedCommand`） |
 | GET | `/skill-setup/:token/install.sh` | 免登录（短期） | macOS/Linux 安装脚本（先做 openssl 指纹校验） |
 | GET | `/skill-setup/:token/raw/:file` | 免登录（短期） | 白名单：`SKILL.md`、`scripts/ll.mjs`、`references/api.md` |
@@ -95,7 +109,49 @@ node ll.mjs whoami [--json]
 node ll.mjs login --device <deviceId> --device-token <token> [--profile <name>]
 node ll.mjs device provision --agentless --device <名字>   # 管理员：签发无代理身份
 node ll.mjs device rotate <deviceId>                       # 管理员：轮换设备令牌
+node ll.mjs device rm <dev> --yes                          # 管理员：移除设备记录（连带清授权）
+node ll.mjs device presence <dev> <paused|receive-only|available> [--ttl 分钟]
+node ll.mjs device lifecycle <pause|resume|uninstall> <dev> [--yes]
+node ll.mjs device participants <dev>
+node ll.mjs device install [--label 名字]              # 管理员：生成带 Agent 的安装包（15 分钟短链/zip/一行命令）
+node ll.mjs pair qr [--label 手机]                     # 个人模式：5 分钟一次性手机扫码凭证
 ```
+
+## 6 运维类命令（与 Web 端按钮对齐）
+
+```bash
+# 设备
+node ll.mjs wake <dev> [--wait 15000]                  # 唤醒休眠设备并等上线
+node ll.mjs label <dev> '新名字' | label <dev> --random
+node ll.mjs avatar <dev> [--emoji 🐱]                  # 不传则随机
+
+# 传输与存储
+node ll.mjs transfers [list]                           # 进度 / 失败原因 / transferId
+node ll.mjs transfers cancel <transferId>
+node ll.mjs storage                                    # 服务端总占用（管理员）
+node ll.mjs storage <dev>                              # 单台：服务端暂存 + 本机目录
+node ll.mjs storage cleanup [--idle] [--no-compact] --yes
+node ll.mjs storage clean <dev> --scope guests|inbox --yes
+
+# 消息与访客
+node ll.mjs history <dev> --delete <msgId> [--delete-local]
+node ll.mjs history <dev> --clear [--guest-files] [--inbox-files] --yes
+node ll.mjs pull <dev> --msg <msgId> [本地目录]        # 取回服务端暂存的附件
+node ll.mjs guests <dev> [list|files]
+node ll.mjs guests <dev> accept|reject <guestId> <文件名>
+node ll.mjs guests <dev> block|unblock <guestId>
+
+# 新设备入网审批（个人模式）+ 主人会话
+node ll.mjs pair [pending] | pair approve <requestId> | pair deny <requestId> --note "理由"
+node ll.mjs login --master --passphrase "主口令"        # 落盘主人会话 Cookie（0600），审批类命令可用
+node ll.mjs login --logout
+node ll.mjs token list --all                           # 全局凭证台账
+node ll.mjs token issue --name ci-x --scopes read,transfer [--device <dev>]
+```
+
+危险动作（清理 / 卸载 / 移除设备 / 清空记录）必须显式 `--yes`，否则只打印可重跑的命令。
+`ownerGuard` 类接口（`storage` 总量、`history --clear` 之外的审批/签发）需要主人会话：要么本机 `login --master`，
+要么在个人模式下用本机设备身份（设备即 Owner）。Bearer 凭证永远不是主人。
 
 `grant request` / `grant wait` 的退出码：`0` 已获批、`2` 待审批、`3` 被拒、`4` 超时——便于 agent 直接分支。
 

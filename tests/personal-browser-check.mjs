@@ -115,6 +115,7 @@ const check = (name, cond, detail = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
+const navEvents = []; // Page.frameNavigated / frameRequestedNavigation 的 URL，用来断言「选中即跳转」
 const profileDir = path.join(root, 'profile');
 const chrome = spawn(
   CHROME,
@@ -160,6 +161,8 @@ ws.onmessage = (ev) => {
     pending.delete(msg.id);
     return;
   }
+  if (msg.method === 'Page.frameNavigated' && msg.params?.frame?.url) navEvents.push(msg.params.frame.url);
+  if (msg.method === 'Page.frameRequestedNavigation' && msg.params?.url) navEvents.push(msg.params.url);
   if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails?.exception?.description || 'exception');
   if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
     errors.push(msg.params.args.map((a) => a.value || a.description || '').join(' '));
@@ -305,22 +308,39 @@ try {
   check('手机 Tab 渲染本地 SVG 真二维码（多模块 + 倒计时）', qr.rects > 100 && qr.countdown, JSON.stringify(qr));
   await evaluate(`document.getElementById('v2-add-device-close').click(); true`);
 
-  // P5 已加入的另一个设备网（公司网）：本机只读缓存
+  // P5 已加入的另一个设备网（公司网）：下拉只做导航，不再页内假切
+  const p5 = await evaluate(`(() => {
+    const sel = document.querySelector('#v2-env-switch .env-select');
+    return {
+      hasSelect: !!sel,
+      options: [...(sel?.options || [])].map((o) => o.value),
+      value: sel?.value || '',
+      offlineStrip: document.getElementById('v2-offline-strip').classList.contains('visible'),
+      jumpBtn: !!document.querySelector('#v2-env-switch .env-cloud-jump'),
+    };
+  })()`);
+  check('P5 环境下拉列出本机已加入的两个网，并选中当前网', p5.hasSelect && p5.options.length >= 2 && p5.options.includes(WORK_ORIGIN) && p5.value === BASE, JSON.stringify(p5));
+  check('P5 页内假切与跳转按钮残影都已移除', !p5.jumpBtn && !p5.offlineStrip, JSON.stringify(p5));
+
+  // 选中别的网 = 真跳转：先挂监听，再改 select
+  const navWait = (async () => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (navEvents.some((u) => u.startsWith(WORK_ORIGIN))) return true;
+      await sleep(150);
+    }
+    return false;
+  })();
   await evaluate(`(() => {
     const sel = document.querySelector('#v2-env-switch .env-select');
-    const opt = [...sel.options].find((o) => o.value !== location.origin) || sel.options[0];
-    sel.value = opt.value;
+    sel.value = ${JSON.stringify(WORK_ORIGIN)};
     sel.dispatchEvent(new Event('change'));
     return true;
   })()`);
-  await sleep(400);
-  const offline = await evaluate(`({
-    strip: document.getElementById('v2-offline-strip').classList.contains('visible'),
-    sendDisabled: document.getElementById('btn-composer-send').disabled,
-  })`);
-  check('P5 切到另一个已加入网：同一工作台 + 离线只读条 + 输入区置灰', offline.strip && offline.sendDisabled, JSON.stringify(offline));
-  await evaluate(`document.getElementById('v2-offline-back').click(); true`);
-  await sleep(300);
+  check('P5 选中另一个设备网即跳转到该网址', await navWait, JSON.stringify(navEvents));
+  await send('Page.navigate', { url: BASE + '/' });
+  await sleep(1800);
+  await waitFor(`!!document.getElementById('v2-env-switch')`, 15000, '回到本网工作台');
 
   // P6 移动端
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -355,6 +375,11 @@ try {
   try { chrome.kill(); } catch {}
   try { srv.shutdown(); } catch {}
   await sleep(400);
-  if (!process.env.KEEP_E2E_TMP) fs.rmSync(root, { recursive: true, force: true });
+  // Windows 上 headless Chrome 刚退出时 profile 仍被占用，清理失败不影响验收结论
+  if (!process.env.KEEP_E2E_TMP) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  }
   process.exit(fail === 0 ? 0 : 1);
 }

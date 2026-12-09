@@ -10,6 +10,7 @@ import { AuthManager, parseCookies, sha256Hex, timingSafeEqualHex } from './auth
 import { DeviceHub, normalizeIp } from './deviceHub.js';
 import { PairingManager } from './pairing.js';
 import { GrantManager } from './grants.js';
+import { TokenRequestManager } from './tokenRequests.js';
 import { buildPairBundle, buildPairInstallSh, buildPairInstallPs1, buildPairInstallCmd } from './pairPackager.js';
 import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
@@ -52,6 +53,8 @@ export function createServerApp(configPathArg) {
   const pairing = new PairingManager(config, auth, audit);
   // 设备授权（Grant）：操作别人的设备要申请（docs/design/2026-12-08-设备授权-grant.md）
   const grants = new GrantManager(config, auth, audit);
+  // CLI/AI 凭证申请：任何设备可申请，人审批后自动签发绑定该设备的凭证
+  const tokenRequests = new TokenRequestManager(config, auth, audit);
 
   /**
    * 设备视图（统一出口）：± 持久化的随机 Emoji 头像与友好名。
@@ -129,9 +132,25 @@ export function createServerApp(configPathArg) {
     if (!authInfo) return false;
     if (authInfo.isMaster) return true;
     if ((authInfo.scopes || []).includes('admin')) return true;
+    // CLI/agent 凭证（Bearer）永远不是主人：凭证是「设备代理权」，审批类操作只留在人手里。
+    // 例外：旧版手工签发、显式带 admin 的 Token 维持原状（向后兼容）。
+    if (authInfo.authType === 'bearer') return false;
     // 个人模式：已通过审批的个人设备同属同一 Owner（仍受各机本机 presence 安全阀约束）
     return isPersonal && !!authInfo.deviceId;
   };
+
+  /**
+   * 「本机身份」判定：任何**绑定到这台设备**的身份都算本机主人。
+   *   - 浏览器设备会话（cookie device-login）
+   *   - 绑定该设备的 CLI/AI 凭证（bearer + boundDeviceId）
+   *   - 该设备的管理员会话（SSH 认证时带了 deviceId）
+   * 访客（guestId）和未绑定设备的凭证/纯 admin 会话都不算 —— 它们只能替设备关，不能替它开。
+   *
+   * 这保证「人坐在这台机器前能做的事，agent 拿着它的凭证也能做」，同时守住
+   * 铁律：别的设备/主人不能替它把执行闸门打开。
+   */
+  const isOwnDeviceAuth = (authInfo, deviceId) =>
+    !!authInfo && !!authInfo.deviceId && String(authInfo.deviceId) === String(deviceId);
 
   /** 仅主人（master 会话 / 已审批个人设备 / lan 模式管理员）可调 */
   const ownerGuard = (req, res, next) => {
@@ -185,6 +204,18 @@ export function createServerApp(configPathArg) {
         isOwnerSession(a) ||
         (a && (a.deviceId === payload.granteeDeviceId || a.deviceId === payload.targetDeviceId)),
       'grant.revoked',
+      payload
+    );
+  });
+
+  // CLI/AI 凭证申请：主人收待办，结果回给申请设备
+  tokenRequests.on('token.request', (payload) => {
+    broadcastSseWhere((a) => isOwnerSession(a), 'token.request', payload);
+  });
+  tokenRequests.on('token.decided', (payload) => {
+    broadcastSseWhere(
+      (a) => isOwnerSession(a) || (a && a.deviceId === payload.deviceId),
+      'token.decided',
       payload
     );
   });
@@ -1243,6 +1274,20 @@ export function createServerApp(configPathArg) {
               : 0,
         };
       })(),
+      // CLI/AI 凭证：谁能申请（有设备身份即可）、我有几张、有几条在等审批
+      tokens: (() => {
+        const mine = result.deviceId ? auth.listTokensForDevice(result.deviceId) : [];
+        return {
+          canRequest: !!result.deviceId,
+          canApprove: isOwnerSession(result),
+          mineCount: mine.filter((t) => t.status === 'active').length,
+          pendingCount: isOwnerSession(result)
+            ? tokenRequests.listPending().length
+            : result.deviceId
+              ? tokenRequests.listForDevice(result.deviceId).length
+              : 0,
+        };
+      })(),
     });
   });
 
@@ -1660,7 +1705,7 @@ export function createServerApp(configPathArg) {
   app.post('/api/devices/:deviceId/lifecycle', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (!assertDeviceAccess(req, res, deviceId, 'admin')) return;
-    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
     if (!isOwnDevice) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只能在这台机器上操作它自己的组件' });
     }
@@ -1851,8 +1896,140 @@ export function createServerApp(configPathArg) {
   const escapeForHtml = (s) =>
     String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-  app.get('/api/tokens', auth.middleware('admin'), (_req, res) => {
-    res.json({ ok: true, tokens: auth.listTokens() });
+  // ========== CLI/AI 凭证：申请 → 审批 → 签发（人机同权，审批留给人）==========
+  //
+  // 旧版：只有 admin 能 POST /api/tokens（「签凭证」是特权）→ 只有管理员能用 AI/CLI。
+  // 现在：任何已加入的设备都能申请；主人批一次，签发一张「绑定该设备 + 有期限」的凭证，
+  //        agent 拿它做事 = 人坐在那台机器前（本机免授权、可开 presence、可收发文件）。
+  //        唯一的例外是审批类操作，凭证永远拿不到 admin。
+
+  const tokenFail = (res, err) => {
+    const status =
+      {
+        E_NOFILE: 404,
+        E_EXISTS: 409,
+        E_COOLDOWN: 429,
+        E_SELF_APPROVE: 403,
+        E_DENY_DEVICE: 400,
+        E_LIMIT: 400,
+      }[err.code] || 400;
+    res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+  };
+
+  /** 批准后生成「一键安装」载荷（15 分钟有效；网页拿它显示命令，CLI 拿明文写配置） */
+  const buildTokenInstall = ({ tokenPlaintext, token }) => {
+    try {
+      assertSkillSourceReady();
+    } catch {
+      return null; // Skill 源文件缺失不阻断签发：明文仍会交付一次
+    }
+    const setupToken = crypto.randomBytes(24).toString('hex');
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    skillSetupSessions.set(setupToken, {
+      name: token.name,
+      tokenPlain: tokenPlaintext,
+      scopes: token.scopes,
+      defaultDevice: '',
+      expiresAt,
+    });
+    try {
+      const oneLiners = buildSkillOneLiners({ config, setupToken });
+      return {
+        skillSetupToken: setupToken,
+        expiresAt,
+        installPageUrl: `/skill-setup/${setupToken}`,
+        psOneLiner: oneLiners.psOneLiner,
+        psCommandLine: oneLiners.psCommandLine,
+        shOneLiner: oneLiners.shCommandLine,
+        zipDownloadUrl: `/skill-setup/${setupToken}/package.zip`,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // ① 任何有设备身份的主体都能申请（不需要 admin）
+  app.post('/api/tokens/requests', auth.middleware('read'), (req, res) => {
+    const bound = req.auth?.deviceId;
+    if (!bound) {
+      return res.status(400).json({
+        ok: false,
+        code: 'E_DENY_DEVICE',
+        msg: '这台电脑还没有设备身份：请先在门禁页「申请加入」，主人同意后再来这里申请 CLI 凭证',
+      });
+    }
+    try {
+      const data = tokenRequests.create({
+        deviceId: bound,
+        scopes: req.body?.scopes,
+        days: req.body?.days,
+        reason: req.body?.reason,
+        name: req.body?.name,
+        requestedBy: req.auth.actor,
+      });
+      audit.write({ action: 'token.requested', actor: req.auth.actor, deviceId: bound, requestId: data.requestId });
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      tokenFail(res, err);
+    }
+  });
+
+  // ② 我自己的凭证 + 待审批申请（非主人也能看自己的）
+  app.get('/api/tokens/self', auth.middleware('read'), (req, res) => {
+    const bound = req.auth?.deviceId;
+    if (!bound) return res.json({ ok: true, tokens: [], requests: [], canRequest: false });
+    res.json({
+      ok: true,
+      canRequest: true,
+      tokens: auth.listTokensForDevice(bound),
+      requests: tokenRequests.listForDevice(bound),
+    });
+  });
+
+  // ③ 主人拉取待审批列表
+  app.get('/api/tokens/requests/pending', ownerGuard, (_req, res) => {
+    res.json({ ok: true, requests: tokenRequests.listPending(), serverTime: Date.now() });
+  });
+
+  // ④ 主人审批（申请人不能自批）
+  app.post('/api/tokens/requests/:requestId/decide', ownerGuard, (req, res) => {
+    try {
+      const data = tokenRequests.decide(req.params.requestId, {
+        action: String(req.body?.action || ''),
+        days: req.body?.days,
+        scopes: req.body?.scopes,
+        note: req.body?.note,
+        actor: req.auth.actor,
+        approverDeviceId: req.auth.deviceId || null,
+      });
+      if (data.status === 'approved') {
+        const install = buildTokenInstall(data);
+        if (install) tokenRequests.setInstall(data.requestId, install);
+      }
+      audit.write({
+        action: 'token.decide',
+        actor: req.auth.actor,
+        requestId: req.params.requestId,
+        decision: data.status,
+      });
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      tokenFail(res, err);
+    }
+  });
+
+  // ⑤ 申请方轮询（免 Cookie，凭 pollSecret；明文只交付一次）
+  app.get('/api/tokens/requests/:requestId/status', (req, res) => {
+    try {
+      res.json({ ok: true, ...tokenRequests.status(req.params.requestId, String(req.query.secret || '')) });
+    } catch (err) {
+      const status = err.code === 'E_DENY' ? 403 : err.code === 'E_NOFILE' ? 404 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  app.get('/api/tokens', ownerGuard, (_req, res) => {
+    res.json({ ok: true, tokens: auth.listTokens(), requests: tokenRequests.listPending() });
   });
 
   const createTokenAndSession = (req, res) => {
@@ -1868,7 +2045,15 @@ export function createServerApp(configPathArg) {
 
     let created;
     try {
-      created = auth.createToken({ name, scopes: rawScopes });
+      created = auth.createToken({
+        name,
+        scopes: rawScopes,
+        // 人（master/SSH 管理员）自签时可以带 admin；这台接口本身已 ownerGuard
+        allowAdmin: !!req.auth.isMaster || (req.auth.scopes || []).includes('admin'),
+        boundDeviceId: String(req.body?.boundDeviceId || '').trim(),
+        issuedBy: req.auth.actor,
+        purpose: '手工签发（管理员）',
+      });
     } catch (err) {
       return res.status(err.code === 'E_EXISTS' ? 409 : 400).json({
         ok: false,
@@ -1910,11 +2095,20 @@ export function createServerApp(configPathArg) {
     });
   };
 
-  app.post('/api/tokens', auth.middleware('admin'), createTokenAndSession);
-  app.post('/api/skills/provision', auth.middleware('admin'), createTokenAndSession);
+  app.post('/api/tokens', ownerGuard, createTokenAndSession);
+  app.post('/api/skills/provision', ownerGuard, createTokenAndSession);
 
-  app.delete('/api/tokens/:name', auth.middleware('admin'), (req, res) => {
+  // 吊销：主人可吊销任何一张；设备也能吊销自己名下那张（自己的东西自己收得回）
+  app.delete('/api/tokens/:name', auth.middleware('read'), (req, res) => {
     const name = decodeURIComponent(req.params.name);
+    const entry = (auth.config.apiTokens || []).find((t) => t.name === name);
+    if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: 'Token 不存在' });
+    const bound = req.auth?.deviceId;
+    const isOwner = isOwnerSession(req.auth);
+    const isSelfBound = !!bound && entry.boundDeviceId === bound;
+    if (!isOwner && !isSelfBound) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只能吊销自己设备名下的凭证（或由主人操作）' });
+    }
     if (!auth.deleteToken(name)) {
       return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: 'Token 不存在' });
     }
@@ -2107,6 +2301,42 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(script);
+  });
+
+  // ========== 被控端自更新（2026-12-09）==========
+  // 版本号来自 agent/bin/agent-manifest.json（构建时写入；服务器是 Linux，读不出 PE 版本资源）。
+  // 清单与 exe 都不需要鉴权：它们本来就是发给目标机的安装包内容，不含任何凭据。
+  const agentBinDir = path.resolve(SERVER_ROOT, '..', 'agent', 'bin');
+  const agentManifestPath = path.join(agentBinDir, 'agent-manifest.json');
+
+  app.get('/agent/manifest', (_req, res) => {
+    try {
+      if (!fs.existsSync(agentManifestPath)) {
+        return res.json({ ok: false, code: 'E_NOFILE', msg: '服务器还没上传 agent 构建产物' });
+      }
+      const m = JSON.parse(fs.readFileSync(agentManifestPath, 'utf8'));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        version: String(m.version || ''),
+        sha256: String(m.sha256 || ''),
+        size: Number(m.size || 0),
+        url: '/agent/exe',
+        builtAt: m.builtAt || '',
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '读取清单失败: ' + err.message });
+    }
+  });
+
+  app.get('/agent/exe', (_req, res) => {
+    const exePath = getAgentExePath();
+    if (!fs.existsSync(exePath)) {
+      return res.status(404).send('AnyDoorAgent.exe missing on server (put it at agent/bin/AnyDoorAgent.exe)');
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-store');
+    fs.createReadStream(exePath).pipe(res);
   });
 
   app.get('/setup/:setupToken/agent.exe', (req, res) => {
@@ -2433,7 +2663,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     const { deviceId } = req.params;
     const entry = config.devices.find((d) => d.deviceId === deviceId);
     if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
-    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
     if (!isOwnDevice && !(req.auth.scopes || []).includes('admin')) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '需要管理员权限' });
     }
@@ -2465,7 +2695,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
     const entry = config.devices.find((d) => d.deviceId === deviceId);
     if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
-    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
     const isAdmin = (req.auth.scopes || []).includes('admin');
     if (!isOwnDevice && !isAdmin) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机主人或管理员可以修改设备头像' });
@@ -2515,7 +2745,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   app.post('/api/devices/:deviceId/presence', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (!assertDeviceAccess(req, res, deviceId)) return;
-    const isOwnDevice = req.auth.actor === `device:${deviceId}`;
+    const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
     const isAdmin = (req.auth.scopes || []).includes('admin');
     const requested = String(req.body?.mode || 'receive-only');
     const mode = ['available', 'paused', 'receive-only'].includes(requested) ? requested : 'receive-only';
@@ -3198,7 +3428,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     httpsServer.close();
   };
 
-  return { config, app, httpsServer, hub, transfers, messageStore, pairing, grants, auth, audit, shutdown };
+  return { config, app, httpsServer, hub, transfers, messageStore, pairing, grants, tokenRequests, auth, audit, shutdown };
 }
 
 // 直接作为主模块启动

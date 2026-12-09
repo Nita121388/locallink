@@ -208,8 +208,11 @@ try {
       guestJoin: visible('btn-guest-join'),
       guestJoinText: q('btn-guest-join')?.textContent || '',
       toggleSelf: visible('btn-toggle-self-visible'),
-      cloudJump: visible('v2-env-switch') && !!q('v2-env-switch').querySelector('.env-cloud-jump'),
-      cloudJumpTitle: q('v2-env-switch')?.querySelector('.env-cloud-jump')?.title || '',
+      envSelect: visible('v2-env-switch') && !!q('v2-env-switch').querySelector('.env-select'),
+      envOptions: [...(q('v2-env-switch')?.querySelectorAll('.env-select option') || [])].map((o) => o.value),
+      envValue: q('v2-env-switch')?.querySelector('.env-select')?.value || '',
+      jumpBtn: !!q('v2-env-switch')?.querySelector('.env-cloud-jump'),
+      jumpTitle: q('v2-env-switch')?.querySelector('.env-cloud-jump')?.title || '',
       deviceCount: q('device-count')?.textContent,
     };
   })()`);
@@ -225,13 +228,13 @@ try {
   const modalOpen = await evaluate(`!document.getElementById('enable-receive-overlay').classList.contains('hidden')`);
   check('点击入口能打开「让这台电脑能收发」引导', modalOpen);
   check(
-    '内网页显示「去别的设备网」入口（地址来自本机 agent 自报的已加入网）',
-    state.cloudJump && state.cloudJumpTitle.includes('my-cloud.example.com'),
+    '本机只加入过这一个别的网：显示「去 xxx」跳转按钮（地址来自本机 agent 自报）',
+    state.jumpBtn && !state.envSelect,
     JSON.stringify(state)
   );
   check(
     'config.cloudOrigin 不再被当成指路牌（不向访客泄露配置里的地址）',
-    !state.cloudJumpTitle.includes('config-leak.example.com'),
+    !state.envOptions.join(',').includes('config-leak.example.com') && !state.jumpTitle.includes('config-leak.example.com') && state.jumpTitle.includes('my-cloud.example.com'),
     JSON.stringify(state)
   );
   const infoJson = await getJson(`${BASE}/api/server/info`).catch(() => ({}));

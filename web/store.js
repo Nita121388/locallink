@@ -58,6 +58,11 @@ export const state = {
   transfers: new Map(), // transferId -> transfer
   readTs: readTsMap, // deviceId -> 已读时间戳
   tokens: [],
+  myTokens: [], // 当前设备自己名下的 CLI/AI 凭证（非主人也能看自己的）
+  tokenRequests: [], // 待我审批的凭证申请（主人）
+  myTokenRequests: [], // 我自己提交、还在等审批的申请
+  isOwner: false, // 与 v2.isOwner 对齐（个人模式下已审批设备也算 owner）
+  canManageTokens: false, // 带 👑 的管理员：能看全局凭证台账、能批别人的申请
   skill: null, // 最近一次创建的 { token, skillSetupToken, psOneLiner, shOneLiner, zipDownloadUrl, expiresAt }
   browsePath: '',
   browsePattern: '',
@@ -265,6 +270,21 @@ export function setSkill(skill) {
 
 export function setTokens(tokens) {
   state.tokens = tokens;
+  emit('tokens');
+}
+
+export function setMyTokens(tokens) {
+  state.myTokens = tokens;
+  emit('tokens');
+}
+
+export function setTokenRequests(requests) {
+  state.tokenRequests = requests;
+  emit('tokens');
+}
+
+export function setMyTokenRequests(requests) {
+  state.myTokenRequests = requests;
   emit('tokens');
 }
 

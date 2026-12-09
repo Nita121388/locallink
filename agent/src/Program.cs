@@ -23,12 +23,15 @@ namespace AnyDoorAgent
         {
             try
             {
+                // 2026-12-09：多网单进程——一个服务同时连多个设备网（profiles）
+                var host = new AgentHost(_configPath, false);
                 AgentConfig cfg = AgentConfig.Load(_configPath);
                 _log = new AgentLogger(cfg.LogsDir, false);
-                _log.Info("AnyDoorAgent Windows 服务启动，版本 " + AgentCore.AgentVersion + "，配置: " + _configPath);
+                _log.Info(string.Format(
+                    "AnyDoorAgent Windows 服务启动，版本 {0}，配置: {1}，设备网: {2}",
+                    AgentCore.AgentVersion, _configPath, host.ProfileNames));
                 _cts = new CancellationTokenSource();
-                var core = new AgentCore(cfg, _log);
-                _runner = Task.Run(() => core.RunAsync(_cts.Token));
+                _runner = Task.Run(() => host.Run(_cts.Token));
             }
             catch (Exception ex)
             {
@@ -101,10 +104,6 @@ namespace AnyDoorAgent
 
                 if (consoleMode || Environment.UserInteractive)
                 {
-                    AgentConfig cfg = AgentConfig.Load(configPath);
-                    var log = new AgentLogger(cfg.LogsDir, true);
-                    log.Info("AnyDoorAgent 控制台模式启动，配置: " + configPath);
-
                     using (var cts = new CancellationTokenSource())
                     {
                         Console.CancelKeyPress += (s, e) =>
@@ -112,8 +111,11 @@ namespace AnyDoorAgent
                             e.Cancel = true;
                             cts.Cancel();
                         };
-                        var core = new AgentCore(cfg, log);
-                        core.RunAsync(cts.Token).GetAwaiter().GetResult();
+                        // 多网单进程：AgentHost 内部按 profiles 起多条连接，共享一个 identity 端口
+                        var host = new AgentHost(configPath, true);
+                        Console.WriteLine(string.Format(
+                            "AnyDoorAgent 控制台模式启动，配置: {0}，设备网: {1}", configPath, host.ProfileNames));
+                        host.Run(cts.Token);
                     }
                     return 0;
                 }

@@ -32,7 +32,28 @@ namespace AnyDoorAgent
         public string ProfileName { get; set; }
         public string ConfigPath { get; set; }
 
+        // ---- 自动更新（2026-12-09）----
+        /// <summary>连上服务端后自检新版本，只升不降；控制台模式永远不更新。</summary>
+        public bool AutoUpdate { get; set; }
+        /// <summary>清单地址覆盖（默认由 serverWssUrl 推导为 https://host:port/agent/manifest）</summary>
+        public string UpdateManifestUrl { get; set; }
+
         public static AgentConfig Load(string configPath)
+        {
+            List<AgentConfig> all = LoadAll(configPath);
+            return all[0];
+        }
+
+        /// <summary>
+        /// 多网单进程（2026-12-09）：一个配置文件可以声明多个设备网。
+        ///
+        /// 两种写法都支持：
+        ///   单网（旧）：{ serverWssUrl, deviceToken, ... }
+        ///   多网：      { defaultProfile: "work", profiles: { work: {...}, personal: {...} } }
+        /// 多网时顶层字段作为各 profile 的默认值，profile 内部同名字段覆盖顶层。
+        /// 返回顺序：defaultProfile 那个排第一，其余按写入顺序。
+        /// </summary>
+        public static List<AgentConfig> LoadAll(string configPath)
         {
             if (!File.Exists(configPath))
             {
@@ -47,6 +68,50 @@ namespace AnyDoorAgent
                 throw new InvalidDataException("配置文件 JSON 为空或格式非法");
             }
 
+            var result = new List<AgentConfig>();
+            object profilesObj;
+            var profileMap = raw.TryGetValue("profiles", out profilesObj)
+                ? profilesObj as Dictionary<string, object>
+                : null;
+
+            if (profileMap != null && profileMap.Count > 0)
+            {
+                foreach (KeyValuePair<string, object> kv in profileMap)
+                {
+                    var merged = new Dictionary<string, object>(raw);
+                    merged.Remove("profiles");
+                    var one = kv.Value as Dictionary<string, object>;
+                    if (one != null)
+                    {
+                        foreach (KeyValuePair<string, object> f in one) merged[f.Key] = f.Value;
+                    }
+                    merged["profile"] = kv.Key;
+                    result.Add(Parse(merged, configPath, true));
+                }
+
+                string preferred = GetString(raw, "defaultProfile", "");
+                if (!string.IsNullOrEmpty(preferred))
+                {
+                    for (int i = 0; i < result.Count; i++)
+                    {
+                        if (string.Equals(result[i].ProfileName, preferred, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AgentConfig first = result[i];
+                            result.RemoveAt(i);
+                            result.Insert(0, first);
+                            break;
+                        }
+                    }
+                }
+                return result;
+            }
+
+            result.Add(Parse(raw, configPath, false));
+            return result;
+        }
+
+        private static AgentConfig Parse(Dictionary<string, object> raw, string configPath, bool multi)
+        {
             var cfg = new AgentConfig();
             cfg.ConfigPath = Path.GetFullPath(configPath);
             cfg.ServerWssUrl = GetString(raw, "serverWssUrl", "wss://192.168.11.15:8100/agent");
@@ -60,16 +125,30 @@ namespace AnyDoorAgent
             {
                 dataDirRaw = Environment.ExpandEnvironmentVariables(dataDirRaw.Trim());
             }
-            string fallbackInbox = string.IsNullOrWhiteSpace(dataDirRaw)
-                ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", "inbox")
-                : Path.Combine(dataDirRaw, "inbox");
-            string fallbackLogs = string.IsNullOrWhiteSpace(dataDirRaw)
-                ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", "logs")
-                : Path.Combine(dataDirRaw, "logs");
+            // 多网单进程：**每个设备网的数据目录默认天然隔离**（<dataDir>/<profile>/inbox|logs）。
+            // 理由：两个网的收件箱/日志/路径白名单混在一起，等于把 A 网收到的文件放进 B 网的可见范围，
+            // 是实实在在的越权面。想共用就在该 profile 里显式写 inboxDir/logsDir/allowedRoots。
+            // 身份记（identity.json）相反：一本 book 按 profile 名分键，**必须共用**，
+            // 否则同一台机器换网/重装就会变成新设备。
+            string profileSeg = SafeDirName(GetString(raw, "profile", "default"));
+            string profileRoot = dataDirRaw;
+            if (multi && !string.IsNullOrWhiteSpace(dataDirRaw) && !string.IsNullOrEmpty(profileSeg))
+            {
+                profileRoot = Path.Combine(dataDirRaw, profileSeg);
+            }
+            string configDir = Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".";
+            string fallbackInbox = string.IsNullOrWhiteSpace(profileRoot)
+                ? Path.Combine(configDir, multi ? profileSeg : "", "inbox")
+                : Path.Combine(profileRoot, "inbox");
+            string fallbackLogs = string.IsNullOrWhiteSpace(profileRoot)
+                ? Path.Combine(configDir, multi ? profileSeg : "", "logs")
+                : Path.Combine(profileRoot, "logs");
             cfg.DataDir = dataDirRaw;
             cfg.InboxDir = GetString(raw, "inboxDir", fallbackInbox);
             cfg.LogsDir = GetString(raw, "logsDir", fallbackLogs);
             cfg.MaxConcurrentTransfers = GetInt(raw, "maxConcurrentTransfers", 3);
+            cfg.AutoUpdate = GetBool(raw, "autoUpdate", true);
+            cfg.UpdateManifestUrl = GetString(raw, "updateManifestUrl", "");
             cfg.ExecEnabled = GetBool(raw, "execEnabled", false);
             cfg.PinnedCertSha256 = GetStringList(raw, "pinnedCertSha256");
             cfg.AllowedRoots = GetStringList(raw, "allowedRoots");
@@ -148,6 +227,21 @@ namespace AnyDoorAgent
             Directory.CreateDirectory(cfg.InboxDir);
             Directory.CreateDirectory(cfg.LogsDir);
             return cfg;
+        }
+
+        /// <summary>profile 名当目录名用：只保留字母数字、点、下划线、连字符，其余换成 -</summary>
+        private static string SafeDirName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "default";
+            var sb = new StringBuilder();
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+                sb.Append(ok ? c : '-');
+            }
+            string s = sb.ToString().Trim('.', '-', ' ');
+            return string.IsNullOrEmpty(s) ? "default" : s;
         }
 
         public static string NormalizeFingerprint(string fp)

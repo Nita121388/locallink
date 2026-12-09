@@ -39,6 +39,8 @@ namespace AnyDoorAgent
 
         // 本机识别服务（127.0.0.1 only）：浏览器同机探测 deviceId，规避 NAT 下 IP 误判
         private IdentityServer _identityServer;
+        // 多网单进程（2026-12-09）：由 AgentHost 统一持有一个 identity 服务，各 profile 共用一个端口
+        private readonly IdentityServer _sharedIdentity;
 
         // 免登录凭据：随 hello 通过 WSS 上报服务端，仅在 127.0.0.1 上暴露给同机浏览器。
         // 重启即轮换；服务端比对通过则直接签发会话（无需密码）。
@@ -61,14 +63,75 @@ namespace AnyDoorAgent
         private Timer _inboxDebounce;
 
         public AgentCore(AgentConfig config, AgentLogger log)
+            : this(config, log, null)
+        {
+        }
+
+        public AgentCore(AgentConfig config, AgentLogger log, IdentityServer sharedIdentity)
         {
             _config = config;
             _log = log;
+            _sharedIdentity = sharedIdentity;
             _pathGuard = new PathGuard(config.InboxDir, config.AllowedRoots, config.AllowAnyPath);
 
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             ServicePointManager.DefaultConnectionLimit = 16;
-            ServicePointManager.ServerCertificateValidationCallback = ValidateServerCertificate;
+            // 回调是进程级的：按 Host 注册自己这个网的指纹，不能直接覆盖全局回调
+            CertificatePinning.Register(config.ServerWssUrl, config.PinnedCertSha256);
+        }
+
+        /// <summary>这个 profile 所属的设备网名（identity 自报用）</summary>
+        public string ProfileName
+        {
+            get { return string.IsNullOrEmpty(_config.ProfileName) ? "default" : _config.ProfileName; }
+        }
+
+        /// <summary>本机自证端口（多网共用一个）</summary>
+        public int IdentityPortValue
+        {
+            get
+            {
+                if (_sharedIdentity != null) return _sharedIdentity.Port;
+                return _identityServer != null ? _identityServer.Port : 0;
+            }
+        }
+
+        /// <summary>
+        /// 这个 profile 在 /identity 里的那一条：给同机浏览器判断
+        /// 「这台机器加入过哪些设备网」（profile 名 + 服务端 http origin + 各自免登录 key）。
+        /// </summary>
+        public Dictionary<string, object> BuildIdentityEntry()
+        {
+            return new Dictionary<string, object>
+            {
+                { "profile", ProfileName },
+                { "deviceId", _config.DeviceId },
+                { "baseUrl", HttpOriginOf(_config.ServerWssUrl) },
+                { "webLoginKey", _webLoginKey },
+                { "presence", _presence },
+                { "label", Environment.MachineName }
+            };
+        }
+
+        /// <summary>/local/* 由 AgentHost 按 profile 分发进来（本机目录配置等）</summary>
+        public LocalHttpResponse HandleLocalForHost(string method, string pathAndQuery, string bodyStr, Dictionary<string, string> headers)
+        {
+            return HandleLocalHttp(method, pathAndQuery, bodyStr, headers);
+        }
+
+        private static string HttpOriginOf(string wssUrl)
+        {
+            try
+            {
+                var u = new Uri(wssUrl);
+                string scheme = string.Equals(u.Scheme, "wss", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
+                if (u.IsDefaultPort) return scheme + "://" + u.Host;
+                return scheme + "://" + u.Host + ":" + u.Port;
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private bool ValidateServerCertificate(
@@ -212,7 +275,7 @@ namespace AnyDoorAgent
                     { "localIps", CollectLocalIps().ToArray() },
                     { "macAddresses", CollectMacAddresses().ToArray() },
                     { "platform", "windows" },
-                    { "identityPort", _identityServer != null ? _identityServer.Port : 0 },
+                    { "identityPort", IdentityPortValue },
                     { "webLoginKey", _webLoginKey },
                     { "presence", _presence },
                     { "presenceExpiresAt", _presenceExpiresAtMs },
@@ -1044,6 +1107,7 @@ namespace AnyDoorAgent
 
         private void StartIdentityServer()
         {
+            if (_sharedIdentity != null) return; // 多网模式：identity 由 AgentHost 统一托管
             if (_identityServer != null) return;
             try
             {
@@ -1056,7 +1120,11 @@ namespace AnyDoorAgent
                             { "hostname", Environment.MachineName },
                             { "agentVer", AgentVersion },
                             { "webLoginKey", _webLoginKey },
-                            { "identityPort", _identityServer != null ? _identityServer.Port : 0 }
+                            { "identityPort", _identityServer != null ? _identityServer.Port : 0 },
+                            // 2026-12-09：单网也要自报 profile + baseUrl，否则网页的「设备网」下拉框没有成员证据
+                            { "profile", ProfileName },
+                            { "baseUrl", HttpOriginOf(_config.ServerWssUrl) },
+                            { "presence", _presence }
                         };
                         return CreateSerializer().Serialize(payload);
                     },

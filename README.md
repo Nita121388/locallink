@@ -10,6 +10,8 @@
 - 完整架构设计、协议规范、安全模型与 ADR 决策记录：见 `E:\primary\work\2026-12-设备自连通道\`
 - **设备授权（Grant）开发设计文档（待实施）**：[`docs/design/2026-12-08-设备授权-grant.md`](docs/design/2026-12-08-设备授权-grant.md)
   —— 设备即身份，操作他人设备需申请 N 天授权、到期自动失效、随时可吊销；含接口契约、安全红线与分期验收。
+- **CLI/AI 凭证申请审批流（已实施）**：[`docs/design/2026-12-09-CLI凭证申请审批流.md`](docs/design/2026-12-09-CLI凭证申请审批流.md)
+  —— 凭证不是管理员特权：任何设备都能申请、主人批一次即签发（绑定该设备 + 到期时间），agent 获批即可用；审批类操作永远留给人。
 - 推荐统一部署位置：
   - Linux 中心服务器：`~/primary/projects/locallink`
   - Windows 被控机：**默认 `C:\LocalLink`**，安装时可在网页上自选（⚙️ → 📁 本机组件安装目录），
@@ -73,6 +75,36 @@ loginctl enable-linger "$USER"
 1. 在任一已装 Agent 的电脑浏览器打开 `https://192.168.1.100:8100`（本机连服即自动管理员，无需登录），直接把生成的 `LocalLink-<机器名>.zip` 发给目标电脑（或服务器命令行运行 `cd server && npm run pack-agent -- --label DESKTOP-S09MO6O`）。
 2. 把该 `.zip` 拷到目标 Windows 电脑解压，**直接双击 `一键安装.bat`**（若弹管理员确认点“是”）。
 3. 等待约 5 秒看到绿字 **「安装并上线成功！」** 即可（已自动装到默认的 `C:\LocalLink`（可在安装弹窗/⚙️ 里改）、锁死 `config.json` 权限、关闭电源休眠、配置崩溃自动重启）。
+
+
+### 3. 一台 Windows 同时加入多个设备网（多网单进程，2026-12-09）
+
+一个 `AnyDoorAgent.exe` 进程可以同时连多个设备网：每个网一条 WSS，共享进程/线程池/本机自证端口（8137）。
+不用装两份，也不会撞服务名、撞端口、撞身份记。
+
+`config.json` 两种写法都支持（旧单网配置原样可用）：
+
+```json
+{
+  "defaultProfile": "work",
+  "dataDir": "C:\AnyDoorData",
+  "pinnedCertSha256": ["<两个网各自的指纹，可写多个>"],
+  "identityFile": "C:\ProgramData\AnyDoor\identity.json",
+  "profiles": {
+    "work":     { "serverWssUrl": "wss://192.168.11.15:8100/agent", "deviceId": "...", "deviceToken": "..." },
+    "personal": { "serverWssUrl": "wss://door.break.ccwu.cc/agent", "deviceId": "...", "deviceToken": "..." }
+  }
+}
+```
+
+- **顶层字段是各 profile 的默认值**，profile 内同名字段覆盖顶层。
+- **数据目录默认按网隔离**：不写 `inboxDir`/`logsDir` 时自动落到 `<dataDir>/<profile>/inbox|logs`，
+  路径白名单也只含自己那份 inbox —— A 网收到的文件不在 B 网的可读范围里。
+- **身份记 `identity.json` 共用一本**，按 profile 名分键：换网、重装都不会把机器变成新设备。
+- **版本只有一份**：exe 的 `FileVersion` 是唯一口径，安装脚本按「只升不降」，高版本不会被旧包覆盖。
+- `/identity` 顶层字段向后兼容，另加 `profiles: [{profile, deviceId, baseUrl, webLoginKey}, ...]`；
+  网页的「设备网」下拉框就靠它判断「这台机器加入过哪些网」。
+- 回归用例：`node tests/multi-profile-agent-test.mjs`（一个进程、两个服务端、两条连接同时在线）。
 
 
 ## 个人公网多端互联 v2（`serverMode: "personal"`）
@@ -140,6 +172,14 @@ node agent-node/src/index.js --config ~/.locallink/agent-node/config.json [--pro
 ll.mjs devices --json                         # 聚合所有可达环境（每台设备带 profile/profileLabel）
 ll.mjs exec cloudcone 'docker ps'             # 未传 --profile：按设备名自动路由
 ll.mjs history DESKTOP-S09MO6O --profile work --offline   # 离线只读本机缓存
+
+# Web 端能点的运维动作，CLI v2.1 也有：唤醒 / 改名 / 头像 / 传输记录 / 存储 / 访客 / 审批
+ll.mjs wake cloudcone                          # 唤醒休眠设备并等上线
+ll.mjs transfers                               # 传输进度与失败原因；cancel <id> 取消
+ll.mjs storage cloudcone                       # 服务端暂存 + 本机目录占用
+ll.mjs guests cloudcone files                  # 访客隔离区待收文件（accept/reject 处理）
+ll.mjs pair                                    # 新设备敲门审批（approve/deny）
+ll.mjs login --master --passphrase '***'       # 个人模式以主人身份登录，解锁审批/签发类命令
 ```
 
 `config.json` 支持 `{defaultProfile, profiles:{work:{...}, personal:{...}}}`，同时向后兼容原有单配置。
@@ -158,6 +198,10 @@ bash deploy/deploy-cloudcone.sh --apply        # 同步代码 + personal 初始�
 ```bash
 node tests/identity-stability-test.mjs    # 34 项：仪器身份稳定（指纹认领/防顶号/占位记录接回/管理员合并/一行命令加入）
 node tests/personal-e2e-test.mjs         # 7 项：准入隔离/主口令锁定/6 位码审批/手机硬禁 exec/agent-node 全链路/多 Profile/WoL
+node tests/token-request-test.mjs        # 36 项：AI/CLI 凭证申请审批流（任何设备可申请/自批被阻/无 admin/绑定设备/到期吊销）
+node tests/token-cli-test.mjs            # 21 项：agent 自己申请 → 人批 → 自动写入配置即可用（含过期自动降级）
+node tests/grants-e2e-test.mjs           # 62 项：设备授权申请/审批/吊销/过期/审计
+node tests/grants-cli-test.mjs           # 30 项：授权链路的 CLI 断点续等与自愈提示
 node tests/personal-browser-check.mjs    # 真实浏览器：门禁/审批/双 Tab 真二维码/离线只读/移动端（需 Chromium）
 node tests/e2e-test.mjs                  # 原有公司内网版回归
 node tests/browser-check.mjs             # 原有真实浏览器验收（需 Chromium）
@@ -208,9 +252,9 @@ $ErrorActionPreference='Stop'; $fp='<证书指纹>'; $url='<install.ps1>'; ... D
 
 | 身份 | 来源 | 能做什么 | 头像/名字 |
 |---|---|---|---|
-| `device:xxx` | 装了 agent 的电脑，打开网页**自动管理员** | 跨设备读写、管理 Token/Skill；**本机可随时自选执行权限** | 安装时生成「打盹的水獭」+ emoji 头像 |
+| `device:xxx` | 装了 agent 的电脑，打开网页免登 | 本机数据读写传 + 申请 AI/CLI 凭证；**本机可随时自选执行权限**（普通设备不再自动拿 admin） | 安装时生成「打盹的水獭」+ emoji 头像 |
 | `guest:g-xxx` | 未装 Agent 的电脑打开网页即自动获得（不注册） | 发文本/文件到任意设备（**不可读、不可下载、不可执行**） | 首次自动生成，可改名、可换头像 |
-| `token:xxx` | CLI / Skill 用的 Bearer API Token | 按 scope 调 API（`/api/tokens` 动态管理） | — |
+| `token:xxx` | CLI / AI 凭证（Bearer） | 按 scope 调 API；**可绑定到某台设备**并带到期时间（= 人坐在那台机器前），但永不含 `admin` | — |
 
 - **免登录 + 自动管理员**：同机 agent 在 `127.0.0.1:8137+` 提供 `{deviceId, webLoginKey}` 自证，页面据此换会话（NAT 免疫），
   固定授予 `read,transfer,exec`（设计 08 权限纠偏：普通设备不再默认 admin）——**本机连服即本机主人**，
@@ -230,8 +274,8 @@ $ErrorActionPreference='Stop'; $fp='<证书指纹>'; $url='<install.ps1>'; ... D
 
 用户名/密码/恢复码/邀请码/注册/「退出」按钮等账号体系已**彻底移除**（设计 07）：
 
-- **保留三种主体**：`device-login`（本机 Agent 自证，自动管理员）、`guest`（未装 Agent 默认访客）、
-  `Bearer API Token`（CLI/Skill 通道，`/api/tokens` 动态管理）。
+- **保留三种主体**：`device-login`（本机 Agent 自证）、`guest`（未装 Agent 默认访客）、
+  `Bearer API Token`（CLI/AI 凭证，可绑定设备 + 带到期时间，`/api/tokens/requests` 申请审批流）。
 - **已移除路由**：`/api/auth/login|register|reset|password|users|invite|logout|policy`（返回 404）；
   `server/scripts/passwd.js` 已删除。
 - **旧配置兼容**：`config.json` 里残留的 `users`/`admin` 字段启动时直接忽略，不报错、不迁移。
@@ -248,11 +292,22 @@ $ErrorActionPreference='Stop'; $fp='<证书指纹>'; $url='<install.ps1>'; ... D
 
 ### API Token 动态管理 + Skill 一键分发
 
+**2026-12-09 改版：凭证不是管理员特权，是申请-审批的结果。** 任何一台已加入的设备都能申请 AI/CLI 凭证，
+主人批一次即签发（绑定该设备 + 带到期时间），批完就能用；网页抽屉与 CLI 都能发起。
+
 | 端点 | 说明 |
 |---|---|
-| `GET/POST /api/tokens`、`DELETE /api/tokens/:name` | admin 会话管理 Token（只回显元信息，明文仅创建时返回一次；写入 `config.json` 热生效） |
-| `POST /api/skills/provision` | 生成 Token + 15 分钟有效的 Skill 安装会话，返回 `psOneLiner` / `shOneLiner` / `zipDownloadUrl` |
+| `POST /api/tokens/requests` | **任何有设备身份的会话**都能申请 `{scopes, days, reason}` → `{requestId, code6, pollSecret}` |
+| `GET /api/tokens/self` | 自己名下凭证 + 待审批申请（非主人也能看自己的） |
+| `GET /api/tokens/requests/pending`・`POST …/:id/decide` | Owner 待审批 / 批或拒（申请人自批 → `E_SELF_APPROVE`） |
+| `GET /api/tokens/requests/:id/status?secret=` | 申请方轮询；获批时明文 + 一键安装载荷**只交付一次** |
+| `GET/POST /api/tokens`、`DELETE /api/tokens/:name` | Owner 台账 / 手工签发（兼容旧流程）/ 吊销（绑定设备也能吊销自己那张） |
+| `POST /api/skills/provision` | 同 `POST /api/tokens`（语义别名） |
 | `GET /skill-setup/:token/install.ps1` `.sh` `/raw/:file` `/package.zip` | 免登录分发（安装脚本自带证书指纹固定校验，**不使用** `-EncodedCommand`） |
+
+agent 侧一句话跑通：`ll.mjs token request --reason \"...\" --wait` —— 获批后**自动写入** `~/.locallink/config.json`，
+不再需要人复制粘贴安装命令；凭证到期/被吊销时 CLI 自动降级为本机设备身份继续跑并提示重新申请。
+审批类操作（批申请/签发/吊销）永远留在人手里，审批流签不出带 `admin` 的凭证。
 
 Skill 安装到 `~/.agents/skills/locallink`，并同步到 `~/.codex/skills` 与 `~/.claude/skills`（Windows 用 Junction，
 Unix 用 symlink）；凭证写入 `~/.locallink/config.json`（600）。
@@ -262,7 +317,7 @@ Unix 用 symlink）；凭证写入 `~/.locallink/config.json`（600）。
 ```text
 skills/locallink/
 ├── SKILL.md              # 给本地 Agent 的指令集、红线与典型工作流
-├── scripts/ll.mjs        # 零依赖 CLI（doctor/devices/send-text/get-text/ls/push/pull/exec）
+├── scripts/ll.mjs        # 零依赖 CLI（doctor/devices/收发文件/exec/wake/label/transfers/storage/guests/pair/grant/token）
 └── references/api.md     # 端点、错误码、证书固定校验说明
 ```
 
@@ -277,7 +332,7 @@ web/
 ├── store.js               # 统一状态（devices/messages/transfers/loopbackDeviceId/viewMode）
 └── components/
     ├── ui.js              # escapeHtml / toast / segmentedTabs / copyButton 等原子件
-    ├── installGuide.js    # 右侧 AI Skill 安装引导（三步：凭证 → 安装命令 → 示例提问）
+    ├── installGuide.js    # 右侧 AI / CLI 抽屉（设备：申请凭证 → 等待 → 安装命令；主人：待审批 + 台账）
     ├── execCard.js        # Codex/AGY 风格命令卡片（折叠、复制命令、复制输出、重跑）
     ├── fileCard.js        # 文件气泡 / 传输记录行
     └── dropZone.js        # 整区拖拽 + Ctrl+V 粘贴发文件
@@ -285,7 +340,7 @@ web/
 
 - 左侧设备栏：自动识别「本机」（仅 `127.0.0.1` Agent 自证）并置顶标注「本机」，无手动认领；未读红点 + 最新消息摘要。
 - 中央工作区：`💬 聊天视图 | 📋 列表视图` 共享同一状态；聊天底部统一输入栏 `文本 | PS | CMD`。
-- 右侧可折叠侧栏：生成 Token、复制一行安装命令、下载 ZIP、按当前设备生成可复制的提问示例。
+- 右侧可折叠侧栏：设备视角「申请凭证 → 等审批 → 拿到安装命令」；主人视角额外有「待审批 + 凭证台账（可吊销）」。
 
 ## 一键本地演示（脱离内网看原型）
 

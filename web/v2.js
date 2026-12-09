@@ -926,9 +926,15 @@ export function netDisplay(origin) {
 }
 
 /**
- * 本机 agent 自报的「已加入设备网」（按 origin 去重）。
- * 唯一依据是 127.0.0.1 自证服务里的 { profile, baseUrl }：每加入一个网就多一个 profile。
- * 没跑 Agent / Agent 老到不报 baseUrl → 返回空数组（没有成员证据，入口就不显示，绝不编）。
+ * 本机「已加入设备网」清单（按 origin 去重）。两类证据合起来算：
+ *
+ *   1. 本机 Agent 自报 { profile, baseUrl }（新 agent 支持；每加入一个网就多一条）；
+ *   2. **当前页面已经用本机设备身份登录**（loopback 自证成功的 deviceId）。
+ *      这条是 2026-12-09 补的：老 agent 不自报 profile/baseUrl，只看第 1 条就永远只有一个网，
+ *      于是另一边上只出现一个“跳转按钮”，下拉框永远不出现。
+ *      用本机设备身份登录成功，本身就是「这台机器加入了这个网」的铁证，不是猜。
+ *
+ * 两条都没有（没跑 Agent / 只是访客）→ 不编，入口隐藏。
  */
 export function joinedNets() {
   const agents = Array.isArray(store.state.localAgents) ? store.state.localAgents : [];
@@ -943,7 +949,20 @@ export function joinedNets() {
     if (a.identityPort && !prev.ports.includes(a.identityPort)) prev.ports.push(a.identityPort);
     map.set(origin, prev);
   }
+
   const live = normalizeOrigin(location.origin);
+  const loopbackId = store.state.loopbackDeviceId || '';
+  const hasLive = [...map.keys()].some((o) => sameNetOrigin(o, live));
+  if (live && loopbackId && !hasLive) {
+    const me = store.state.agentIdentity || {};
+    map.set(live, {
+      origin: live,
+      profiles: me.profile ? [String(me.profile)] : [],
+      deviceIds: [loopbackId],
+      ports: me.identityPort ? [me.identityPort] : [],
+    });
+  }
+
   return [...map.values()].sort((a, b) =>
     sameNetOrigin(a.origin, live) ? -1 : sameNetOrigin(b.origin, live) ? 1 : a.origin.localeCompare(b.origin)
   );
@@ -1032,9 +1051,10 @@ function renderMobileEnvSelect() {
 
 /**
  * 设备网入口（两种模式共用）：只列本机「真加入过」的网。
- *  - 除了当前页没别的网 → 隐藏（不预置、不猜、不读 config.cloudOrigin）；
- *  - 内网页 / 只加入过一个别的网 → 纯跳转按钮（不读写数据）；
- *  - 个人页且加入过多个网 → 下拉框（可切到本机只读缓存）+ 改名。
+ *  - 成员资格只看本机 Agent 自报（不预置、不猜、不读 config.cloudOrigin）；
+ *  - 本机加入过 >1 个网 → 一视同仁出下拉（内网页与公网页同款，2026-12-09 改）；
+ *  - 选中别的网 = 直接打开那个网址（跨 origin 读不到对方 localStorage，页内假切已废弃）；
+ *  - 只加入当前这一个网 → 整块隐藏。
  */
 function mountEnvBox() {
   const host = $('v2-env-switch');
@@ -1056,41 +1076,36 @@ function mountEnvBox() {
       return;
     }
 
-    if (!isPersonal() || nets.length < 2) {
-      for (const net of others) {
-        const { icon, label } = netDisplay(net.origin);
-        host.append(
-          el('button', {
-            class: 'env-cloud-jump',
-            type: 'button',
-            title: `打开 ${net.origin}（本机已加入这个设备网${net.profiles.length ? '：' + net.profiles.join(' / ') : ''}）`,
-            text: `${icon} 去 ${label} ↗`,
-            onclick: () => {
-              window.location.href = net.origin;
-            },
-          })
-        );
-      }
+    // 只加入过 1 个别的网：一个跳转按钮就够（下拉只有一项没有意义）
+    if (nets.length === 1) {
+      const net = others[0];
+      const { icon, label } = netDisplay(net.origin);
+      host.append(
+        el('button', {
+          class: 'env-cloud-jump',
+          type: 'button',
+          title: `打开 ${net.origin}（本机已加入这个设备网${net.profiles.length ? '：' + net.profiles.join(' / ') : ''}）`,
+          text: `${icon} 去 ${label} ↗`,
+          onclick: () => {
+            window.location.href = net.origin;
+          },
+        })
+      );
       host.classList.remove('hidden');
       renderMobileEnvSelect();
       return;
     }
 
-    const current = env || live;
-    const select = el('select', { class: 'env-select', title: '切换设备网（只列本机真加入过的网）' });
+    const current = live;
+    const select = el('select', { class: 'env-select', title: '切换设备网（只列本机真加入过的网，选中即打开该网址）' });
     for (const net of nets) {
       const { icon, label } = netDisplay(net.origin);
       const opt = el('option', { value: net.origin, text: `${icon} ${label}` });
       if (sameNetOrigin(net.origin, current)) opt.selected = true;
       select.append(opt);
     }
-    select.onchange = () => setEnv(select.value);
-    const isLive = current === live;
-    const cache = isLive ? null : readEnvCache(current);
-    const dot = el('span', {
-      class: `dot ${isLive ? 'dot-green' : cache ? 'dot-amber' : 'dot-gray'}`,
-      title: isLive ? '实时连接' : cache ? '本机只读缓存' : '无缓存',
-    });
+    select.onchange = () => goNet(select.value);
+    const dot = el('span', { class: 'dot dot-green', title: '实时连接' });
     const editBtn = el('button', {
       class: 'env-edit',
       type: 'button',
@@ -1119,10 +1134,19 @@ function mountEnvBox() {
   }
 
   const live = normalizeOrigin(location.origin);
-  const saved = localStorage.getItem(LS_ENV) || '';
-  const joined = joinedNets().map((n) => n.origin);
-  setEnv(joined.includes(saved) ? saved : live, { silent: true });
+  setEnv(live, { silent: true });
   render();
+}
+
+/** 选中别的设备网 = 直接打开那个网址：跨 origin 读不到对方数据，页内假切已废弃 */
+function goNet(origin) {
+  const target = normalizeOrigin(origin);
+  const live = normalizeOrigin(location.origin);
+  if (!target || sameNetOrigin(target, live)) {
+    setEnv(live);
+    return;
+  }
+  window.location.href = target;
 }
 
 function readEnvCache(id) {
@@ -1226,6 +1250,7 @@ const scopeNames = (scopes) => (scopes || []).map((s) => GRANT_SCOPE_NAMES[s] ||
 
 let pendingRequests = [];
 let grantReqs = [];
+let tokenReqs = [];
 let pendingPollTimer = null;
 
 async function refreshPending({ quiet = true } = {}) {
@@ -1248,6 +1273,15 @@ async function refreshPending({ quiet = true } = {}) {
       .catch(() => {
         grantReqs = [];
       }),
+    // CLI/AI 凭证申请：与上面两类待办合并展示（同一屏两三个“批 / 不批”按钮）
+    ctx
+      .api('/api/tokens/requests/pending')
+      .then((res) => {
+        tokenReqs = res?.requests || [];
+      })
+      .catch(() => {
+        tokenReqs = [];
+      }),
   ];
   await Promise.allSettled(jobs);
   renderApprovalUi();
@@ -1255,7 +1289,7 @@ async function refreshPending({ quiet = true } = {}) {
 
 function renderApprovalUi() {
   const strip = $('v2-approval-strip');
-  const total = pendingRequests.length + grantReqs.length;
+  const total = pendingRequests.length + grantReqs.length + tokenReqs.length;
   const badge = $('v2-approval-badge');
   const bell = $('v2-approval-bell');
   bell?.classList.toggle('hidden', !isApprover());
@@ -1303,7 +1337,7 @@ async function decide(req, action) {
   }
 }
 
-/** 手机端审批 Tab 内容：新设备敲门 + 操作授权申请两类待办合并（§15.9） */
+/** 手机端审批 Tab 内容：新设备敲门 + 操作授权申请 + CLI/AI 凭证申请三类待办合并（§15.9） */
 function renderMobileApprovals() {
   const gbox = $('v2-grant-approve-list');
   const box = $('v2-approve-list');  if (gbox) {
@@ -1323,13 +1357,28 @@ function renderMobileApprovals() {
       );
       gbox.append(card);
     }
+    if (tokenReqs.length) {
+      gbox.append(el('div', { class: 'muted small-text', style: 'padding:8px 12px 8px;', text: '🤖 AI / CLI 凭证申请' }));
+    }
+    for (const req of tokenReqs) {
+      const card = el('div', { class: 'approve-card' });
+      card.append(
+        el('div', { class: 'approve-card-title', text: `${req.deviceLabel} 申请 AI/CLI` }),
+        el('div', { class: 'approve-card-sub', text: `${scopeNames(req.scopes)} · ${req.days} 天${req.reason ? ` · ${req.reason}` : ''}` }),
+        el('div', { class: 'approve-card-code mono-text', text: formatCode(req.code6) }),
+        el('div', { class: 'approve-card-actions' },
+          el('button', { class: 'btn btn-danger-soft', text: '❌ 拒绝', onclick: () => decideTokenReq(req, 'reject') }),
+          el('button', { class: 'btn btn-success', text: '✅ 批准', onclick: () => decideTokenReq(req, 'approve') }))
+      );
+      gbox.append(card);
+    }
   }
   if (!box) return;
   box.innerHTML = '';
-  if (!pendingRequests.length && !grantReqs.length) {
+  if (!pendingRequests.length && !grantReqs.length && !tokenReqs.length) {
     box.append(
       el('div', { class: 'muted small-text pad', text: '没有待审批的新设备' }),
-      el('div', { class: 'muted small-text', style: 'padding:0 12px 12px;', text: '新设备在门禁页点「申请加入」、或 Agent 发起操作授权申请后，会实时出现在这里，顶栏 🔔 也会亮红点。' })
+      el('div', { class: 'muted small-text', style: 'padding:0 12px 12px;', text: '新设备在门禁页点「申请加入」、Agent 发起操作授权、或某台机器申请 AI/CLI 凭证后，会实时出现在这里，顶栏 🔔 也会亮红点。' })
     );
     return;
   }
@@ -1365,6 +1414,30 @@ async function decideGrantReq(req, action) {
     ctx.toast(action === 'approve' ? `已批准「${req.granteeLabel} → ${req.targetLabel}」的授权（${req.days} 天）` : `已拒绝「${req.granteeLabel}」的授权申请`, 'info');
   } catch (err) {
     ctx.toast(friendlyError(action === 'approve' ? '批准授权' : '拒绝授权', err), 'error');
+  }
+  refreshPending();
+}
+
+/** CLI/AI 凭证申请的批 / 不批（批准后自动签发绑定该设备的凭证） */
+async function decideTokenReq(req, action) {
+  let note = '';
+  if (action === 'reject') {
+    note = (window.prompt(`拒绝「${req.deviceLabel}」的 AI/CLI 凭证申请，理由（必填，对方能看到）：`) || '').trim();
+    if (!note) return;
+  }
+  try {
+    await ctx.api(`/api/tokens/requests/${encodeURIComponent(req.requestId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(action === 'approve' ? { action, days: req.days } : { action, note }),
+    });
+    ctx.toast(
+      action === 'approve'
+        ? `已批准「${req.deviceLabel}」的 AI/CLI 凭证（${req.days} 天），对方会自动拿到安装命令`
+        : `已拒绝「${req.deviceLabel}」的凭证申请`,
+      'info'
+    );
+  } catch (err) {
+    ctx.toast(friendlyError(action === 'approve' ? '批准凭证' : '拒绝凭证', err), 'error');
   }
   refreshPending();
 }
@@ -1609,6 +1682,11 @@ document.addEventListener('locallink:grants', () => {
   if (isApprover()) refreshPending();
 });
 
+// CLI/AI 凭证申请事件：同一待办列表实时刷新
+document.addEventListener('locallink:tokens', () => {
+  if (isApprover()) refreshPending();
+});
+
 // ================================================================ 移动端（P6）
 
 function mountMobileNav() {
@@ -1680,7 +1758,7 @@ function mountMobileNav() {
   }
   const envSel = $('v2-mobile-env');
   if (envSel) {
-    envSel.addEventListener('change', () => setEnv(envSel.value));
+    envSel.addEventListener('change', () => goNet(envSel.value));
     store.on('devices', () => {
       envSel.value = currentEnv() || normalizeOrigin(location.origin);
     });

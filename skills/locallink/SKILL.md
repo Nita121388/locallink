@@ -35,10 +35,58 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 | 我现在是什么身份 | `ll.mjs whoami` |
 | 申请操作别人的设备 | `ll.mjs grant request <设备> --scopes exec --days 3 --reason "为什么要用" --wait` |
 | 看我的授权 / 待审批 | `ll.mjs grant list` |
+| **申请 AI/CLI 凭证**（任何设备都能申请） | `ll.mjs token request --reason "我要做什么" --days 30 --wait` |
+| 看我的凭证 / 待审批 | `ll.mjs token list` |
+| 吊销自己那张凭证 | `ll.mjs token revoke <name>` |
+| 主人审批凭证申请 | `ll.mjs token pending` / `approve <id> --days N` / `deny <id> --note "..."` |
+| 主人全局凭证台账 / 直接签发 | `ll.mjs token list --all` / `ll.mjs token issue --name ci-x --scopes read,transfer` |
+| 个人模式以主人身份登录（审批类命令需要） | `ll.mjs login --master --passphrase "主口令"` / `login --logout` |
+| 唤醒休眠设备 | `ll.mjs wake <设备> [--wait 15000]` |
+| 设备改名 / 换头像 | `ll.mjs label <设备> '新名字'` / `label <设备> --random` / `avatar <设备> --emoji 🐱` |
+| 传输记录 / 取消传输 | `ll.mjs transfers` / `transfers cancel <transferId>` |
+| 存储占用 / 清理 | `ll.mjs storage` / `storage <设备>` / `storage cleanup --yes` / `storage clean <设备> --scope guests --yes` |
+| 访客名录 / 拉黑 / 隔离区文件 | `ll.mjs guests <设备>` / `guests <设备> block <guestId>` / `guests <设备> files` / `guests <设备> accept <guestId> <文件名>` |
+| 删单条消息 / 清空记录 | `ll.mjs history <设备> --delete <msgId>` / `history <设备> --clear --yes` |
+| 取回消息附件（服务端暂存） | `ll.mjs pull <设备> --msg <msgId> [本地目录]` |
+| 新设备敲门审批（个人模式） | `ll.mjs pair` / `pair approve <requestId>` / `pair deny <requestId> --note "理由"` |
+| 生成带 Agent 的安装包链接 | `ll.mjs device install --label 新电脑`（15 分钟有效的一行命令 / zip） |
+| 手机扫码入网（个人模式） | `ll.mjs pair qr --label 手机` |
+| 设备移除 / 接单状态 / 会话参与者 | `ll.mjs device rm <设备> --yes` / `device presence <设备> available` / `device participants <设备>` |
+
+### 危险动作要 `--yes`
+
+清理、卸载、移除设备、清空记录默认**只解释不执行**，会打印可直接复制重跑的命令；看到 `E_USAGE` 不是参数错，是缺确认。
+
+### 人类专有，CLI 不提供
+
+| 操作 | 原因 |
+|---|---|
+| 浏览器主口令登录页、访客身份、断开连接 | 浏览器特有能力 |
+| 连带删除被控机本地文件（`deleteLocal`） | 只有浏览器管理员会话可做 |
+| 自己批准自己的申请 | 服务端直接拒 `E_SELF_APPROVE` |
+| 「允许远程」只能本机自己开 | 管理员和 CLI 只能替它关 |
 
 `<设备>` 可以写 deviceId，也可以写 label（如 `cloudcone`、`DESKTOP-S09MO6O`，唯一模糊匹配生效）。
 
-## 遇到「没有权限」时（设备授权）
+## 遇到「没有权限」时
+
+### A. 根本能用不了 AI/CLI（没有凭证）
+
+凭证**不是管理员特权**：任何一台已加入的设备都能申请，主人批一次就能用，中间不需要人复制粘贴任何东西。
+
+```bash
+ll.mjs token request --reason "agent 要抓日志/跑回归" --days 30 --wait
+```
+
+- 退出码 `0`：已获批，且**凭证已自动写入本机配置**，直接重跑原命令即可；
+- 退出码 `2`：已提交、等人批（把打印的校验码和理由转告用户，手机网页也能批）；
+- 退出码 `3`：被拒（带理由）——**不要立即重提**，先问用户；
+- 退出码 `4`：超时未批——稍后用 `ll.mjs token wait` 继续等。
+
+凭证自带到期时间，到期/被吊销后 CLI 会自动降级为本机设备身份继续跑，并提示重新申请（不会硬崩）。
+审批类操作（批别人的申请、签发、吊销）**永远拿不到**：不要尝试用凭证去批申请或签发新凭证。
+
+### B. 操作「别人的」设备（需要设备授权）
 
 操作**别人的**设备（读文件 / 下载 / 删除 / 唤醒 / 执行）需要一条**设备授权**：由人批准，N 天有效，可随时吊销。
 命令返回 `E_NO_GRANT` / `E_EXPIRED` / `E_REVOKED` 时，按顺序做：
@@ -150,7 +198,7 @@ ll.mjs exec LAB-PC-01 'hostname & whoami & echo --- & ipconfig | findstr IPv4' -
 | code | 含义 | 处理 |
 |---|---|---|
 | `E_TLS_PIN` | 服务端证书指纹不匹配 | 立即停止，报告用户（可能换证或中间人） |
-| `E_AUTH` | Token 无效/过期 | 回网页右侧「AI Skill 安装引导」重新生成 |
+| `E_AUTH` | 凭证无效 | 先跑 `ll.mjs token request --reason "..." --wait` 申请（不要找管理员手工发） |
 | `E_DENY` | 执行器未开启 / 路径越界 | 如实报告，不绕过 |
 | `E_OFFLINE` | 设备离线 | 报告并提示用户检查被控机电源/网络/服务 |
 | `E_TIMEOUT` | 设备或传输超时 | 报告；必要时调大 `--timeout` 重试一次 |

@@ -85,6 +85,14 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\agent\build.ps1
 
+      - name: 服务端契约验收（设备授权 / CLI-AI 凭证申请 / CLI 运维命令）
+        shell: pwsh
+        run: |
+          node .\tests\grants-e2e-test.mjs
+          node .\tests\token-request-test.mjs
+          node .\tests\token-cli-test.mjs
+          node .\tests\cli-ops-test.mjs
+
       - name: 端到端联调（20 项）
         shell: pwsh
         env:

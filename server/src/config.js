@@ -66,6 +66,15 @@ export function loadConfig(configPathArg) {
       // 是否连 exec 也要求授权。默认 false —— 现状的闸门是目标机 presence，改变它会破坏「目标机自己开门」
       execRequiresGrant: raw.grantPolicy?.execRequiresGrant === true,
     },
+    // CLI/AI 凭证申请（设计 2026-12-09：任何设备可申请，人审批后使用）
+    // 缺省值即可跑：旧 config.json 不写这项也不影响行为
+    tokenPolicy: {
+      defaultDays: Number(raw.tokenPolicy?.defaultDays || 30),
+      maxDays: Number(raw.tokenPolicy?.maxDays || 90),
+      requestTtlSec: Number(raw.tokenPolicy?.requestTtlSec || 3600),
+      rejectCooldownSec:
+        Number(raw.tokenPolicy?.rejectCooldownSec) >= 0 ? Number(raw.tokenPolicy.rejectCooldownSec) : 600,
+    },
     // 去账号化（设计 07）：账号体系已移除；旧 config.json 残留的 users/admin 字段直接忽略
     users: [],
     auth: raw.auth && typeof raw.auth === 'object' ? raw.auth : {},

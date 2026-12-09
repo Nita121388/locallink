@@ -18,7 +18,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const DEFAULT_CONFIG = path.join(os.homedir(), '.locallink', 'config.json');
 
 // ---------------------------------------------------------------- 参数解析
@@ -54,10 +54,34 @@ function parseArgv(argv) {
     else if (a === '--note') flags.note = argv[++i];
     else if (a === '--secret') flags.secret = argv[++i];
     else if (a === '--device-token') flags.deviceToken = argv[++i];
+    else if (a === '--title') flags.title = argv[++i];
+    else if (a === '--msg' || a === '--msg-id') flags.msg = argv[++i];
+    else if (a === '--delete') flags.deleteMsg = argv[++i];
+    else if (a === '--delete-local') flags.deleteLocal = true;
+    else if (a === '--clear') flags.clear = true;
+    else if (a === '--guest-files') flags.guestFiles = true;
+    else if (a === '--inbox-files') flags.inboxFiles = true;
+    else if (a === '--random') flags.random = true;
+    else if (a === '--emoji') flags.emoji = argv[++i];
+    else if (a === '--mode') flags.mode = argv[++i];
+    else if (a === '--ttl') flags.ttl = Number(argv[++i]);
+    else if (a === '--scope') flags.scope = argv[++i];
+    else if (a === '--name') flags.name = argv[++i];
+    else if (a === '--kind') flags.kind = argv[++i];
+    else if (a === '--idle') flags.idle = true;
+    else if (a === '--no-compact') flags.noCompact = true;
+    else if (a === '--refresh') flags.refresh = true;
+    else if (a === '--all') flags.all = true;
+    else if (a === '--master') flags.master = true;
+    else if (a === '--agentless') flags.agentless = true;
+    else if (a === '--passphrase') flags.passphrase = argv[++i];
+    else if (a === '--logout') flags.logout = true;
+    else if (a === '--yes' || a === '-y') flags.yes = true;
     else if (a === '--workdir' || a === '--cwd') flags.workDir = argv[++i];
     else if (a === '--pattern' || a === '-p') flags.pattern = argv[++i];
     else if (a === '--limit') flags.limit = Number(argv[++i]);
     else if (a === '--device' || a === '-d') flags.device = argv[++i];
+    else if (a === '--label') flags.label = argv[++i];
     else if (a === '--help' || a === '-h') flags.help = true;
     else if (a === '--version' || a === '-v') flags.version = true;
     else if (a.startsWith('--')) throw new CliError(`未知参数: ${a}`, 'E_USAGE');
@@ -99,6 +123,8 @@ function normalizeProfile(name, raw) {
     connectPolicy: String(p.connectPolicy || 'always'),
     cacheDir: expandHome(p.cacheDir || path.join(os.homedir(), '.locallink', 'cache', name)),
     inboxDir: expandHome(p.inboxDir || path.join(os.homedir(), 'locallink', 'inbox', name)),
+    // 主人会话 Cookie（login --master 写入；仅本机 0600 文件，不写进任何日志）
+    session: p.session && typeof p.session === 'object' ? p.session : null,
   };
 }
 
@@ -108,7 +134,8 @@ function loadClientConfig(explicitPath) {
     throw new CliError(
       [
         `未找到 LocalLink 配置文件: ${cfgPath}`,
-        '请在浏览器打开 LocalLink 网页，右侧「AI 工具」里生成 Token 并执行一键安装（会自动写入多环境配置）。',
+        '请在浏览器打开 LocalLink 网页 → 右侧「🤖 AI / CLI 工具」→ 申请凭证并执行一键安装，',
+        '或在本机先跑 ll.mjs token request --reason "..." --wait（需要这台机器已有设备身份）。',
       ].join('\n'),
       'E_NOCONFIG'
     );
@@ -244,7 +271,7 @@ async function preflightPin(profile) {
   if (res.status !== 200) throw new CliError(`健康检查失败: HTTP ${res.status}`, 'E_HEALTH');
 }
 
-async function api(profile, method, pathname, { headers, body, timeoutMs } = {}) {
+async function api(profile, method, pathname, { headers, body, timeoutMs, _retried = false } = {}) {
   await preflightPin(profile);
   if (!profile.token && !localSessions.has(profile.name)) {
     await ensureLocalSession(profile);
@@ -259,9 +286,22 @@ async function api(profile, method, pathname, { headers, body, timeoutMs } = {})
     throw new CliError(`响应不是 JSON（HTTP ${res.status}）: ${res.body.toString('utf8').slice(0, 200)}`, 'E_PROTOCOL');
   }
   if (!res.json.ok) {
+    // 凭证到期/被吊销：自动降级为设备身份重试一次，并告诉用户怎么恢复
+    if (!_retried && profile.token && ['E_EXPIRED', 'E_REVOKED'].includes(res.json.code)) {
+      process.stderr.write(
+        `\u26a0\ufe0f  本机 CLI 凭证已${res.json.code === 'E_EXPIRED' ? '到期' : '被吊销'}，本次改用设备身份继续；\n` +
+          `   要恢复完整能力：ll.mjs token request --reason "..." --wait\n`
+      );
+      profile.token = '';
+      return api(profile, method, pathname, { headers, body, timeoutMs, _retried: true });
+    }
     const err = new CliError(res.json.msg || `HTTP ${res.status}`, res.json.code || 'E_API');
     // E_NO_GRANT 带 hint：让上层 agent 能直接拼出可执行的申请命令（自愈，但不自动执行）
     err.hint = res.json.hint || null;
+    // 主人会话过期：说清楚怎么恢复，别让人以为权限没了
+    if (res.json.code === 'E_AUTH' && profile.session && !profile.token) {
+      process.stderr.write('⚠️  本机保存的主人会话已失效，重跑 ll.mjs login --master 重新登录\n');
+    }
     throw err;
   }
   return res.json;
@@ -381,7 +421,7 @@ async function ensureLocalSession(profile) {
         // 同 IP 连续验证失败会被限流：直接把话说清楚，别让用户猜
         throw new CliError(
           '本机 Agent 自证被限流（同 IP 尝试次数过多，约 3 分钟后自动解除）。\n' +
-          '可稍后重试，或改用浏览器生成的 API Token（右侧「AI 工具」→ 生成）。',
+          '可稍后重试，或在网页右侧「AI / CLI 工具」里申请凭证。',
           'E_LIMIT'
         );
       }
@@ -759,13 +799,36 @@ const HELP = `LocalLink CLI v${VERSION}
 命令:
   doctor                                 自检：配置/证书指纹/Token 权限/全部环境健康
   devices                                聚合列出所有环境的设备（含 online / status / profile）
-  send-text <dev> <文本|@文件>            发送文本到设备收件箱
+  send-text <dev> <文本|@文件> [--title "标题"]  发送文本到设备收件箱
   get-text <dev>                         读取收件箱最新文本
   ls <dev> [路径] [-p *.log]             列举白名单目录
   push <dev> <本地文件> [目标路径] [--overwrite|--rename]   上传（SSE 等待落盘）
   pull <dev> <远端路径> [本地目录]       下载并校验 sha256
+  pull <dev> --msg <msgId> [本地目录]    取回消息附件（服务端暂存的手机上传/离线文件）
   exec <dev> <脚本|@文件> [--shell bash|zsh|ps|cmd] [--timeout ms]
   history <dev> [--offline]              查看历史消息（--offline 只读本机缓存，绝不上传）
+  history <dev> --delete <msgId> [--delete-local]   删单条消息（默认保留被控机文件）
+  history <dev> --clear [--guest-files] [--inbox-files] --yes   清空记录（管理员）
+
+设备运维:
+  wake <dev> [--wait ms]                 发送唤醒包并等待上线（默认等 15s）
+  label <dev> <新名字>                   设备改名
+  label <dev> --random                   随机换一个名字
+  avatar <dev> [--emoji 🐱]              换 Emoji 头像（不带 --emoji 则随机）
+  transfers [list]                       传输记录（含进度与失败原因）
+  transfers cancel <transferId>          取消进行中的传输
+  storage                                服务端存储总占用（管理员）
+  storage cleanup [--idle] [--no-compact] --yes   释放空闲暂存 / 压缩消息库
+  storage <dev>                          单台设备的服务端+本机占用
+  storage clean <dev> --scope guests|inbox --yes  清被控机本地目录（管理员）
+  guests <dev> [list]                    来访者名录 + 拉黑状态
+  guests <dev> files                     访客隔离区待收文件
+  guests <dev> accept|reject <guestId> <文件名>   接受/拒绝访客文件
+  guests <dev> block|unblock <guestId>    拉黑/解除拉黑访客
+  device rm <dev> --yes                  移除设备记录（连带清授权）
+  device presence <dev> <paused|receive-only|available> [--ttl 分钟]   接单状态
+  device lifecycle <pause|resume|uninstall> <dev> [--yes]   本机组件生命周期
+  device participants <dev>              会话参与者名录
 
 设备授权（操作别人的设备要先申请，人批准后 N 天有效）:
   grant request <dev...> --reason "..."  申请（可一次多台）[--scopes read,transfer,exec] [--days 3] [--wait]
@@ -775,12 +838,33 @@ const HELP = `LocalLink CLI v${VERSION}
   grant pending / approve / deny         管理员：待审批 / 批准 --days N / 拒绝 --note "理由"
   whoami                                 当前身份 + 授权概况
   login --device <id> --device-token <t> 为没有 Agent 的机器绑定设备身份
-  device provision --agentless --device <名字>   管理员：签发无代理设备身份
+  login --master --passphrase "主口令"   个人模式：以主人身份登录（审批/签发/全局台账类命令需要）
+  login --logout                         登出并删除本机保存的主人会话 Cookie
+  device provision --agentless --device <名字>   管理员：签发无代理设备身份（只给身份，不装程序）
+  device install [--label 名字]          管理员：生成带 Agent 的安装包链接（15 分钟有效）
   device rotate <deviceId>               管理员：轮换设备令牌（旧令牌与旧会话立即失效）
+
+AI / CLI 凭证（任何设备都能申请；主人批了就能用）:
+  token request --reason "..."           申请凭证 [--scopes read,transfer,exec] [--days 30] [--wait]
+                                         获批后自动写入本机配置，直接就能用；不再需要找管理员要 Token
+  token wait [requestId]                 等待审批结果（默认最多 600 秒）
+  token list                             我这台设备名下的凭证 + 待审批申请
+  token revoke <name>                    吊销自己设备名下的凭证
+  token list --all                       主人：全局凭证台账（含别人设备名下）
+  token issue [--name <名字>] [--scopes ...] [--device <dev>]   主人：直接签发（不经审批）
+  token pending / approve / deny         主人：待审批 / 批准 --days N / 拒绝 --note "理由"
+
+新设备入网审批（个人模式）:
+  pair [pending]                         待审批的新设备敲门
+  pair qr [--label 手机]                 生成 5 分钟一次性手机扫码凭证
+  pair approve <requestId> [--kind mobile|desktop]    批准加入
+  pair deny <requestId> --note "理由"    拒绝申请
 
 多环境参数:
   --profile <name>  指定环境（work / personal）；未指定时按设备名自动路由
   --wait <ms>       休眠设备唤醒后等待上线时长（默认 15000）
+  --ttl <分钟>      presence 限时（0=常驻）
+  --yes             危险动作（清理/卸载/移除/清空）需显式确认
   --config <path>   指定配置文件（默认 ~/.locallink/config.json）
   --json            机器可读输出
 `;
@@ -920,23 +1004,25 @@ async function cmdDevices(ctx) {
 async function cmdSendText(ctx) {
   const [devSpec, ...rest] = ctx.positionals;
   const text = readScriptArg(rest.join(' '));
-  if (!text) throw new CliError('用法: send-text <dev> <文本|@文件>', 'E_USAGE');
+  if (!text) throw new CliError('用法: send-text <dev> <文本|@文件> [--title "标题"]', 'E_USAGE');
   const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
   const device = await ensureAwake(ctx, hit.profile, hit.device);
+  const title = String(ctx.flags.title || '').trim();
   const res = await api(hit.profile, 'POST', `/api/devices/${device.deviceId}/text`, {
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, target: 'inbox' }),
+    body: JSON.stringify({ text, target: 'inbox', ...(title ? { title } : {}) }),
   });
   writeCacheLine(hit.profile, {
     kind: 'text',
     direction: 'outbound',
     deviceId: device.deviceId,
     deviceLabel: device.label,
+    title: title || undefined,
     text: String(text).slice(0, 8000),
     bytes: res.data?.bytes ?? Buffer.byteLength(text),
   });
   if (ctx.flags.json) {
-    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: device.label, data: res.data }, null, 2));
+    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: device.label, title: title || undefined, data: res.data }, null, 2));
   } else {
     console.log(
       `✅ 已发送到 [${hit.profile.label}] ${device.label}（${res.data?.bytes ?? Buffer.byteLength(text)} bytes，落盘 ${res.data?.savedPath || '-'}）`
@@ -1063,6 +1149,7 @@ async function cmdPush(ctx) {
 }
 
 async function cmdPull(ctx) {
+  if (ctx.flags.msg) return pullMessageAttachment(ctx);
   const [devSpec, remotePath, outDir] = ctx.positionals;
   const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
   const device = await ensureAwake(ctx, hit.profile, hit.device);
@@ -1148,6 +1235,14 @@ async function cmdHistory(ctx) {
   const offline = !!ctx.flags.offline;
   const limit = Math.min(Math.max(Number(ctx.flags.limit) || 50, 1), 500);
 
+  // 写操作（删单条 / 清空）：离线缓存只读，不做任何写
+  if (ctx.flags.clear || ctx.flags.deleteMsg) {
+    if (offline) throw new CliError('--offline 只读，不能删除记录', 'E_USAGE');
+    const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+    const code = await historyWrite(ctx, hit);
+    if (code !== null) return code;
+  }
+
   if (offline) {
     const profiles = ctx.flags.profile
       ? ctx.profiles.filter((p) => p.name === ctx.flags.profile)
@@ -1232,6 +1327,467 @@ function readScriptArg(value) {
   return value;
 }
 
+
+// ---------------------------------------------------------------- 设备运维 / 消息管理 / 审批（补齐 Web 端操作，2026-12-09）
+//
+// 目标：网页上人点得到的东西，CLI 也要有对应命令，且保持同一套权限模型（服务端说了算）。
+// 刻意不做：开启「允许远程」以外的 presence 语义、连带删被控机文件的 admin 特权、审批类人机分工。
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let x = v;
+  let i = 0;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  return `${i === 0 ? x : x.toFixed(1)} ${units[i]}`;
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  return new Date(Number(ts)).toLocaleString('zh-CN', { hour12: false });
+}
+
+/** 危险动作统一闸门：没有 --yes 只解释，不执行 */
+function requireYes(ctx, what) {
+  if (ctx.flags.yes) return;
+  throw new CliError(
+    `${what}不可逆。确认要执行就加 --yes 重跑：\n  node ll.mjs ${process.argv.slice(2).filter((a) => a !== '--yes').join(' ')} --yes`,
+    'E_USAGE'
+  );
+}
+
+/** 唤醒（WoL / 常开节点中继）：以前只有「遇到休眠设备自动唤醒」，现在可以直接敲 */
+async function cmdWake(ctx) {
+  const [devSpec] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const waitMs = Math.min(Math.max(Number(ctx.flags.wait ?? 15000) || 0, 0), 120000);
+  if (!ctx.flags.json) process.stderr.write(`⚡ 已向 ${hit.device.label} 发送唤醒包，最多等 ${Math.round(waitMs / 1000)}s 上线…\n`);
+  const res = await api(hit.profile, 'POST', `/api/devices/${hit.device.deviceId}/wake?waitMs=${waitMs}`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+    timeoutMs: waitMs + 15000,
+  });
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+    return res.online === false ? 4 : 0;
+  }
+  if (res.alreadyOnline) console.log(`✅ ${hit.device.label} 本来就在线`);
+  else if (res.online) console.log(`✅ ${hit.device.label} 已唤醒并上线（via: ${(res.via || []).join(',') || '-'}）`);
+  else if (waitMs === 0) console.log(`✅ 唤醒包已发出（via: ${(res.via || []).join(',') || '-'}），未等待上线`);
+  else console.log(`⏳ 唤醒包已发出，但 ${Math.round(waitMs / 1000)}s 内未上线（可能需要同局域网有常开节点）`);
+  return res.online === false && !res.alreadyOnline ? 4 : 0;
+}
+
+/** 设备改名（随机 / 自定义）：服务端允许「本机设备自己」或管理员 */
+async function cmdLabel(ctx) {
+  const [devSpec, ...rest] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const label = rest.join(' ').trim();
+  if (!label && !ctx.flags.random) {
+    throw new CliError('用法: label <dev> <新名字> | label <dev> --random', 'E_USAGE');
+  }
+  const res = await api(hit.profile, 'POST', `/api/devices/${hit.device.deviceId}/label`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ctx.flags.random ? { action: 'random' } : { label }),
+  });
+  if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, deviceId: res.deviceId, label: res.label }, null, 2));
+  else console.log(`✅ ${hit.device.label || hit.device.deviceId} → 「${res.label}」`);
+  return 0;
+}
+
+/** 设备 Emoji 头像（随机 / 指定） */
+async function cmdAvatar(ctx) {
+  const [devSpec, emojiArg] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const emoji = String(ctx.flags.emoji || emojiArg || '').trim();
+  const body = emoji && !ctx.flags.random ? { emoji } : { action: 'random' };
+  const res = await api(hit.profile, 'POST', `/api/devices/${hit.device.deviceId}/avatar`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, deviceId: res.deviceId, avatar: res.avatar }, null, 2));
+  else console.log(`✅ ${hit.device.label} 头像：${res.avatar?.emoji || '-'}`);
+  return 0;
+}
+
+/** 传输记录 / 取消传输（以前 push/pull 只能等到终态，取消不了） */
+async function cmdTransfers(ctx) {
+  const sub = ctx.positionals[0] || 'list';
+  if (sub === 'cancel') {
+    const transferId = ctx.positionals[1];
+    if (!transferId) throw new CliError('用法: transfers cancel <transferId>（id 见 transfers list）', 'E_USAGE');
+    const results = await probeProfiles(ctx);
+    const reachable = results.filter((r) => r.ok);
+    if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+    for (const r of reachable) {
+      try {
+        const res = await api(r.profile, 'POST', `/api/transfers/${encodeURIComponent(transferId)}/cancel`, {
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, transfer: res.transfer }, null, 2));
+        else console.log(`✅ 已取消 ${res.transfer?.filename || transferId}（${res.transfer?.status || 'canceled'}）`);
+        return 0;
+      } catch (err) {
+        if (err.code === 'E_NOFILE') continue;
+        throw err;
+      }
+    }
+    throw new CliError(`没找到这条传输：${transferId}`, 'E_NOFILE');
+  }
+  if (sub !== 'list') throw new CliError('用法: transfers [list] | transfers cancel <transferId>', 'E_USAGE');
+
+  const results = await probeProfiles(ctx);
+  const reachable = results.filter((r) => r.ok);
+  if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  const rows = [];
+  for (const r of reachable) {
+    const res = await api(r.profile, 'GET', '/api/transfers');
+    for (const t of res.transfers || []) rows.push({ ...t, profile: r.profile.name, profileLabel: r.profile.label });
+  }
+  rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, transfers: rows }, null, 2));
+    return 0;
+  }
+  if (!rows.length) {
+    console.log('（暂无传输记录）');
+    return 0;
+  }
+  const live = rows.filter((t) => ['staging', 'transferring'].includes(t.status));
+  for (const t of rows) {
+    const dir = t.direction === 'upload' ? '→ 设备' : '← 设备';
+    const pct = t.bytesTotal ? Math.floor((Math.min(t.bytesDone || 0, t.bytesTotal) / t.bytesTotal) * 100) : 0;
+    const extra = t.errorCode ? ` ${t.errorCode}:${t.errorMsg || ''}` : '';
+    console.log(
+      `[${fmtTime(t.createdAt)}] (${t.profileLabel}) ${dir} ${t.filename || '-'} ${fmtBytes(t.size)} ` +
+        `${t.status}${t.status === 'transferring' ? ` ${pct}%` : ''}${extra}\n    id=${t.transferId} path=${t.finalPath || t.destPath || t.srcPath || '-'}`
+    );
+  }
+  if (live.length) console.log(`\n${live.length} 条进行中：取消用 transfers cancel <transferId>`);
+  return 0;
+}
+
+/** 存储占用与清理（服务端 / 单台设备） */
+async function cmdStorage(ctx) {
+  const sub = ctx.positionals[0];
+
+  // storage clean <dev> --scope guests|inbox：清被控机本地目录（服务端 admin 才允许）
+  if (sub === 'clean') {
+    const scope = String(ctx.flags.scope || '').trim();
+    if (!['guests', 'inbox'].includes(scope)) throw new CliError('用法: storage clean <dev> --scope guests|inbox --yes', 'E_USAGE');
+    const hit = await resolveDeviceAny(ctx, ctx.positionals[1] || ctx.flags.device);
+    requireYes(ctx, `清理 ${hit.device.label} 本机 ${scope} 目录`);
+    const res = await api(hit.profile, 'POST', `/api/devices/${hit.device.deviceId}/storage/clean`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, scope, result: res.result }, null, 2));
+    else
+      console.log(
+        `✅ 已清理 ${hit.device.label} 的 ${scope}：删除 ${res.result?.deletedFiles || 0} 个文件，释放 ${fmtBytes(res.result?.freedBytes)}` +
+          (res.result?.skippedFiles ? `（跳过 ${res.result.skippedFiles} 个活跃临时文件）` : '')
+      );
+    return 0;
+  }
+
+  // storage cleanup：服务端释放空闲暂存 / 压缩消息库（admin）
+  if (sub === 'cleanup') {
+    requireYes(ctx, '服务端存储清理');
+    const results = await probeProfiles(ctx);
+    const reachable = results.filter((r) => r.ok);
+    if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+    for (const r of reachable) {
+      const res = await api(r.profile, 'POST', '/api/storage/cleanup', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purgeIdleStaging: true, compactMessages: !ctx.flags.idle && !ctx.flags.noCompact }),
+      });
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+      else {
+        console.log(`✅ [${r.profile.label}] 释放 ${fmtBytes(res.freedBytes)}`);
+        console.log(`   暂存：删 ${res.staging?.deletedFiles || 0} 个文件，释放 ${fmtBytes(res.staging?.freedBytes)}`);
+        console.log(`   消息库：压缩 ${fmtBytes(res.messages?.savedBytes)}`);
+      }
+      return 0;
+    }
+  }
+
+  // storage / storage server：服务端总占用（admin）
+  if (!sub || sub === 'server' || sub === 'stats') {
+    const results = await probeProfiles(ctx);
+    const reachable = results.filter((r) => r.ok);
+    if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+    for (const r of reachable) {
+      const res = await api(r.profile, 'GET', `/api/storage/stats${ctx.flags.refresh ? '?refresh=1' : ''}`);
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+        return 0;
+      }
+      console.log(`\n【${r.profile.label}】服务端存储`);
+      console.log(`  交互数据合计：${fmtBytes(res.totalInteractiveBytes)}`);
+      console.log(
+        `  暂存：${fmtBytes(res.staging?.totalBytes)}（${res.staging?.fileCount || 0} 个文件）· 可回收 ${fmtBytes(res.staging?.reclaimableBytes)}`
+      );
+      console.log(
+        `  消息附件：${fmtBytes(res.messages?.fileBytes)} · 消息 ${res.messages?.totalCount || 0} 条 · 可回收 ${fmtBytes(res.messages?.reclaimableBytes)}`
+      );
+      console.log(`  传输历史索引：${fmtBytes(res.transfersHistory?.bytes)}`);
+      if (res.disk) console.log(`  磁盘：可用 ${fmtBytes(res.disk.freeBytes)} / 共 ${fmtBytes(res.disk.totalBytes)}`);
+      return 0;
+    }
+  }
+
+  // storage <dev>：单台设备占用（服务端暂存 + 被控机本机目录）
+  const hit = await resolveDeviceAny(ctx, sub || ctx.flags.device);
+  const res = await api(hit.profile, 'GET', `/api/devices/${hit.device.deviceId}/storage`);
+  if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+  else {
+    console.log(`\n【${hit.profile.label}】${hit.device.label} 存储占用`);
+    console.log(`  服务端消息：${res.server?.messageCount || 0} 条（文本 ${res.server?.messageTextCount || 0} / 文件 ${res.server?.messageFileCount || 0} / 命令 ${res.server?.messageExecCount || 0}）· 约 ${fmtBytes(res.server?.messageBytes)}`);
+    console.log(`  服务端暂存：${fmtBytes(res.server?.stagingBytes)} · 可回收 ${fmtBytes(res.server?.stagingReclaimableBytes)}`);
+    if (res.agent?.available) {
+      console.log(`  本机收件箱：${fmtBytes(res.agent.inbox?.bytes)}（${res.agent.inbox?.files || 0} 个文件）`);
+      console.log(`  本机访客隔离：${fmtBytes(res.agent.guests?.bytes)}（${res.agent.guests?.files || 0} 个文件）`);
+      console.log(`  本机日志：${fmtBytes(res.agent.logs?.bytes)}（${res.agent.logs?.files || 0} 个文件）`);
+      console.log(`  本机合计：${fmtBytes(res.agent.totalBytes)} · 磁盘可用 ${fmtBytes(res.agent.driveFreeBytes)}`);
+    } else {
+      console.log(`  本机目录：设备离线或旧版 Agent（${res.agent?.reason || 'offline'}），只显示服务端部分`);
+    }
+  }
+  return 0;
+}
+
+/** 访客名录 / 拉黑 / 隔离区文件接受拒绝 */
+async function cmdGuests(ctx) {
+  const [devSpec, sub = 'list', a1, a2] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const deviceId = hit.device.deviceId;
+  const base = `/api/devices/${deviceId}/guests`;
+
+  if (sub === 'list') {
+    const res = await api(hit.profile, 'GET', base);
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+    else {
+      console.log(`【${hit.profile.label}】${hit.device.label} 来访者（${res.guests?.length || 0}）`);
+      for (const g of res.guests || []) {
+        console.log(`  ${g.avatar?.emoji || '🙂'} ${g.name || g.id} ${g.blocked ? '🚫 已拉黑' : ''}  id=${g.id}  最近 ${fmtTime(g.lastActiveAt)}`);
+      }
+      if (!res.guests?.length) console.log('  （还没有访客来过）');
+    }
+    return 0;
+  }
+
+  if (sub === 'files') {
+    const top = await api(hit.profile, 'GET', `/api/devices/${deviceId}/files?path=guests`);
+    const dirs = (top.data?.entries || []).filter((e) => e.isDir);
+    const rows = [];
+    for (const d of dirs) {
+      const sub2 = await api(hit.profile, 'GET', `/api/devices/${deviceId}/files?path=${encodeURIComponent(`guests\\${d.name}`)}`).catch(() => null);
+      for (const f of sub2?.data?.entries || []) if (!f.isDir) rows.push({ guestId: d.name, ...f });
+    }
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, files: rows }, null, 2));
+    else if (!rows.length) console.log('（隔离区里没有待收文件）');
+    else {
+      console.log(`【${hit.profile.label}】${hit.device.label} 访客隔离区（${rows.length} 个待收文件）`);
+      for (const r of rows) console.log(`  📦 ${r.name}  ${fmtBytes(r.size)}  访客 ${r.guestId}  ${fmtTime(r.mtime || r.modifiedAt)}`);
+      console.log('  接受：guests <dev> accept <guestId> <文件名>  · 拒绝：guests <dev> reject <guestId> <文件名>');
+    }
+    return 0;
+  }
+
+  if (sub === 'accept' || sub === 'reject') {
+    if (!a1 || !a2) throw new CliError(`用法: guests <dev> ${sub} <guestId> <文件名>（文件名见 guests <dev> files）`, 'E_USAGE');
+    const res = await api(hit.profile, 'POST', `${base}/accept`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestId: a1, filename: a2, action: sub }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, action: sub, data: res }, null, 2));
+    else console.log(sub === 'accept' ? `✅ 已接受 ${a2}（移入收件箱）` : `✅ 已拒绝并删除 ${a2}`);
+    return 0;
+  }
+
+  if (sub === 'block' || sub === 'unblock') {
+    if (!a1) throw new CliError(`用法: guests <dev> ${sub} <guestId>（guestId 见 guests <dev>）`, 'E_USAGE');
+    const res = await api(hit.profile, 'POST', `${base}/block`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestId: a1, blocked: sub === 'block' }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, blocked: res.blocked }, null, 2));
+    else console.log(`✅ ${sub === 'block' ? '已拉黑' : '已解除拉黑'} ${a1}（当前拉黑 ${res.blocked?.length || 0} 人）`);
+    return 0;
+  }
+
+  throw new CliError(
+    '用法: guests <dev> [list | files | accept <guestId> <文件名> | reject <guestId> <文件名> | block <guestId> | unblock <guestId>]',
+    'E_USAGE'
+  );
+}
+
+/** 新设备敲门审批（个人模式的 6 位码 / 手机扫码入网） */
+async function cmdPair(ctx) {
+  const [sub = 'pending', requestId] = ctx.positionals;
+  const results = await probeProfiles(ctx);
+  const reachable = results.filter((r) => r.ok);
+  if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+
+  if (sub === 'pending') {
+    const all = [];
+    for (const r of reachable) {
+      const res = await api(r.profile, 'GET', '/api/pair/pending').catch((err) => {
+        if (err.code === 'E_DENY' || err.code === 'E_AUTH') return null; // 不是主人：跳过
+        throw err;
+      });
+      for (const q of res?.requests || []) all.push({ ...q, profile: r.profile.name, profileLabel: r.profile.label });
+    }
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, requests: all }, null, 2));
+    else if (!all.length) console.log('（没有待审批的新设备申请）');
+    else {
+      for (const q of all) {
+        console.log(
+          `[${q.profileLabel}] ${q.label || q.deviceId || q.requestId} 校验码 ${q.code6 || '-'}  ${q.kind || q.deviceKind || '-'}  到期 ${fmtTime(q.expiresAt)}\n  requestId=${q.requestId}`
+        );
+      }
+      console.log('\n批准：pair approve <requestId>  · 拒绝：pair deny <requestId> --note "理由"');
+    }
+    return 0;
+  }
+
+  if (sub === 'qr') {
+    const label = String(ctx.flags.label || ctx.positionals[1] || '手机').trim();
+    for (const r of reachable) {
+      try {
+        const res = await api(r.profile, 'POST', '/api/pair/qr-create', {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label }),
+        });
+        if (ctx.flags.json) {
+          console.log(JSON.stringify({ ok: true, profile: r.profile.name, url: res.url, expiresAt: res.expiresAt }, null, 2));
+          return 0;
+        }
+        console.log(`✅ 一次性扫码凭证已生成（${fmtTime(res.expiresAt)} 前有效，环境 ${r.profile.label}）`);
+        console.log(`   ${res.url}`);
+        console.log('   手机相机扫码即连；也可以直接把这个链接发到手机浏览器打开。');
+        return 0;
+      } catch (err) {
+        if (err.code === 'E_NOFILE' || err.code === 'E_DENY' || err.code === 'E_AUTH') continue;
+        throw err;
+      }
+    }
+    throw new CliError('当前环境未开启个人配对（qr 只在 personal 模式可用）', 'E_NOFILE');
+  }
+
+  if (sub === 'approve' || sub === 'deny') {
+    if (!requestId) throw new CliError(`用法: pair ${sub} <requestId>${sub === 'deny' ? ' --note "理由"' : ''}`, 'E_USAGE');
+    if (sub === 'deny' && !String(ctx.flags.note || '').trim()) throw new CliError('拒绝必须带 --note "理由"', 'E_USAGE');
+    for (const r of reachable) {
+      try {
+        const res = await api(r.profile, 'POST', `/api/pair/${encodeURIComponent(requestId)}/decide`, {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: sub, deviceKind: ctx.flags.kind || undefined, note: ctx.flags.note || undefined }),
+        });
+        if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+        else console.log(sub === 'approve' ? `✅ 已批准 ${res.deviceId || requestId} 加入` : '✅ 已拒绝这次申请');
+        return 0;
+      } catch (err) {
+        if (err.code === 'E_NOFILE' || err.code === 'E_DENY' || err.code === 'E_AUTH') continue;
+        throw err;
+      }
+    }
+    throw new CliError(`没找到这条申请：${requestId}`, 'E_NOFILE');
+  }
+
+  throw new CliError('用法: pair [pending] | pair qr [--label 手机] | pair approve <requestId> | pair deny <requestId> --note "理由"', 'E_USAGE');
+}
+
+/** pull --msg：取回别人发来的消息附件（服务端暂存，例如手机上传的文件） */
+async function pullMessageAttachment(ctx) {
+  const [devSpec, outDirArg] = ctx.positionals;
+  const msgId = String(ctx.flags.msg || '');
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const device = hit.device;
+  const list = await api(hit.profile, 'GET', `/api/devices/${device.deviceId}/messages?limit=200`);
+  const rec = (list.messages || []).find((m) => m.msgId === msgId);
+  const fileRes = await request(hit.profile, 'GET', `/api/devices/${device.deviceId}/messages/${encodeURIComponent(msgId)}/file`, { raw: true });
+  if (fileRes.status !== 200 || !fileRes.body) {
+    let msg = `取回附件失败 HTTP ${fileRes.status}`;
+    try {
+      msg = JSON.parse(fileRes.body.toString('utf8')).msg || msg;
+    } catch {}
+    throw new CliError(
+      `${msg}\n服务端只保存「发往本机的暂存文件」（手机上传 / 离线暂存）。被控机上的文件请用：ls <dev> 后 pull <dev> <远端路径>`,
+      'E_NOFILE'
+    );
+  }
+  const disposition = String(fileRes.headers['content-disposition'] || '');
+  const star = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  const plain = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = star ? decodeURIComponent(star[1]) : plain ? plain[1] : rec?.data?.filename || `${msgId}.bin`;
+  const dir = outDirArg || hit.profile.inboxDir;
+  fs.mkdirSync(dir, { recursive: true });
+  const outPath = path.join(dir, path.basename(filename));
+  fs.writeFileSync(outPath, fileRes.body);
+  const actual = fingerprint(fileRes.body);
+  const expected = fileRes.headers['x-file-sha256'] || rec?.data?.sha256;
+  if (expected && actual !== expected) {
+    throw new CliError(`下载 sha256 校验失败\n  期望: ${expected}\n  实际: ${actual}`, 'E_HASH');
+  }
+  writeCacheLine(hit.profile, {
+    kind: 'file',
+    direction: 'inbound',
+    deviceId: device.deviceId,
+    deviceLabel: device.label,
+    filename: path.basename(outPath),
+    size: fileRes.body.length,
+    sha256: actual,
+    finalPath: outPath,
+    msgId,
+  });
+  if (ctx.flags.json)
+    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: device.label, msgId, path: outPath, size: fileRes.body.length, sha256: actual }, null, 2));
+  else console.log(`✅ [${hit.profile.label}] ${outPath} (${fileRes.body.length} bytes, sha256=${actual.slice(0, 16)}…)`);
+  return 0;
+}
+
+/** history 的写操作：删单条 / 清空（原来只能看） */
+async function historyWrite(ctx, hit) {
+  const deviceId = hit.device.deviceId;
+  if (ctx.flags.deleteMsg) {
+    const msgId = String(ctx.flags.deleteMsg);
+    if (ctx.flags.deleteLocal) requireYes(ctx, `连带删除 ${hit.device.label} 本机上的这个文件`);
+    const res = await api(
+      hit.profile,
+      'DELETE',
+      `/api/devices/${deviceId}/messages/${encodeURIComponent(msgId)}?deleteLocal=${ctx.flags.deleteLocal ? '1' : '0'}`,
+      { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }
+    );
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, msgId, ...res }, null, 2));
+    else console.log(`✅ 已删除消息 ${msgId}${ctx.flags.deleteLocal ? '（含被控机本地文件）' : '（保留被控机本地文件）'}`);
+    return 0;
+  }
+
+  if (ctx.flags.clear) {
+    requireYes(ctx, `清空 ${hit.device.label} 的聊天记录`);
+    const res = await api(hit.profile, 'DELETE', `/api/devices/${deviceId}/messages`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deleteStaging: true,
+        deleteGuestFiles: !!ctx.flags.guestFiles,
+        deleteInboxFiles: !!ctx.flags.inboxFiles,
+      }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+    else {
+      console.log(`✅ 已清空 ${hit.device.label}：删消息 ${res.deletedMessages || 0} 条，释放暂存 ${fmtBytes(res.freedStagingBytes)}，压缩消息库 ${fmtBytes(res.compactedSavedBytes)}`);
+      if (res.localCleaned?.deletedFiles) console.log(`   本机目录：删 ${res.localCleaned.deletedFiles} 个文件，释放 ${fmtBytes(res.localCleaned.freedBytes)}`);
+      for (const w of res.warnings || []) console.log(`   ⚠️ ${w}`);
+    }
+    return 0;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------- grant（设备授权，设计 §15）
 
@@ -1568,6 +2124,409 @@ async function cmdGrant(ctx) {
   }
 }
 
+// ---------------------------------------------------------------- token（AI/CLI 凭证，2026-12-09）
+//
+// 目标：agent 使用便捷 —— 任何一台设备都能申请，主人批一次，当即生效。
+// 所以 `token request` 获批后会直接把凭证明文写进本机 profile（token 字段），
+// 不需要人再复制粘贴安装命令；同时给出可选的 Skill 一键安装命令。
+
+function saveTokenRequest(profile, requestId, data) {
+  const store = readGrantStore();
+  store.tokenRequests = store.tokenRequests || {};
+  store.tokenRequests[requestId] = {
+    profile: profile.name,
+    baseUrl: profile.baseUrl,
+    pollSecret: data.pollSecret,
+    scopes: data.scopes,
+    days: data.days,
+    createdAt: Date.now(),
+  };
+  writeGrantStore(store);
+}
+
+function dropTokenRequest(requestId) {
+  const store = readGrantStore();
+  if (store.tokenRequests && store.tokenRequests[requestId]) {
+    delete store.tokenRequests[requestId];
+    writeGrantStore(store);
+  }
+}
+
+/** 把签发的凭证写进本机配置：这就是「获批即可用」的实现 */
+function applyToken(cfgPath, profile, plaintext) {
+  // 先把内存里的 profile 同步上，本次进程内后续命令立刻生效
+  profile.token = plaintext;
+  try {
+    updateClientConfig(cfgPath, profile.name, { token: plaintext });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function cmdTokenRequest(ctx) {
+  const reason = String(ctx.flags.reason || '').trim();
+  if (!reason) throw new CliError('申请必须带 --reason（主人要据此判断）', 'E_USAGE');
+  const scopes = parseScopes(ctx.flags.scopes, ['read', 'transfer', 'exec']);
+  const days = Number(ctx.flags.days || 0) || undefined;
+
+  const results = await probeProfiles(ctx);
+  for (const r of results.filter((x) => x.ok)) {
+    const profile = r.profile;
+    const session = await ensureDeviceSession(profile).catch(() => null);
+    if (!session) {
+      // 没有设备身份：先告知真正的出路，不要让人去猜
+      throw new CliError(
+        [
+          '这台机器还没有设备身份，无法申请 AI/CLI 凭证。',
+          '解决方式（任选一）：',
+          '  1) 装本机组件：在浏览器打开服务端网页，把生成的一键安装包发给这台电脑',
+          '  2) 在门禁页点「申请加入」，主人同意后这台机器就有身份了',
+        ].join('\n'),
+        'E_NO_DEVICE'
+      );
+    }
+    const res = await apiAsDevice(profile, 'POST', '/api/tokens/requests', {
+      sess: session,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopes, days, reason }),
+    });
+    saveTokenRequest(profile, res.requestId, res);
+
+    const wantWait = ctx.flags.wait === true && !ctx.flags.noWait;
+    if (!ctx.flags.json) {
+      console.log(`已申请 AI/CLI 凭证：${scopes.join('+')}${days ? `  ${days} 天` : ''}`);
+      console.log(`校验码 ${res.code6} —— 等主人批准（手机网页上也能批）。`);
+    }
+    if (!wantWait) {
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, status: 'pending', requestId: res.requestId, code6: res.code6, scopes, days }, null, 2));
+      } else {
+        console.log(`继续等结果：ll.mjs token wait ${res.requestId}`);
+      }
+      return 2;
+    }
+    const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
+    return waitForToken(ctx, profile, [res.requestId], { timeoutMs, quiet: !!ctx.flags.json, cfgPath: ctx.cfgPath });
+  }
+  throw new CliError('所有环境都连不上', 'E_OFFLINE');
+}
+
+async function waitForToken(ctx, profile, requestIds, { timeoutMs = 600000, quiet = false, cfgPath = '' } = {}) {
+  const store = readGrantStore();
+  const reqs = store.tokenRequests || {};
+  const entries = requestIds.map((id) => ({ id, meta: reqs[id] })).filter((e) => e.meta && e.meta.pollSecret);
+  if (!entries.length) {
+    throw new CliError('找不到这些申请的 pollSecret（可能是在另一台机器申请的）；请让主人直接批准，或重新申请', 'E_NOTFOUND');
+  }
+  const deadline = Date.now() + timeoutMs;
+  if (!quiet) console.log(`等待审批中…（最多 ${Math.round(timeoutMs / 1000)} 秒，Ctrl+C 取消）`);
+
+  let approvedData = null;
+  let rejected = null;
+  while (Date.now() < deadline) {
+    let allDone = true;
+    for (const e of entries) {
+      const res = await request(
+        profile,
+        'GET',
+        `/api/tokens/requests/${encodeURIComponent(e.id)}/status?secret=${encodeURIComponent(e.meta.pollSecret)}`,
+        { token: null, cookie: null }
+      ).catch(() => null);
+      const st = res?.json;
+      if (!st || !st.ok) {
+        allDone = false;
+        continue;
+      }
+      if (st.status === 'approved') {
+        approvedData = st;
+        dropTokenRequest(e.id);
+      } else if (st.status === 'rejected') {
+        rejected = st;
+        dropTokenRequest(e.id);
+      } else if (st.status === 'withdrawn') {
+        rejected = { note: '申请已过期（主人未处理）' };
+        dropTokenRequest(e.id);
+      } else {
+        allDone = false;
+      }
+    }
+    if (allDone) break;
+    await sleep(2000);
+  }
+
+  if (rejected) {
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: false, status: 'rejected', note: rejected.note || '' }, null, 2));
+    else console.log(`❌ 被拒绝：${rejected.note || '（无理由）'}`);
+    return 3;
+  }
+
+  if (!approvedData) {
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: false, status: 'pending' }, null, 2));
+    else console.log('⏳ 还没批下来；稍后用 ll.mjs token wait 继续等');
+    return 4;
+  }
+
+  // 已获批：把凭证写进本机配置，立刻可用
+  const plaintext = approvedData.tokenPlaintext || '';
+  const wrote = plaintext ? applyToken(cfgPath || ctx.cfgPath, profile, plaintext) : false;
+  const install = approvedData.install || null;
+
+  if (ctx.flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          status: 'approved',
+          token: approvedData.token || null,
+          // 明文只在本次交付（服务端不存）
+          tokenPlaintext: plaintext || undefined,
+          configUpdated: wrote,
+          install: install || undefined,
+        },
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+  console.log(`✅ 凭证已获批：${approvedData.token?.name || ''}（${(approvedData.token?.scopes || []).join('+')}）`);
+  if (wrote) console.log(`   已写入本机配置，现在就能直接用了。`);
+  else if (plaintext) console.log(`   写配置失败，手动填：~/.locallink/config.json 里 profile 的 token = ${plaintext}`);
+  if (install?.shOneLiner) {
+    console.log('');
+    console.log('想让 Claude/Codex 直接调用（可选，装 Skill）:');
+    console.log(`  ${process.platform === 'win32' ? install.psOneLiner : install.shOneLiner}`);
+  }
+  return 0;
+}
+
+async function cmdTokenWait(ctx) {
+  const first = ctx.positionals[1];
+  const store = readGrantStore();
+  const reqs = store.tokenRequests || {};
+  const ids = first ? [first] : Object.keys(reqs);
+  if (!ids.length) throw new CliError('没有待审批的凭证申请（可用 token request 发起）', 'E_NOTFOUND');
+  const meta = reqs[ids[0]];
+  const profile = ctx.profiles.find((p) => p.name === meta?.profile) || ctx.profiles.find((p) => p.baseUrl === meta?.baseUrl) || null;
+  if (!profile) throw new CliError(`这条申请属于另一个环境（${meta?.baseUrl || '未知'}），请用 --config 指定对应配置`, 'E_USAGE');
+  const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
+  return waitForToken(ctx, profile, ids, { timeoutMs, quiet: !!ctx.flags.json, cfgPath: ctx.cfgPath });
+}
+
+async function cmdTokenList(ctx) {
+  // --all：主人看全局台账（含别人设备名下的凭证），与服务端 GET /api/tokens 对齐
+  if (ctx.flags.all) {
+    const results = await probeProfiles(ctx);
+    const reachable = results.filter((r) => r.ok);
+    if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+    for (const r of reachable) {
+      let res = null;
+      try {
+        res = await api(r.profile, 'GET', '/api/tokens');
+      } catch (err) {
+        if (err.code === 'E_DENY' || err.code === 'E_AUTH') continue;
+        throw err;
+      }
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+        return 0;
+      }
+      console.log(`\n【${r.profile.label}】凭证台账（${res.tokens?.length || 0}）`);
+      for (const t of res.tokens || []) {
+        const st = t.status === 'active' ? '有效' : t.status === 'expired' ? '已到期' : '已吊销';
+        const exp = t.expiresAt ? new Date(t.expiresAt).toLocaleDateString('zh-CN') : '长期';
+        const bind = t.boundDeviceId ? ` 绑定 ${t.boundDeviceId}` : '';
+        console.log(`  🔑 ${t.name}  ${(t.scopes || []).join('+')}  ${st}  到期 ${exp}${bind}`);
+      }
+      for (const q of res.requests || []) {
+        console.log(`  ⏳ 待审批：${q.deviceLabel || q.deviceId || ''} ${(q.scopes || []).join('+')} · ${q.days} 天 · 校验码 ${q.code6}`);
+      }
+      return 0;
+    }
+    throw new CliError('没有主人权限的环境，看不了全局台账', 'E_DENY');
+  }
+
+  const results = await probeProfiles(ctx);
+  const reachable = results.filter((r) => r.ok);
+  if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  const out = [];
+  for (const r of reachable) {
+    const profile = r.profile;
+    let self = null;
+    try {
+      const sess = await ensureDeviceSession(profile);
+      if (sess) self = await apiAsDevice(profile, 'GET', '/api/tokens/self', { sess });
+    } catch {
+      /* 没有设备身份：忽略 */
+    }
+    out.push({ profile: profile.name, label: profile.label, baseUrl: profile.baseUrl, self });
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profiles: out }, null, 2));
+    return 0;
+  }
+  for (const p of out) {
+    console.log(`\n【${p.label}】${p.baseUrl}`);
+    if (!p.self) {
+      console.log('  （没有设备身份，看不到凭证；先装本机组件或在门禁页申请加入）');
+      continue;
+    }
+    const tokens = p.self.tokens || [];
+    const reqs = p.self.requests || [];
+    for (const t of tokens) {
+      const st = t.status === 'active' ? '有效' : t.status === 'expired' ? '已到期' : '已吊销';
+      const exp = t.expiresAt ? new Date(t.expiresAt).toLocaleDateString('zh-CN') : '长期';
+      console.log(`  🔑 ${t.name}  ${(t.scopes || []).join('+')}  ${st}  到期 ${exp}`);
+    }
+    for (const q of reqs) {
+      console.log(`  ⏳ 待审批：${(q.scopes || []).join('+')} · ${q.days} 天 · 校验码 ${q.code6}（token wait ${q.requestId}）`);
+    }
+    if (!tokens.length && !reqs.length) console.log('  （没有凭证，也没有待审批申请）');
+  }
+  return 0;
+}
+
+async function cmdTokenRevoke(ctx) {
+  const name = ctx.positionals[1];
+  if (!name) throw new CliError('用法: ll.mjs token revoke <name>（名字见 token list）', 'E_USAGE');
+  const results = await probeProfiles(ctx);
+  for (const r of results.filter((x) => x.ok)) {
+    const sess = await ensureDeviceSession(r.profile).catch(() => null);
+    try {
+      const res = sess
+        ? await apiAsDevice(r.profile, 'DELETE', `/api/tokens/${encodeURIComponent(name)}`, { sess })
+        : await api(r.profile, 'DELETE', `/api/tokens/${encodeURIComponent(name)}`);
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+      else console.log(`✅ 已吊销凭证 ${name}（环境：${r.profile.label}）`);
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_NOFILE') continue;
+      throw err;
+    }
+  }
+  throw new CliError(`没找到这张凭证：${name}`, 'E_NOFILE');
+}
+
+async function cmdTokenPending(ctx) {
+  const results = await probeProfiles(ctx);
+  const rows = [];
+  for (const r of results.filter((x) => x.ok)) {
+    try {
+      const res = await api(r.profile, 'GET', '/api/tokens/requests/pending');
+      rows.push({ profile: r.profile.name, label: r.profile.label, requests: res.requests || [] });
+    } catch {
+      // 非主人看不到，忽略
+    }
+  }
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profiles: rows }, null, 2));
+    return 0;
+  }
+  const all = rows.flatMap((r) => r.requests.map((q) => ({ ...q, env: r.label })));
+  if (!all.length) {
+    console.log('没有待审批的凭证申请');
+    return 0;
+  }
+  for (const q of all) {
+    console.log(`[${q.env}] ${q.deviceLabel} 申请 AI/CLI：${(q.scopes || []).join('+')} · ${q.days} 天`);
+    console.log(`    校验码 ${q.code6}  理由：${q.reason}`);
+    console.log(`    批准：ll.mjs token approve ${q.requestId} --days ${q.days}    拒绝：ll.mjs token deny ${q.requestId} --note "..."`);
+  }
+  return 0;
+}
+
+async function cmdTokenDecide(ctx, action) {
+  const requestId = ctx.positionals[1];
+  if (!requestId) throw new CliError(`用法: ll.mjs token ${action} <requestId>${action === 'approve' ? ' [--days N]' : ' --note "理由"'}`, 'E_USAGE');
+  const results = await probeProfiles(ctx);
+  for (const r of results.filter((x) => x.ok)) {
+    try {
+      const body = { action };
+      if (action === 'approve') {
+        if (ctx.flags.days) body.days = Number(ctx.flags.days);
+        if (ctx.flags.scopes) body.scopes = parseScopes(ctx.flags.scopes);
+      } else {
+        body.note = String(ctx.flags.note || '').trim();
+        if (!body.note) throw new CliError('拒绝必须带 --note "理由"', 'E_USAGE');
+      }
+      const res = await api(r.profile, 'POST', `/api/tokens/requests/${encodeURIComponent(requestId)}/decide`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (ctx.flags.json) console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+      else if (action === 'approve') {
+        console.log(`✅ 已批准「${res.deviceLabel || res.deviceId || ''}」的凭证（${res.token?.name || ''}，${(res.token?.scopes || []).join('+')}）`);
+        console.log('   对方重跑 token wait（或刷新网页）即可拿到安装命令。');
+      } else console.log('✅ 已拒绝');
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_NOFILE') continue;
+      throw err;
+    }
+  }
+  throw new CliError(`没找到这条申请：${requestId}`, 'E_NOFILE');
+}
+
+async function cmdToken(ctx) {
+  const sub = ctx.positionals[0];
+  ctx.positionals = ['token', ...ctx.positionals.slice(1)];
+  switch (sub) {
+    case 'request': return cmdTokenRequest(ctx);
+    case 'wait': return cmdTokenWait(ctx);
+    case 'list': return cmdTokenList(ctx);
+    case 'revoke': return cmdTokenRevoke(ctx);
+    case 'pending': return cmdTokenPending(ctx);
+    case 'approve': return cmdTokenDecide(ctx, 'approve');
+    case 'deny': return cmdTokenDecide(ctx, 'deny');
+    case 'issue': return cmdTokenIssue(ctx);
+    default:
+      throw new CliError(
+        '用法: ll.mjs token <request|wait|list|revoke|pending|approve|deny|issue> ...\n' +
+          '  request --reason "为什么要用" [--scopes read,transfer,exec] [--days 30] [--wait]\n' +
+          '  wait [requestId] | list [--all] | revoke <name>\n' +
+          '  pending | approve <requestId> --days 30 | deny <requestId> --note "..."\n' +
+          '  issue [--name <名字>] [--scopes ...] [--device <dev>]    主人：直接签发（不经审批）',
+        'E_USAGE'
+      );
+  }
+}
+
+/** 主人直接签发凭证（不经审批流，用于 CI/服务账号）；与服务端 POST /api/tokens 对齐 */
+async function cmdTokenIssue(ctx) {
+  const scopes = parseScopes(ctx.flags.scopes, ['read', 'transfer', 'exec']);
+  const name = String(ctx.flags.name || '').trim() || `cli-${crypto.randomBytes(3).toString('hex')}`;
+  let boundDeviceId = '';
+  if (ctx.flags.device || ctx.positionals[1]) {
+    const hit = await resolveDeviceAny(ctx, ctx.flags.device || ctx.positionals[1]);
+    boundDeviceId = hit.device.deviceId;
+  }
+  const results = await probeProfiles(ctx);
+  const reachable = results.filter((r) => r.ok);
+  if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+  for (const r of reachable) {
+    try {
+      const res = await api(r.profile, 'POST', '/api/tokens', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, scopes, boundDeviceId }),
+      });
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, profile: r.profile.name, token: res.token, tokenPlaintext: res.tokenPlaintext, installPageUrl: res.installPageUrl }, null, 2));
+      } else {
+        console.log(`✅ 已签发凭证「${res.token?.name}」（${(res.token?.scopes || []).join('+')}）环境：${r.profile.label}`);
+        console.log(`   令牌（只显示这一次，服务端只存哈希）：${res.tokenPlaintext}`);
+        if (boundDeviceId) console.log(`   已绑定设备：${boundDeviceId}`);
+        console.log(`   安装页（15 分钟有效）：${r.profile.baseUrl}${res.installPageUrl}`);
+      }
+      return 0;
+    } catch (err) {
+      if (err.code === 'E_DENY' || err.code === 'E_AUTH') continue;
+      throw err;
+    }
+  }
+  throw new CliError('没有主人权限的环境，签发被拒（审批类/签发类操作只留在人手里）', 'E_DENY');
+}
+
 // ---------------------------------------------------------------- 身份：login / whoami / device
 
 function updateClientConfig(cfgPath, profileName, patch) {
@@ -1584,6 +2543,8 @@ function updateClientConfig(cfgPath, profileName, patch) {
 }
 
 async function cmdLogin(ctx) {
+  if (ctx.flags.master) return masterLogin(ctx);
+  if (ctx.flags.logout) return masterLogout(ctx);
   const deviceId = String(ctx.flags.device || '').trim();
   const deviceToken = String(ctx.flags.deviceToken || '').trim();
   if (!deviceId || !deviceToken) {
@@ -1609,8 +2570,77 @@ async function cmdLogin(ctx) {
   return 0;
 }
 
-async function cmdWhoami(ctx) {
-  const results = await probeProfiles(ctx);
+/** 主口令登录（个人模式）：把人（主人）会话 Cookie 存进本机配置，之后的 ownerGuard 类命令能用
+ *  —— 审批/签发/全局台账这些「只留给人」的操作，人在这台机器上登录一次就能在 CLI 里办。
+ *  口令只在本进程内存里用一次，绝不落盘；落盘的是有效期 365 天的会话 Cookie。 */
+async function masterLogin(ctx) {
+  const passphrase = String(ctx.flags.passphrase || ctx.flags.secret || process.env.LOCALLINK_MASTER || '').trim();
+  if (!passphrase) {
+    throw new CliError(
+      '用法: login --master --passphrase "个人主口令" [--profile <name>]\n' +
+        '  口令只在本进程内存里用一次，不落盘；落盘的是主人会话 Cookie（365 天，配置文件 0600）。\n' +
+        '  也可用环境变量 LOCALLINK_MASTER 传口令，避免出现在 shell 历史里。',
+      'E_USAGE'
+    );
+  }
+  const profile = pickProfile(ctx);
+  const res = await request(profile, 'POST', '/api/auth/master-login', {
+    token: null,
+    cookie: null,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase }),
+  });
+  const cookie = ((res.headers['set-cookie'] || [])[0] || '').split(';')[0];
+  if (res.status !== 200 || !cookie) {
+    throw new CliError(res.json?.msg || `主口令登录失败 HTTP ${res.status}`, res.json?.code || 'E_AUTH');
+  }
+  const savedName = updateClientConfig(ctx.cfgPath, profile.name, {
+    session: { cookie, actor: res.json?.actor || 'owner', savedAt: Date.now(), maxAgeSec: res.json?.maxAgeSec || 0 },
+  });
+  localSessions.set(profile.name, cookie);
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: savedName, actor: res.json?.actor, isMaster: !!res.json?.isMaster, scopes: res.json?.scopes || [], configPath: ctx.cfgPath }, null, 2));
+  } else {
+    console.log(`✅ 已以主人身份登录环境 ${savedName}（${res.json?.actor || 'owner'}，scopes=${(res.json?.scopes || []).join(',')}）`);
+    console.log(`   会话已写入 ${ctx.cfgPath}（0600）。审批/签发/全局台账类命令现在可用；用完可 login --logout。`);
+  }
+  return 0;
+}
+
+async function masterLogout(ctx) {
+  const profile = pickProfile(ctx);
+  const cookie = profile.session?.cookie;
+  if (!cookie) throw new CliError('这个环境没有保存主人会话（本来就不是以主人身份登录）', 'E_USAGE');
+  await request(profile, 'POST', '/api/auth/logout', {
+    token: null,
+    cookie,
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }).catch(() => null);
+  try {
+    const raw = JSON.parse(fs.readFileSync(ctx.cfgPath, 'utf8'));
+    if (raw.profiles?.[profile.name]) delete raw.profiles[profile.name].session;
+    fs.writeFileSync(ctx.cfgPath, JSON.stringify(raw, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // 配置文件写不动也不影响服务端会话已登出
+  }
+  localSessions.delete(profile.name);
+  deviceSessions.delete(profile.name);
+  if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: profile.name, loggedOut: true }, null, 2));
+  else console.log(`✅ 已登出主人会话（环境 ${profile.label}），配置里的会话 Cookie 已删除`);
+  return 0;
+}
+
+/** 命令作用于哪个环境：--profile > defaultProfile > 第一个 */
+function pickProfile(ctx) {
+  const profile = ctx.flags.profile
+    ? ctx.profiles.find((p) => p.name === ctx.flags.profile)
+    : ctx.profiles.find((p) => p.name === ctx.defaultProfile) || ctx.profiles[0];
+  if (!profile) throw new CliError(`未找到 Profile: ${ctx.flags.profile || ctx.defaultProfile}`, 'E_USAGE');
+  return profile;
+}
+
+async function cmdWhoami(ctx) {  const results = await probeProfiles(ctx);
   const rows = [];
   for (const r of results.filter((x) => x.ok)) {
     const me = (await request(r.profile, 'GET', '/api/auth/me').catch(() => null))?.json || {};
@@ -1642,7 +2672,11 @@ async function cmdWhoami(ctx) {
 }
 
 async function cmdDevice(ctx) {
-  const sub = ctx.positionals[1];
+  // 与 cmdGrant 同一套子命令解包：positionals[0] 是子命令，之后整体前移，
+  // 这样下面的 positionals[1] 就永远是「第一个参数」。历史 bug：以前读 positionals[1]，
+  // 于是 `device provision/rotate` 永远落到用法分支、根本跑不起来。
+  const sub = ctx.positionals[0];
+  ctx.positionals = ['device', ...ctx.positionals.slice(1)];
   if (sub === 'provision') {
     if (!ctx.flags.agentless) {
       throw new CliError(
@@ -1654,7 +2688,7 @@ async function cmdDevice(ctx) {
     for (const r of results.filter((x) => x.ok)) {
       const res = await api(r.profile, 'POST', '/api/devices/provision', {
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: ctx.flags.device || ctx.positionals[2] || '', agentless: true }),
+        body: JSON.stringify({ label: ctx.flags.device || ctx.flags.label || ctx.positionals[1] || '', agentless: true }),
       });
       if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
       else {
@@ -1668,7 +2702,7 @@ async function cmdDevice(ctx) {
     throw new CliError('所有环境都连不上', 'E_OFFLINE');
   }
   if (sub === 'rotate') {
-    const deviceId = ctx.positionals[2];
+    const deviceId = ctx.positionals[1];
     if (!deviceId) throw new CliError('用法: ll.mjs device rotate <deviceId>', 'E_USAGE');
     const results = await probeProfiles(ctx);
     for (const r of results.filter((x) => x.ok)) {
@@ -1686,7 +2720,102 @@ async function cmdDevice(ctx) {
     }
     throw new CliError('所有环境都连不上', 'E_OFFLINE');
   }
-  throw new CliError('用法: ll.mjs device <provision --agentless --device <名字> | rotate <deviceId>>', 'E_USAGE');
+  // 生成「带 Agent 的安装包」链接（网页「➕ 添加设备」同一个接口），装真 Agent 用这个；
+  // 只签发身份不装程序请用 device provision --agentless。
+  if (sub === 'install') {
+    const label = String(ctx.flags.label || ctx.flags.device || ctx.positionals[1] || '').trim();
+    const results = await probeProfiles(ctx);
+    const reachable = results.filter((r) => r.ok);
+    if (!reachable.length) throw new CliError('所有环境都连不上', 'E_OFFLINE');
+    for (const r of reachable) {
+      const res = await api(r.profile, 'POST', '/api/devices/provision', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      });
+      if (ctx.flags.json) {
+        console.log(JSON.stringify({ ok: true, profile: r.profile.name, ...res }, null, 2));
+        return 0;
+      }
+      console.log(`✅ 已生成安装包：${res.label}（${res.deviceId}）环境：${r.profile.label}`);
+      console.log(`   15 分钟内有效，把下面任一条发给目标电脑执行：`);
+      console.log(`   ${res.psOneLiner}`);
+      console.log(`   安装页：${res.installPageUrl}`);
+      console.log(`   单文件安装器：${res.installPageUrl.replace(/\/install\/[^/]+$/, '')}${res.cmdDownloadUrl}`);
+      console.log(`   离线 zip：${res.installPageUrl.replace(/\/install\/[^/]+$/, '')}${res.zipDownloadUrl}`);
+      return 0;
+    }
+  }
+
+  if (sub === 'rm') {
+    const hit = await resolveDeviceAny(ctx, ctx.positionals[1] || ctx.flags.device);
+    requireYes(ctx, `移除设备记录 ${hit.device.label}`);
+    const res = await api(hit.profile, 'DELETE', `/api/devices/${encodeURIComponent(hit.device.deviceId)}`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+    else console.log(`✅ 已移除设备记录：${hit.device.label}（连带清理授权 ${res.purgedGrants || 0} 条）`);
+    return 0;
+  }
+
+  // 接单状态：paused（只出不进）/ receive-only（可收发）/ available（允许远程命令）
+  if (sub === 'presence') {
+    const hit = await resolveDeviceAny(ctx, ctx.positionals[1] || ctx.flags.device);
+    const mode = String(ctx.positionals[2] || ctx.flags.mode || '').trim();
+    if (!['paused', 'receive-only', 'available'].includes(mode)) {
+      throw new CliError('用法: device presence <dev> <paused|receive-only|available> [--ttl 分钟]', 'E_USAGE');
+    }
+    const res = await api(hit.profile, 'POST', `/api/devices/${encodeURIComponent(hit.device.deviceId)}/presence`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, ttlMinutes: Number.isFinite(ctx.flags.ttl) ? ctx.flags.ttl : 0 }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, presence: res.presence, expiresAt: res.expiresAt }, null, 2));
+    else {
+      const name = { paused: '📤 仅发送', 'receive-only': '🛡️ 可收发', available: '⚡ 允许远程' }[res.presence] || res.presence;
+      console.log(`✅ ${hit.device.label} 接单状态：${name}${res.expiresAt ? `（${fmtTime(res.expiresAt)} 自动回退）` : '（常驻）'}`);
+      if (res.presence === 'available') console.log('   提醒：「允许远程」只能在这台机器上自己开，管理员只能替它关。');
+    }
+    return 0;
+  }
+
+  // 本机组件生命周期：pause / resume / uninstall（服务端要求「只能在它自己机器上」）
+  if (sub === 'lifecycle' || sub === 'uninstall') {
+    const action = sub === 'uninstall' ? 'uninstall' : String(ctx.positionals[1] || '').trim();
+    const devSpec = sub === 'uninstall' ? ctx.positionals[1] : ctx.positionals[2];
+    if (!['pause', 'resume', 'uninstall'].includes(action)) {
+      throw new CliError('用法: device lifecycle <pause|resume|uninstall> <dev> [--yes]', 'E_USAGE');
+    }
+    const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+    if (action === 'uninstall') requireYes(ctx, `卸载 ${hit.device.label} 的本机组件`);
+    const res = await api(hit.profile, 'POST', `/api/devices/${encodeURIComponent(hit.device.deviceId)}/lifecycle`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, keepLogs: true }),
+    });
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, ...res }, null, 2));
+    else if (action === 'uninstall') console.log(`✅ 已发起卸载：3 秒后停止服务并删除目录（保留设备身份，装回来不用重新审批）`);
+    else console.log(`✅ ${hit.device.label} 已${action === 'pause' ? '暂停（只出不进）' : '恢复（可收发）'}`);
+    return 0;
+  }
+
+  if (sub === 'participants') {
+    const hit = await resolveDeviceAny(ctx, ctx.positionals[1] || ctx.flags.device);
+    const res = await api(hit.profile, 'GET', `/api/devices/${encodeURIComponent(hit.device.deviceId)}/participants`);
+    if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: hit.device.label, participants: res.participants }, null, 2));
+    else {
+      console.log(`【${hit.profile.label}】${hit.device.label} 会话参与者（${res.participants?.length || 0}）`);
+      for (const p of res.participants || []) {
+        console.log(`  ${p.avatar?.emoji || '🙂'} ${p.label || p.name || p.id}  ${p.kind || ''}  消息 ${p.count || 0}  最近 ${fmtTime(p.lastActiveAt)}`);
+      }
+    }
+    return 0;
+  }
+
+  throw new CliError(
+    '用法: ll.mjs device <provision --agentless --device <名字> | rotate <deviceId> | rm <dev> [--yes]\n' +
+      '                      presence <dev> <paused|receive-only|available> [--ttl 分钟]\n' +
+      '                      lifecycle <pause|resume|uninstall> <dev> [--yes] | participants <dev>>',
+    'E_USAGE'
+  );
 }
 
 // ---------------------------------------------------------------- 入口
@@ -1703,6 +2832,8 @@ async function main() {
   }
   const command = positionals.shift();
   const { cfgPath, profiles, defaultProfile } = loadClientConfig(flags.config);
+  // 已保存的主人会话（login --master）直接当 Cookie 用，让 ownerGuard 类命令能跑
+  for (const p of profiles) if (p.session?.cookie) localSessions.set(p.name, p.session.cookie);
   const ctx = { cfgPath, profiles, defaultProfile, flags, positionals };
 
   switch (command) {
@@ -1715,7 +2846,15 @@ async function main() {
     case 'pull': return cmdPull(ctx);
     case 'exec': return cmdExec(ctx);
     case 'history': return cmdHistory(ctx);
+    case 'wake': return cmdWake(ctx);
+    case 'label': return cmdLabel(ctx);
+    case 'avatar': return cmdAvatar(ctx);
+    case 'transfers': return cmdTransfers(ctx);
+    case 'storage': return cmdStorage(ctx);
+    case 'guests': return cmdGuests(ctx);
+    case 'pair': return cmdPair(ctx);
     case 'grant': return cmdGrant(ctx);
+    case 'token': return cmdToken(ctx);
     case 'login': return cmdLogin(ctx);
     case 'whoami': return cmdWhoami(ctx);
     case 'device': return cmdDevice(ctx);
