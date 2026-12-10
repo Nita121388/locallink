@@ -11,6 +11,8 @@ import { renderFileCard, renderTransferRow } from './components/fileCard.js';
 import { createInstallGuide } from './components/installGuide.js';
 import * as v2 from './v2.js';
 import { mountVersionBadge } from './components/versionBadge.js';
+import { GROUP_GAP_MS, groupTimeline } from './grouping.js';
+import { renderMessageGroup } from './components/messageGroup.js';
 import {
   $,
   COPY,
@@ -692,6 +694,12 @@ function renderSettingsMenu() {
   // 移除本机组件（原横幅里的「移除」收进菜单，仅本机主人/管理员可见）
   const canRemoveSelf = !!me.deviceId && (me.loginMode === 'device' || isAdmin);
   $('btn-remove-self').classList.toggle('hidden', !canRemoveSelf);
+  // 消息聚合组（12-10-ui-batch-groups）：子项随开关显隐，副标题反映当前状态
+  $('group-msgs-sub').textContent = store.state.groupMessages
+    ? '已开启：连续命令/文件折叠成组'
+    : '已关闭：逐条显示命令与文件';
+  $('btn-group-expand').classList.toggle('hidden', !store.state.groupMessages);
+  $('group-expand-sub').textContent = store.state.groupAlwaysExpand ? '已开启：组默认展开' : '组默认折叠，点组头展开';
   // 设备授权入口（设计 §8.2/§8.3）：
   //   「授权管理」= 全局审批视角，只给管理员（👑）；
   //   「本机访问授权」= 这台电脑自己的安全阀，本机设备会话就能看。
@@ -2680,7 +2688,13 @@ function renderTimeline() {
     );
     return;
   }
-  for (const msg of messages) box.appendChild(renderMessage(msg));
+  if (store.state.groupMessages) {
+    // 批量消息聚合：小间隔连续命令/文件折叠成组，其余单项走原渲染（设计 2026-12-10）
+    const items = groupTimeline(messages, { gapMs: GROUP_GAP_MS, senderKey: (m) => senderOf(m).id });
+    for (const item of items) box.appendChild(item.type === 'group' ? renderGroupRow(item) : renderMessage(item.msg));
+  } else {
+    for (const msg of messages) box.appendChild(renderMessage(msg));
+  }
   // 本地乐观回显（发送中/失败）追加末尾：服务器已有记录时自愈移除，绝不重复渲染
   // 筛选他人时不展示自己的本地回显
   const locals = (!filtering || filteredBy.senderId === mySenderId() ? localTextSends.get(dev.deviceId) || [] : []).filter((e) => {
@@ -2725,6 +2739,41 @@ async function deleteMessageRecord(msg, { deleteStaging = true, deleteLocal = fa
   }
 }
 
+/** 统一的「我发的」判定：单卡渲染与分组渲染共用，避免两处逻辑漂移 */
+function isOutboundMsg(msg, sender) {
+  if (msg.kind === 'exec') return sender.id === mySenderId();
+  // 文本/文件：发件人就是当前身份，或方向是 outward 且不是设备自己上报的
+  return (
+    sender.id === mySenderId() ||
+    (msg.direction === 'outbound' && sender.kind !== 'device') ||
+    (msg.direction === 'outbound' && sender.trust === 'system')
+  );
+}
+
+/** exec 单卡的回调选项（renderMessage 与分组展开区共用同一套） */
+function execCardOptions(msg) {
+  const deletable = canDeleteMessage(msg);
+  return {
+    onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir),
+    onDelete: deletable
+      ? (m) => {
+          if (window.confirm('删除这条命令记录？')) deleteMessageRecord(m);
+        }
+      : null,
+  };
+}
+
+/** file 单卡的回调选项（同上，与单条渲染共用） */
+function fileCardOptions(msg) {
+  const deletable = canDeleteMessage(msg);
+  return {
+    onSave: (d) => saveInboundFile(d),
+    onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
+    getPreviewUrl,
+    myId: mySenderId(),
+  };
+}
+
 function renderMessage(msg) {
   const dev = store.selectedDevice();
   const deletable = canDeleteMessage(msg);
@@ -2732,7 +2781,7 @@ function renderMessage(msg) {
     // 发起人视角：我发起的命令居右，他人/CLI 发起的居左。
     // 执行方＝当前会话设备，头部不重复写设备名。
     const sender = senderOf(msg);
-    const outbound = sender.id === mySenderId();
+    const outbound = isOutboundMsg(msg, sender);
     const wrap = el('div', { class: `tl-row exec-row ${outbound ? 'right' : 'left'}` });
     const head = el('div', { class: 'exec-owner' });
     head.append(
@@ -2740,35 +2789,16 @@ function renderMessage(msg) {
       el('span', { class: 'muted small-text', text: outbound ? `我 · ${sender.name || '匿名'}` : `${sender.name || '匿名'} 发起` })
     );
     wrap.appendChild(head);
-    wrap.appendChild(
-      renderExecCard(msg, {
-        onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir),
-        onDelete: deletable
-          ? (m) => {
-              if (window.confirm('删除这条命令记录？')) deleteMessageRecord(m);
-            }
-          : null,
-      })
-    );
+    wrap.appendChild(renderExecCard(msg, execCardOptions(msg)));
     return wrap;
   }
   if (msg.kind === 'file') {
     const sender = senderOf(msg);
-    const outbound =
-      sender.id === mySenderId() ||
-      (msg.direction === 'outbound' && sender.kind !== 'device') ||
-      (msg.direction === 'outbound' && sender.trust === 'system');
+    const outbound = isOutboundMsg(msg, sender);
     const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
     const holder = el('div', { class: 'bubble-wrap' });
     holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
-    holder.appendChild(
-      renderFileCard(msg, {
-        onSave: (d) => saveInboundFile(d),
-        onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
-        getPreviewUrl,
-        myId: mySenderId(),
-      })
-    );
+    holder.appendChild(renderFileCard(msg, fileCardOptions(msg)));
     wrap.appendChild(holder);
     return wrap;
   }
@@ -2776,10 +2806,7 @@ function renderMessage(msg) {
   const sender = senderOf(msg);
   // 「我发的」判定：发件人就是当前身份，或者这条记录的方向是 outward（我方 → 该设备）。
   // 注意设备自己上报的 inbound 文件不算我方，必须留在左边。
-  const outbound =
-    sender.id === mySenderId() ||
-    (msg.direction === 'outbound' && sender.kind !== 'device') ||
-    (msg.direction === 'outbound' && sender.trust === 'system');
+  const outbound = isOutboundMsg(msg, sender);
   const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
   const holder = el('div', { class: 'bubble-wrap' });
   holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
@@ -2825,6 +2852,43 @@ function renderMessage(msg) {
   holder.appendChild(bubble);
   wrap.appendChild(holder);
   void dev;
+  return wrap;
+}
+
+// ---------------------------------------------------------------- 消息聚合组（任务 12-10-ui-batch-groups）
+
+/** 折叠记忆：`deviceId:组首 msgId` -> true=展开。会话内记忆，不落盘；
+ *  组首被删后 key 变化 → 记忆自然失效重置为折叠，宁可重置也不错认到别的组 */
+const groupCollapseMemory = new Map();
+const groupItemKey = (item) => `${item.msgs[0].deviceId}:${item.msgs[0].msgId}`;
+
+/** 组内单卡：复用单条渲染的同一套 options（重跑/删除/保存等操作不因分组丢失） */
+function renderGroupChildCard(msg) {
+  if (msg.kind === 'exec') return renderExecCard(msg, execCardOptions(msg));
+  if (msg.kind === 'file') return renderFileCard(msg, fileCardOptions(msg));
+  return renderMessage(msg); // 防御：分组算法只会产出 exec/file/image
+}
+
+/** 组的整行包装：对齐单卡的左右布局（我发起居右，他人/CLI 发起居左） */
+function renderGroupRow(item) {
+  const sender = senderOf(item.msgs[0]);
+  const outbound = isOutboundMsg(item.msgs[0], sender);
+  const wrap = el('div', { class: `tl-row exec-row ${outbound ? 'right' : 'left'}` });
+  const key = groupItemKey(item);
+  const collapsed = !(store.state.groupAlwaysExpand || groupCollapseMemory.get(key));
+  wrap.appendChild(
+    renderMessageGroup(item, {
+      renderChild: renderGroupChildCard,
+      collapsed,
+      onToggle: () => {
+        if (collapsed) groupCollapseMemory.set(key, true);
+        else groupCollapseMemory.delete(key);
+        renderTimeline();
+      },
+      senderLabel: outbound ? '我' : `${sender.name || '匿名'} 发起`,
+      getPreviewUrl,
+    })
+  );
   return wrap;
 }
 
@@ -3888,6 +3952,17 @@ $('btn-device-storage')?.addEventListener('click', openDeviceStorage);
 $('btn-device-storage-menu')?.addEventListener('click', openDeviceStorage);
 $('btn-device-storage-close')?.addEventListener('click', () => closeOverlay('device-storage-overlay'));
 $('btn-device-storage-refresh')?.addEventListener('click', () => refreshDeviceStorage({ force: true }));
+
+// 消息聚合组开关（12-10-ui-batch-groups）：只影响渲染层，时间线重画即生效
+$('btn-group-msgs').onclick = () => {
+  store.setGroupMessages(!store.state.groupMessages);
+  renderSettingsMenu();
+  toast(store.state.groupMessages ? '已开启：连续命令/文件折叠成组' : '已关闭：逐条显示命令与文件', 'info');
+};
+$('btn-group-expand').onclick = () => {
+  store.setGroupAlwaysExpand(!store.state.groupAlwaysExpand);
+  renderSettingsMenu();
+};
 
 // 快捷「清空」：清空聊天记录 + 释放服务端暂存（不动被控机本地文件）
 $('btn-clear-device').onclick = async () => {
@@ -5039,6 +5114,8 @@ store.on('selected', () => {
   scheduleRefreshGrants();
 });
 store.on('messages', () => {
+  // 消息变更（含聚合开关切换 emit）既影响设备侧栏徽标，也影响时间线分组形态
+  renderTimeline();
   renderDevices();
 });
 store.on('view', () => {

@@ -9,6 +9,9 @@ const LS_VIEW_MODE = 'locallink_view_mode';
 const LS_GUIDE_OPEN = 'locallink_guide_open';
 const LS_READ_TS = 'locallink_read_ts';
 const LS_HIDE_SELF = 'locallink_hide_self';
+// 批量消息聚合（任务 12-10-ui-batch-groups）：默认开启；「始终展开」仅影响组卡初始形态
+const LS_GROUP_MSGS = 'locallink_group_msgs';
+const LS_GROUP_ALWAYS_EXPAND = 'locallink_group_always_expand';
 
 const listeners = new Map();
 
@@ -73,6 +76,8 @@ export const state = {
   composerSettings: { destPath: '', conflict: 'rename', workDir: '' },
   pendingFiles: [], // 文件模式下待发送的文件
   hideSelf: localStorage.getItem(LS_HIDE_SELF) === '1', // 在左侧列表隐藏「本机」
+  groupMessages: localStorage.getItem(LS_GROUP_MSGS) !== '0', // 连续命令/文件/图片折叠成组
+  groupAlwaysExpand: localStorage.getItem(LS_GROUP_ALWAYS_EXPAND) === '1', // 分组默认展开（不折叠九宫格/组头）
   provision: { deviceId: null, label: '' },
 };
 
@@ -261,6 +266,18 @@ export function setHideSelf(hide) {
   state.hideSelf = !!hide;
   localStorage.setItem(LS_HIDE_SELF, state.hideSelf ? '1' : '0');
   emit('devices');
+}
+
+export function setGroupMessages(on) {
+  state.groupMessages = !!on;
+  localStorage.setItem(LS_GROUP_MSGS, state.groupMessages ? '1' : '0');
+  emit('messages'); // 聚合只影响渲染：时间线重画即可
+}
+
+export function setGroupAlwaysExpand(on) {
+  state.groupAlwaysExpand = !!on;
+  localStorage.setItem(LS_GROUP_ALWAYS_EXPAND, state.groupAlwaysExpand ? '1' : '0');
+  emit('messages');
 }
 
 export function setSkill(skill) {

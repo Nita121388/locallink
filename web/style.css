@@ -556,6 +556,71 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .exec-running { padding: 6px 0; }
 .exec-foot { margin-top: 8px; }
 
+/* ---------------- 消息聚合组（12-10-ui-batch-groups） ----------------
+   命令组 / 文件组 / 图片组：折叠态只占一行组头，展开后才渲染子卡。
+   组头用浅底色 + 左侧色条与单卡区分，避免「组」与「单条」视觉同质。 */
+.msg-group {
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface);
+  box-shadow: var(--shadow-xs); overflow: hidden; width: 100%;
+}
+.group-head {
+  display: flex; align-items: center; gap: 9px; padding: 11px 14px; cursor: default;
+  background: var(--bg-subtle); border-left: 3px solid var(--brand); min-height: 46px; user-select: none;
+}
+.msg-group.togglable .group-head { cursor: pointer; }
+.group-head:hover { filter: brightness(0.985); }
+.group-head:focus-visible { outline: 2px solid var(--brand-border); outline-offset: -2px; }
+.msg-group.file-group .group-head { border-left-color: var(--green); }
+.msg-group.image-group .group-head { border-left-color: #9333ea; }
+.group-caret {
+  flex: 0 0 auto; width: 14px; text-align: center; color: var(--text-muted); font-size: 10px;
+  transition: transform 0.18s var(--ease-spring);
+}
+.msg-group.open .group-caret { transform: rotate(90deg); }
+.group-icon { flex: 0 0 auto; font-size: 14px; }
+.group-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-count { color: var(--brand); }
+.msg-group.file-group .group-count { color: var(--green); }
+.msg-group.image-group .group-count { color: #9333ea; }
+.group-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.group-span { font-family: var(--font-mono); }
+.group-bytes { font-family: var(--font-mono); }
+.group-status {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: var(--radius-pill);
+  font-weight: 600; border: 1px solid var(--border); background: var(--bg-surface);
+}
+.group-status.ok { color: var(--green); background: var(--green-soft); border-color: var(--green-border); }
+.group-status.bad { color: var(--red); background: var(--red-soft); border-color: var(--red-border); }
+.group-status.run { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-border); animation: pulse 1.2s ease-in-out infinite; }
+.group-items { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-top: 1px dashed var(--border); }
+.group-items .exec-card { width: 100%; }
+
+/* 图片组折叠态九宫格：9 格，>9 时第 9 格压暗盖 +N */
+.group-img-grid {
+  display: grid; grid-template-columns: repeat(3, 72px); grid-auto-rows: 72px; gap: 6px;
+  padding: 12px 14px; border-top: 1px dashed var(--border); width: max-content; max-width: 100%;
+}
+.group-img-cell {
+  position: relative; border-radius: var(--radius-sm); overflow: hidden; background: var(--bg-subtle);
+  display: grid; place-items: center; box-shadow: var(--shadow-xs);
+}
+.group-img-cell.dimmed::after { content: ''; position: absolute; inset: 0; background: rgba(15, 23, 42, 0.55); }
+.group-img-more {
+  position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+  color: #fff; font-size: 15px; font-weight: 700;
+}
+.group-img-ph { font-size: 13px; color: var(--text-muted); }
+.group-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.group-img-cell { cursor: default; }
+.msg-group.togglable .group-img-cell { cursor: pointer; }
+
+@media (max-width: 768px) {
+  .group-head { flex-wrap: wrap; row-gap: 4px; padding: 10px 12px; }
+  .group-meta { margin-left: 0; width: 100%; }
+  .group-img-grid { grid-template-columns: repeat(3, 64px); grid-auto-rows: 64px; }
+}
+
+
 /* ---------------- 输入区 ---------------- */
 /* 输入区：与时间线之间不画分隔线（上边框不显示，靠留白与输入框自身边界区分），整体更干净 */
 .composer-wrap { padding: 12px 18px 14px; background: var(--bg-surface); border-top: none; flex-shrink: 0; }

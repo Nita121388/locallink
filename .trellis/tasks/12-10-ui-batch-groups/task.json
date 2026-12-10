@@ -3,7 +3,7 @@
   "name": "ui-batch-groups",
   "title": "界面优化：小间隔批量命令聚合显示为命令组，同理文件组/图片组",
   "description": "Web 消息流中小间隔连续到达的批量命令聚合为可折叠命令组渲染，文件、图片同样按组聚合，减少刷屏",
-  "status": "planning",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": null,
@@ -11,8 +11,8 @@
   "creator": "nita",
   "assignee": "nita",
   "createdAt": "2026-12-10",
-  "completedAt": null,
-  "branch": null,
+  "completedAt": "2026-12-10",
+  "branch": "audit/2026-12-10",
   "base_branch": "master",
   "worktree_path": null,
   "commit": null,
@@ -20,7 +20,15 @@
   "subtasks": [],
   "children": [],
   "parent": null,
-  "relatedFiles": [],
-  "notes": "",
+  "relatedFiles": [
+    "web/grouping.js",
+    "web/components/messageGroup.js",
+    "web/app.js",
+    "web/store.js",
+    "web/style.css",
+    "web/index.html",
+    "tests/grouping-test.mjs"
+  ],
+  "notes": "已实施：web/grouping.js（纯函数分组）、web/components/messageGroup.js（组卡）、app.js renderTimeline 接入、store 偏好、style.css、index.html 设置入口。验证：tests/grouping-test.mjs 29/29；tests/grouping-ui-check.mjs 10/10（真浏览器 + agent-node）；grants-ui-check 27/27；personal-e2e exit 0；全量 node --check 通过。设计与原型：docs/design/2026-12-10-消息批量聚合组.md / -原型.html",
   "meta": {}
 }
