@@ -102,8 +102,11 @@ export class TokenRequestManager extends EventEmitter {
     finalScopes = Array.from(new Set(finalScopes));
     if (!finalScopes.length) finalScopes = ['read', 'transfer', 'exec'];
 
-    const cleanReason = String(reason || '').trim().slice(0, 200);
-    if (!cleanReason) throw codedError('E_LIMIT', '请填写申请理由（审批人需要知道你要做什么）');
+    const trimmedReason = String(reason || '').trim();
+    if (!trimmedReason) throw codedError('E_BAD_REQ', '请填写申请理由（审批人需要知道你要做什么）');
+    // D-04：与前端 maxlength=200 对齐——超长直接拒，不再静默截断
+    if (trimmedReason.length > 200) throw codedError('E_BAD_REQ', '申请理由最长 200 字（与网页输入框一致）');
+    const cleanReason = trimmedReason;
 
     const cleanName = String(name || '').trim();
     if (cleanName && !/^[a-zA-Z0-9._-]{1,64}$/.test(cleanName)) {

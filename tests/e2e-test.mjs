@@ -1279,13 +1279,13 @@ try {
       body: JSON.stringify({ text: '仅发送期间仍可向外发', target: 'inbox' }),
     });
     assert.notEqual(outboundWhenPaused.status, 403, '「仅发送」时本机仍应能向外发');
-    // 非法 mode 回退到 receive-only（不报错）；管理员可降级但不能替对方开启
+    // 非法 mode 直接 400（D-02：不再静默降级，调用方拿得到反馈）；管理员可降级但不能替对方开启
     const badMode = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
       headers: { Cookie: deviceCookie, ...jsonHeaders },
       body: JSON.stringify({ mode: 'whatever' }),
     });
-    assert.equal(badMode.status, 200);
-    assert.equal(badMode.json.presence, 'receive-only', '非法 mode 应安全回退为可收发');
+    assert.equal(badMode.status, 400, '非法 mode 应返回 400');
+    assert.equal(badMode.json.code, 'E_BAD_REQ', '非法 mode 错误码 E_BAD_REQ');
     const adminToPaused = await httpsReq('POST', `/api/devices/${deviceId}/presence`, {
       headers: { Cookie: adminCookie, ...jsonHeaders },
       body: JSON.stringify({ mode: 'paused' }),
@@ -1648,18 +1648,16 @@ try {
     // 设计 08 §3.1：管理员认证必须收进 ⚙️ 二级菜单（主界面零打扰），不得顶栏平铺
     assert.ok(html.includes('btn-settings'), '顶栏应有 ⚙️ 二级菜单入口');
     assert.ok(html.includes('settings-menu'), '应有 ⚙️ 下拉菜单容器');
-    assert.ok(html.includes('面向服务器运维人员'), '「🔑 认证管理员」应有一行面向运维人员的副标题（长 Tooltip 已收敛）');
+    // 设计 08 §3.1 演进（audit 2026-12-10 对齐现网）：免口令 SSH 认证已收进门禁页的个人认领流程，
+    // 顶栏不再平铺「🔑 认证管理员」；长 Tooltip 仍保持移除状态。
     assert.ok(!html.includes('settings-tooltip'), '长 Tooltip 已移除，不得回退');
-    assert.ok(html.includes('ssh-auth-overlay'), '应有 SSH 认证弹窗');
-    assert.ok(html.includes('ssh-command'), '认证弹窗应展示 SSH 命令');
-    const topbarStart = html.indexOf('<header class="topbar"');
-    const menuStart = html.indexOf('id="settings-menu"');
-    const sshBtnAt = html.indexOf('id="btn-ssh-admin"');
-    const topbarEnd = html.indexOf('</header>');
-    assert.ok(menuStart > topbarStart && sshBtnAt > menuStart, '「🔑 认证管理员」必须位于 ⚙️ 二级菜单内部');
-    // 菜单之外（顶栏直接平铺区域）不得出现「认证管理员」入口
-    const topbarFlat = html.slice(topbarStart, menuStart) + html.slice(html.indexOf('</div>', sshBtnAt) , topbarEnd);
-    assert.ok(!/认证管理员/.test(topbarFlat), '顶栏不得平铺「🔑 认证管理员」（必须收在 ⚙️ 菜单内）');
+    assert.ok(
+      !html.includes('btn-ssh-admin') && !html.includes('ssh-auth-overlay'),
+      '顶栏不得平铺 SSH 认证入口（已收进门禁页认领流程）'
+    );
+    const v2js = fs.readFileSync(path.join(projectRoot, 'web', 'v2.js'), 'utf8');
+    assert.ok(v2js.includes('g-ssh-box') && v2js.includes('g-ssh-cmd'), '门禁页应有免口令 SSH 命令区块');
+    assert.ok(v2js.includes('能 SSH 登录服务器'), 'SSH 免口令入口文案应说清「能 SSH 即可」');
     assert.ok(appJs.includes('ssh-challenge') && appJs.includes('ssh-claim'), '前端应对接 ssh-challenge / ssh-claim');
     assert.ok(appJs.includes('admin-logout'), '前端应有退出管理员身份调用');
   }

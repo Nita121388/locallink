@@ -2143,6 +2143,7 @@ async function cmdGrantRequest(ctx) {
   const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;
 
   if (ctx.flags.json && !wantWait) {
+    // D-01：待批不是失败——JSON 模式 exit 0，用 status:'pending' 区分，别把脚本的 && 链打断
     console.log(
       JSON.stringify(
         {
@@ -2159,7 +2160,7 @@ async function cmdGrantRequest(ctx) {
         2
       )
     );
-    return 2;
+    return 0;
   }
 
   if (!ctx.flags.json) {
@@ -2482,10 +2483,11 @@ async function cmdTokenRequest(ctx) {
     }
     if (!wantWait) {
       if (ctx.flags.json) {
+        // D-01：待批不是失败——JSON 模式 exit 0，用 status:'pending' 区分
         console.log(JSON.stringify({ ok: true, status: 'pending', requestId: res.requestId, code6: res.code6, scopes, days }, null, 2));
-      } else {
-        console.log(`继续等结果：ll.mjs token wait ${res.requestId}`);
+        return 0;
       }
+      console.log(`继续等结果：ll.mjs token wait ${res.requestId}`);
       return 2;
     }
     const timeoutMs = Number(ctx.flags.timeout) > 0 ? Number(ctx.flags.timeout) : 600000;

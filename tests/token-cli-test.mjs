@@ -166,13 +166,14 @@ const httpsReq = (method, pathname, body) =>
   });
 
 try {
-  console.log('\n[K1] agent 自己申请（不需要人做任何事），退出码 2 表示待审批');
+  console.log('\n[K1] agent 自己申请（不需要人做任何事），JSON 模式 exit 0 表示待审批（D-01）');
   let requestId = '';
   let code6 = '';
   {
     const r = await run(['token', 'request', '--scopes', 'read,transfer,exec', '--days', '3', '--reason', 'agent 要抓日志', '--no-wait', '--json']);
     const j = jsonOf(r.stdout);
-    check('退出码 2（待审批）', r.code === 2, `exit=${r.code} ${r.stderr.slice(0, 200)}`);
+    check('退出码 0（待批也算成功）', r.code === 0, `exit=${r.code} ${r.stderr.slice(0, 200)}`);
+    check('status=pending 区分待批', j?.status === 'pending', JSON.stringify(j?.status));
     check('返回 requestId 与校验码', !!j?.requestId && /^\d{6}$/.test(j?.code6 || ''), JSON.stringify(j));
     requestId = j?.requestId || '';
     code6 = j?.code6 || '';

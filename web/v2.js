@@ -130,9 +130,12 @@ export const isMobileViewport = () => mobileViewportMq.matches;
  *
  * 不算的：访客、无代理身份（agentless，CI/外部项目签出来的令牌）。
  * 判定必须跟服务端 isOwnerSession 对齐，否则会出现「按钮在但点了 403」。
+ *
+ * D-09：不再限制 personal——LAN 模式的 SSH 认证管理员同样能看到审批入口
+ * （grant/token 审批 API 在 LAN 本就可用；新设备敲门那类是个人模式专属，
+ * LAN 下拉不到待办，列表自然为空，不构成误导）。
  */
 export const isApprover = () => {
-  if (!isPersonal()) return false;
   const me = store.state.me;
   if (!me || !me.authenticated) return false;
   // 只认「真的显示成管理员」的身份：👑 徽标那种（主口令 master 或 SSH 认证 admin）。

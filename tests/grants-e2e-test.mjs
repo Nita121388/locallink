@@ -202,7 +202,9 @@ try {
     check('把无代理身份当目标 → 400 E_NOT_TARGET', toService.status === 400 && toService.json?.code === 'E_NOT_TARGET', JSON.stringify(toService.json));
 
     const noReason = await askGrant(CK.A, { targetDeviceId: devB, scopes: ['read'], days: 1 });
-    check('缺理由 → 400 E_LIMIT', noReason.status === 400 && noReason.json?.code === 'E_LIMIT', JSON.stringify(noReason.json));
+    check('缺理由 → 400 E_BAD_REQ（D-03/D-04：输入校验码统一）', noReason.status === 400 && noReason.json?.code === 'E_BAD_REQ', JSON.stringify(noReason.json));
+    const longReason = await askGrant(CK.A, { targetDeviceId: devB, scopes: ['read'], days: 1, reason: 'y'.repeat(201) });
+    check('理由超 200 字 → 400（D-04：拒绝而非静默截断）', longReason.status === 400 && longReason.json?.code === 'E_BAD_REQ', JSON.stringify(longReason.json));
 
     const noDevice = await req('POST', '/api/grants/request', { cookie: 'll_session=invalid', body: {} });
     check('无有效会话 → 401 或 400', [400, 401].includes(noDevice.status), String(noDevice.status));

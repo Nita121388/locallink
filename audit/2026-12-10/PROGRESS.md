@@ -7,9 +7,9 @@
 | 项 | 值 |
 |---|---|
 | 分支 | `audit/2026-12-10`（基于 `polish/product-audit` @ c57245a） |
-| 阶段 | ✅ 全部完成（P0-P7） |
-| 最后更新 | 2026-12-10 · 主会话 |
-| 下一步 | 无 —— 等用户拍板 DECISIONS.md 的 D-01..D-12（重点 D-09 / D-11）后按需跟进 |
+| 阶段 | ✅ 全部完成（P0-P7）+ ✅ D-01..D-12 拍板落地（P8） |
+| 最后更新 | 2026-12-10 · 拍板落地会话 |
+| 下一步 | 无 —— D-01..D-12 已按建议方案全部落地（D-05/06/08/10 保持现状）；后续专项见 FIXES.md「未改动」 |
 
 ## 阶段清单
 
@@ -25,6 +25,11 @@
 | P7 | 提交推送 | ✅ 分支 audit/2026-12-10 已推送 |
 
 ## 事件日志（倒序）
+
+- 2026-12-10 · P8 拍板落地：用户批准「按建议方案做」，D-01..D-12 全部落地（F-10..F-17，
+  含顺手修复 SSE/轮询竞态与两套件陈旧 UI 断言）；新增 `run/decisions-smoke.mjs` 21/21；
+  Windows 本机全量回归 16 个套件全绿（详见 FIXES.md「回归验证矩阵」）。决策依据与逐项结果见
+  DECISIONS.md 文末「拍板结果」。
 
 - 2026-12-10 · P6/P7：**收尾**。报告生成（`am render`，10 面板 STE 0 警告）→ `04-report/index.html` + `~/Primary/Apps/answer-me-with-html/anydoor-audit-2026-12-10.html`（已提交推送 PixelClaw master）；locallink `audit/2026-12-10` 分支全部提交并推送。
 - 2026-12-10 · P3 补充：UI 套件修复过程中顺手修掉 **F-07（Esc ReferenceError，157e67b 遗留）** 与 **F-08（移动端 44px）**；personal-browser-check 修 Chrome 路径 + 平台断言后 22/22（其「审批 Tab 存在」通过反证了 D-09：personal 有、LAN 无）。

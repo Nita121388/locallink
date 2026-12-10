@@ -67,6 +67,8 @@ const deviceId = crypto.randomUUID();
 const deviceToken = crypto.randomBytes(32).toString('hex');
 // 第二个参与者：CLI Token 身份（验证参与者条/点击筛选/名片真实统计）
 const cliToken = crypto.randomBytes(32).toString('hex');
+// 管理员 API Token（侧栏新流程需要主人批准凭证申请）
+const adminApiToken = crypto.randomBytes(32).toString('hex');
 const cfg = {
   host: '127.0.0.1',
   port: 0,
@@ -86,7 +88,10 @@ const cfg = {
   // 旧账号体系残留字段：去账号化后应被忽略（兼容测试）
   users: [{ username: 'legacy', salt: 'x', hash: 'y', scopes: ['admin'] }],
   admin: { username: 'legacy', passwordSalt: 'x', passwordHash: 'y', sessionTtlHours: 12 },
-  apiTokens: [{ name: 'browser-check-cli', tokenSha256: sha256Hex(cliToken), scopes: ['read', 'transfer', 'exec'] }],
+  apiTokens: [
+    { name: 'browser-check-cli', tokenSha256: sha256Hex(cliToken), scopes: ['read', 'transfer', 'exec'] },
+    { name: 'browser-check-admin', tokenSha256: sha256Hex(adminApiToken), scopes: ['read', 'transfer', 'exec', 'admin'] },
+  ],
   devices: [{ deviceId, label: 'BROWSER-PC', tokenSha256: sha256Hex(deviceToken) }],
 };
 fs.writeFileSync(path.join(root, 'server-config.json'), JSON.stringify(cfg, null, 2));
@@ -296,21 +301,22 @@ try {
     JSON.stringify(accountUiGone)
   );
 
-  // ---------- 3a. ⚙️ 二级菜单：收纳身份信息 + 随机头像 + 认证管理员（主界面零打扰） ----------
+  // ---------- 3a. ⚙️ 二级菜单：收纳身份信息 + 随机头像 + 管理员登录（主界面零打扰） ----------
   await evaluate(`document.getElementById('btn-settings').click(); true`);
   await sleep(200);
   const menuState = await evaluate(`(() => {
     const menu = document.getElementById('settings-menu');
-    const sshBtn = document.getElementById('btn-ssh-admin');
-    const sub = sshBtn?.querySelector('.settings-item-sub');
+    const adminBtn = document.getElementById('btn-admin-identity');
+    const offBtn = document.getElementById('btn-admin-off');
+    const sub = offBtn?.querySelector('.settings-item-sub');
     return {
       open: !menu.classList.contains('hidden'),
-      sshInsideMenu: !!sshBtn && menu.contains(sshBtn),
-      sshVisible: !!sshBtn && !sshBtn.classList.contains('hidden'),
+      adminInsideMenu: !!adminBtn && menu.contains(adminBtn),
+      adminVisible: !!adminBtn && !adminBtn.classList.contains('hidden'),
+      offVisible: !!offBtn && !offBtn.classList.contains('hidden'),
       tooltip: sub ? sub.textContent.trim() : '',
       hasRandomAvatar: !!document.getElementById('btn-random-avatar'),
       hasName: (document.getElementById('settings-name').textContent || '').length > 0,
-      logoutHidden: document.getElementById('btn-admin-logout').classList.contains('hidden'),
       renameRandomInsideMenu: !!document.getElementById('btn-rename-device') && menu.contains(document.getElementById('btn-rename-device')),
       renameCustomInsideMenu: !!document.getElementById('btn-rename-custom') && menu.contains(document.getElementById('btn-rename-custom')),
       renameRandomVisible: !document.getElementById('btn-rename-device').classList.contains('hidden'),
@@ -318,6 +324,8 @@ try {
       // 与随机头像同组（同一 .settings-section）
       sameGroup: document.getElementById('btn-random-avatar').parentElement === document.getElementById('btn-rename-device').parentElement,
       headerHasRename: !!document.querySelector('.main-header-right #btn-rename-device, .main-header-right #btn-rename-custom, .main-title-row #btn-rename-custom'),
+      // 旧入口不得回退（已收敛成「管理员登录」一个入口）
+      legacyEntry: !!document.getElementById('btn-ssh-admin') || !!document.getElementById('btn-admin-logout'),
     };
   })()`);
   check('⚙️ 二级菜单可展开且含身份信息', menuState.open && menuState.hasName, JSON.stringify(menuState));
@@ -327,13 +335,10 @@ try {
     JSON.stringify(menuState)
   );
   check('工作区头部不再平铺换名按钮', menuState.headerHasRename === false);
-  check('「🔑 认证管理员」收在二级菜单内（不在顶栏平铺）', menuState.sshInsideMenu && menuState.sshVisible);
-  check(
-    '「🔑 认证管理员」有一行面向运维人员的副标题（长 Tooltip 已收敛）',
-    /面向服务器运维人员/.test(menuState.tooltip),
-    menuState.tooltip.slice(0, 40)
-  );
-  check('非管理员时菜单显示「认证管理员」而不显示「退出管理员」', menuState.logoutHidden === true);
+  check('「🔑 管理员登录」收在二级菜单内（不在顶栏平铺）', menuState.adminInsideMenu && menuState.adminVisible);
+  check('「取消管理员权限」有一行面向运维人员的副标题', /回到普通设备身份/.test(menuState.tooltip), menuState.tooltip.slice(0, 40));
+  check('非管理员时只显示「管理员登录」，不显示「取消管理员权限」', menuState.offVisible === false);
+  check('旧版「认证管理员 / 退出管理员」入口已不存在（单入口收敛）', menuState.legacyEntry === false, JSON.stringify(menuState));
 
   // 权限纠偏：普通设备会话无权访问服务端全局存储；Skill 抽屉与全局占用条均隐藏
   const ownerRestricted = await evaluate(`(async () => ({
@@ -342,17 +347,19 @@ try {
     storageBarHidden: document.getElementById('server-storage-bar').classList.contains('hidden'),
   }))()`);
   check('设备主人访问 /api/storage/stats 返回 403', ownerRestricted.statsStatus === 403, String(ownerRestricted.statsStatus));
-  check('设备主人隐藏 AI Skill 抽屉与服务端占用条', ownerRestricted.guideHidden && ownerRestricted.storageBarHidden, JSON.stringify(ownerRestricted));
+  // 设计演进：AI Skill 抽屉对「有设备身份」的会话开放（申请→审批可用），设备主人可见；
+  // 但非管理员仍看不到服务端全局占用条
+  check('设备主人可见 AI Skill 抽屉（申请主体闸门），但服务端占用条仍隐藏', ownerRestricted.guideHidden === false && ownerRestricted.storageBarHidden, JSON.stringify(ownerRestricted));
 
   // ---------- 3b. 走真实 UI 完成 SSH 免密管理员认证（弹窗 → 终端核销 → 自动升级） ----------
-  await evaluate(`document.getElementById('btn-ssh-admin').click(); true`);
-  await waitFor(`(document.getElementById('ssh-command')?.textContent || '').includes('approve-admin.js')`, 12000, 'SSH 命令生成');
-  const sshCmd = await evaluate(`document.getElementById('ssh-command').textContent`);
+  await evaluate(`document.getElementById('btn-admin-identity').click(); true`);
+  await waitFor(`(document.getElementById('admin-identity-cmd')?.textContent || '').includes('approve-admin.js')`, 12000, 'SSH 命令生成');
+  const sshCmd = await evaluate(`document.getElementById('admin-identity-cmd').textContent`);
   check('认证弹窗展示一行 SSH 命令（BatchMode 免密）', /ssh -o BatchMode=yes .+server\/scripts\/approve-admin\.js [A-Z0-9]{8}/.test(sshCmd), sshCmd.slice(0, 70));
   const code = (sshCmd.match(/approve-admin\.js\s+([A-Z0-9]{8})/) || [])[1];
   check('弹窗展示 8 位一次性校验码', !!code, String(code));
-  const countdown = await evaluate(`document.getElementById('ssh-status').textContent`);
-  check('弹窗有倒计时状态条', /剩余\s*\d+s/.test(countdown), countdown);
+  const countdown = await evaluate(`document.getElementById('admin-identity-status').textContent`);
+  check('弹窗有倒计时状态条', /(剩余|等待命令执行…)\s*\d+s/.test(countdown), countdown);
 
   // 真实执行服务器核销脚本（模拟运维人员在服务器终端跑命令）
   // 注意：必须用异步 execFile，不能 execFileSync —— 服务端就在本进程内，同步阻塞会让请求永远等不到响应
@@ -370,7 +377,7 @@ try {
     statsStatus: await fetch('/api/storage/stats', { credentials: 'same-origin' }).then(r => r.status),
     guideHidden: document.getElementById('guide-sidebar').classList.contains('hidden'),
     storageBarHidden: document.getElementById('server-storage-bar').classList.contains('hidden'),
-    overlayHidden: document.getElementById('ssh-auth-overlay').classList.contains('hidden'),
+    overlayHidden: document.getElementById('admin-identity-overlay').classList.contains('hidden'),
   }))()`);
   check('升级后可访问服务端全局存储（200）', afterUpgrade.statsStatus === 200, String(afterUpgrade.statsStatus));
   check('升级后 Skill 抽屉与服务端占用条恢复', !afterUpgrade.guideHidden && !afterUpgrade.storageBarHidden, JSON.stringify(afterUpgrade));
@@ -380,11 +387,11 @@ try {
   await evaluate(`document.getElementById('btn-settings').click(); true`);
   await sleep(150);
   const adminMenu = await evaluate(`({
-    sshHidden: document.getElementById('btn-ssh-admin').classList.contains('hidden'),
-    logoutVisible: !document.getElementById('btn-admin-logout').classList.contains('hidden'),
+    sshHidden: document.getElementById('btn-admin-identity').classList.contains('hidden'),
+    logoutVisible: !document.getElementById('btn-admin-off').classList.contains('hidden'),
     role: document.getElementById('settings-role').textContent,
   })`);
-  check('管理员态菜单显示「退出管理员身份」', adminMenu.sshHidden && adminMenu.logoutVisible, JSON.stringify(adminMenu));
+  check('管理员态菜单只显示「取消管理员权限」', adminMenu.sshHidden && adminMenu.logoutVisible, JSON.stringify(adminMenu));
   await evaluate(`document.body.click(); true`);
 
   // ---------- 3c. 随机 Emoji 头像（点 ⚙️ 菜单 / 工作区头像） ----------
@@ -411,13 +418,15 @@ try {
     listEmoji.length > 0 && listEmoji !== '👤' && [...listEmoji][0] === avatarApi,
     `${avatarShown.list} vs api ${avatarApi}`
   );
-  check('工作区头部头像与列表/服务端一致', avatarShown.header.trim() === avatarApi, `${avatarShown.header} vs ${avatarApi}`);
+  // 管理员登录后头像会叠 👑 角标（ed04310），对比时剥掉角标
+  const stripCrown = (s) => String(s || '').replace(/👑/g, '').replace(/\s/g, '');
+  check('工作区头部头像与列表/服务端一致', stripCrown(avatarShown.header) === avatarApi, `${avatarShown.header} vs ${avatarApi}`);
   // SSE init 不得用无头像的裸设备视图覆盖列表（本回归的根因）
   const afterReloadAvatar = await evaluate(`(async () => {
     await new Promise(r => setTimeout(r, 1500));
     return document.querySelector('.device-item .avatar')?.textContent.trim() || '';
   })()`);
-  check('SSE 实时推送后头像不丢（列表仍为该 Emoji）', afterReloadAvatar === avatarApi, `${afterReloadAvatar} vs ${avatarApi}`);
+  check('SSE 实时推送后头像不丢（列表仍为该 Emoji）', stripCrown(afterReloadAvatar) === avatarApi, `${afterReloadAvatar} vs ${avatarApi}`);
 
   // 菜单内的「随机换名」：点击后设备名变化并落库
   const nameBefore = await evaluate(`document.getElementById('cur-device-name').textContent`);
@@ -581,31 +590,52 @@ try {
   const fileBubble = await evaluate(`document.querySelector('.file-card .file-name')?.textContent || ''`);
   check('确认发送后文件卡片出现', fileBubble === 'browser-drop.txt', fileBubble);
 
-  // ---------- 10. 右侧 Skill 引导 ----------
+  // ---------- 10. 右侧 AI/CLI 侧栏（2026-12-09 改版：申请 → 审批 → 安装命令） ----------
+  const guideHeads = await evaluate(`[...document.querySelectorAll('#install-guide .guide-step-head h3')].map(h => h.textContent)`);
+  check(
+    '侧栏三步结构（申请凭证 / 安装 Skill / 怎么用）',
+    guideHeads.includes('申请凭证') && guideHeads.includes('在本机安装 Skill'),
+    JSON.stringify(guideHeads)
+  );
+  // 设备侧在抽屉里提交申请（新流程：填理由 → 服务端待审批 → 主人批 → 同位置出安装命令）
   await evaluate(`(() => {
-    document.getElementById('skill-token-name').value = 'browser-check-token';
-    [...document.querySelectorAll('.scope-row input')].forEach(c => { c.checked = true; });
-    document.querySelector('.guide-step .btn-primary').click();
+    const form = document.querySelector('#install-guide .guide-form');
+    if (!form) return false;
+    form.querySelector('input[type="text"]').value = 'browser-check 申请凭证';
+    form.querySelector('.btn-primary').click();
     return true;
   })()`);
-  await waitFor(`(document.querySelector('.guide-cmd')?.textContent || '').length > 40`, 12000, '安装命令生成');
-  const psCmd = await evaluate(`document.querySelector('.guide-cmd').textContent`);
+  let pendJson = null;
+  for (let i = 0; i < 20; i++) {
+    const pend = await httpsReq('GET', '/api/tokens/requests/pending', { headers: { Authorization: `Bearer ${adminApiToken}` } });
+    if ((pend.json?.requests || []).length) { pendJson = pend.json; break; }
+    await sleep(300);
+  }
+  const tokenReqId = pendJson?.requests?.[0]?.requestId || '';
+  check('设备侧申请提交成功（服务端收到待审批）', !!tokenReqId, JSON.stringify(pendJson || {}).slice(0, 160));
+  const decide = await httpsReq('POST', `/api/tokens/requests/${tokenReqId}/decide`, {
+    headers: { Authorization: `Bearer ${adminApiToken}` },
+    body: { action: 'approve', days: 3 },
+  });
+  check('管理员批准凭证申请', decide.status === 200, `${decide.status} ${JSON.stringify(decide.json).slice(0, 120)}`);
+  // 抽屉应在 3s 轮询 / SSE 补拉后自动出安装命令，不用刷新
+  await waitFor(`(document.querySelector('#install-guide .guide-cmd')?.textContent || '').length > 40`, 20000, '安装命令生成');
+  const psCmd = await evaluate(`document.querySelector('#install-guide .guide-cmd').textContent`);
   check(
-    '右侧生成 Skill 安装命令（PowerShell，无 EncodedCommand）',
+    '获批后自动给出 Skill 安装命令（PowerShell，无 EncodedCommand）',
     psCmd.includes('powershell') && !psCmd.includes('EncodedCommand'),
     psCmd.slice(0, 60)
   );
   const unixCmd = await evaluate(`
     (async () => {
-      [...document.querySelectorAll('.guide-step .segmented button')].find(b => b.textContent.includes('macOS')).click();
-      await new Promise(r => setTimeout(r, 120));
-      return document.querySelector('.guide-cmd').textContent;
+      const tab = [...document.querySelectorAll('#install-guide .guide-step .segmented button')].find(b => b.textContent.includes('macOS'));
+      tab.click();
+      await new Promise(r => setTimeout(r, 150));
+      return document.querySelector('#install-guide .guide-cmd').textContent;
     })()
   `);
   check('可切到 macOS/Linux 安装命令', unixCmd.trim().startsWith('sh -c'), unixCmd.slice(0, 40));
-  const tokenNames = await evaluate(`[...document.querySelectorAll('.token-row .token-name')].map(n => n.textContent)`);
-  check('已发放 Token 列表（无明文）', Array.isArray(tokenNames) && tokenNames.includes('browser-check-token'), JSON.stringify(tokenNames));
-  const promptCount = await evaluate(`document.querySelectorAll('.prompt-item').length`);
+  const promptCount = await evaluate(`document.querySelectorAll('#install-guide .prompt-item').length`);
   check('示例提问绑定当前设备', promptCount >= 3, String(promptCount));
 
   // ---------- 11. 无横幅 + 全站零「接入」字样（打开即用，零心理负担） ----------

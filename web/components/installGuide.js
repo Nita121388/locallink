@@ -299,6 +299,7 @@ export function createInstallGuide({ api, toast: toastFn, refreshTokens, refresh
     const mine = store.state.myTokenRequests || [];
     const pending = mine[0];
     if (pending) {
+      lastPendingId = pending.requestId;
       applyForm.classList.add('hidden');
       pendingNotice.classList.add('hidden');
       waitingBox.classList.remove('hidden');
@@ -310,6 +311,22 @@ export function createInstallGuide({ api, toast: toastFn, refreshTokens, refresh
       );
       ensurePolling(pending.requestId);
     } else {
+      // 竞态修复（2026-12-10，browser-check 逼出）：SSE token.decided 几乎总比轮询 tick 先到
+      // （审批一发生 SSE 立即广播，而轮询间隔 3s），待办清空时轮询已被 stopPolling 掉，
+      // 安装命令就永远不会出现——与「批下来后自动出现，不用刷新」的承诺矛盾。
+      // 这里用手里的 pollSecret 补拉一次结果（含 install），只补一次。
+      const lostId = lastPendingId;
+      const secret = lostId ? pollSecrets.get(lostId) : '';
+      if (lostId && secret && !store.state.skill) {
+        lastPendingId = '';
+        pollSecrets.delete(lostId);
+        api(`/api/tokens/requests/${encodeURIComponent(lostId)}/status?secret=${encodeURIComponent(secret)}`)
+          .then((data) => {
+            if (data?.status === 'approved') return applyApproved(data);
+            if (data?.status === 'rejected') say(`凭证申请被拒：${data.note || '未说明理由'}`, 'error');
+          })
+          .catch(() => {});
+      }
       applyForm.classList.remove('hidden');
       pendingNotice.classList.add('hidden');
       waitingBox.classList.add('hidden');
@@ -327,6 +344,7 @@ export function createInstallGuide({ api, toast: toastFn, refreshTokens, refresh
   const pollSecrets = new Map(); // requestId -> pollSecret
   let pollTimer = null;
   let pollRequestId = '';
+  let lastPendingId = ''; // 最近一次在等的申请（SSE 抢跑时用它补拉结果）
 
   const stopPolling = () => {
     if (pollTimer) clearTimeout(pollTimer);

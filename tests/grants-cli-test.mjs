@@ -188,12 +188,13 @@ try {
     check('只提示不自动执行（没有产生 pending 申请）', Object.keys(JSON.parse(fs.existsSync(grantStore) ? fs.readFileSync(grantStore, 'utf8') : '{"requests":{}}').requests || {}).length === 0);
   }
 
-  console.log('\n[C1] grant request --no-wait：拿到 requestId + 校验码，退出码 2');
+  console.log('\n[C1] grant request --no-wait：拿到 requestId + 校验码，退出码 0（D-01：待批不算失败）');
   let firstRequestId = '';
   {
     const r = await run(['grant', 'request', 'TARGET-PC', '--scopes', 'read', '--days', '1', '--reason', '跑回归脚本', '--no-wait', '--json']);
     const j = jsonOf(r.stdout);
-    check('退出码 2（待审批）', r.code === 2, `exit=${r.code} ${r.stderr.slice(0, 200)}`);
+    check('退出码 0（JSON 模式待批也算成功）', r.code === 0, `exit=${r.code} ${r.stderr.slice(0, 200)}`);
+    check('status=pending 区分待批', j?.status === 'pending', JSON.stringify(j?.status));
     check('返回 requestIds 与 6 位校验码', Array.isArray(j?.requestIds) && j.requestIds.length === 1 && /^\d{6}$/.test(j?.code6 || ''), JSON.stringify(j));
     firstRequestId = j?.requestIds?.[0] || '';
     check('申请落盘到 grants.json（可断点续等）', !!jsonOf(fs.readFileSync(grantStore, 'utf8'))?.requests?.[firstRequestId]);
@@ -233,7 +234,7 @@ try {
     const r = await run(['grant', 'request', 'TARGET-PC', '--scopes', 'exec', '--days', '1', '--reason', '需要执行权限', '--no-wait', '--json']);
     const j = jsonOf(r.stdout);
     const reqId = j?.requestIds?.[0];
-    check('第二条申请建立', r.code === 2 && !!reqId, `exit=${r.code}`);
+    check('第二条申请建立', r.code === 0 && !!reqId, `exit=${r.code}`);
     const deny = await httpsReq('POST', `/api/grants/${reqId}/decide`, { action: 'reject', note: '现在不方便' });
     check('管理员拒绝成功', deny.status === 200, String(deny.status));
     const w = await run(['grant', 'wait', reqId, '--json']);

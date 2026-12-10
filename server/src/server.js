@@ -611,10 +611,14 @@ export function createServerApp(configPathArg) {
     const limit = auth.checkRateLimit(ip, action);
     if (limit.blocked) {
       audit.write({ action: 'auth.rate_limited', ip, scope: action });
+      const sec = Number(limit.retryAfterSec) || 0;
+      const wait = sec >= 60 ? `${Math.ceil(sec / 60)} 分钟` : `${sec} 秒`;
       res.status(429).json({
         ok: false,
         code: 'E_LIMIT',
-        msg: `尝试次数过多，请 ${limit.retryAfterSec} 秒后再试`,
+        // D-07：锁定与「口令输错」必须说清是两件事，否则用户会怀疑自己记错口令反复试
+        msg: `尝试次数过多，已临时锁定，请 ${wait}后再试`,
+        retryAfterSec: sec,
       });
       return false;
     }
@@ -659,7 +663,7 @@ export function createServerApp(configPathArg) {
     const patch = {};
     const name = String(req.body?.name || '').trim();
     if (name) {
-      if (name.length > 24) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '名字最长 24 字' });
+      if (name.length > 24) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '名字最长 24 字' });
       patch.name = name;
     }
     const action = String(req.body?.action || '').trim();
@@ -667,7 +671,7 @@ export function createServerApp(configPathArg) {
       patch.avatar = randomAvatar(prev.avatar || null);
     } else if (req.body && req.body.emoji != null) {
       const emoji = sanitizeAvatarEmoji(req.body.emoji);
-      if (!emoji) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'emoji 必须是单个 Emoji 字符' });
+      if (!emoji) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'emoji 必须是单个 Emoji 字符' });
       patch.avatar = { emoji, bg: String(req.body.bg || prev.avatar?.bg || avatarFor(`guest:${guestId}`).bg) };
     } else if (req.body?.rotateAvatar) {
       // 旧接口兼容：轮换头像
@@ -836,7 +840,7 @@ export function createServerApp(configPathArg) {
         .json({ ok: false, code: 'E_UNCONFIGURED', msg: '服务器尚未设置个人主口令，请先在服务器执行 init-config --mode personal' });
     }
     const passphrase = String(req.body?.passphrase || '');
-    if (!passphrase) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '请输入个人主口令' });
+    if (!passphrase) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '请输入个人主口令' });
     // 同 IP 连续错 5 次锁 15 分钟（设计 09 §9.2.4；可用 auth.masterLogin 覆盖阈值）
     const lockCfg = config.auth.masterLogin || {};
     const failLimit = Number(lockCfg.limit) || 5;
@@ -1302,6 +1306,7 @@ export function createServerApp(configPathArg) {
       E_SELF_APPROVE: 403,
       E_DENY_DEVICE: 400,
       E_SELF: 400,
+      E_BAD_REQ: 400,
       E_LIMIT: 400,
       E_NOT_TARGET: 400,
       E_DENY: 403,
@@ -2385,9 +2390,20 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
     // 设备删除时级联清理授权：否则会留下指向不存在设备的「幽灵权限」
     const purgedGrants = grants.purgeForDevice(deviceId);
-    audit.write({ action: 'device.removed', actor: req.auth.actor, deviceId, purgedGrants });
+    // D-11：消息历史一并级联清理（否则 /messages 仍可读到不可达的孤儿数据，越积越多）
+    const cleared = messageStore.clearDevice(deviceId);
+    const purgedMessages = (cleared?.removed || []).length;
+    const purgedStaging = transfers.purgeDeviceStaging(deviceId);
+    audit.write({
+      action: 'device.removed',
+      actor: req.auth.actor,
+      deviceId,
+      purgedGrants,
+      purgedMessages,
+      purgedStagingFiles: purgedStaging?.deletedFiles || 0,
+    });
     broadcastSse('device.removed', { deviceId });
-    res.json({ ok: true, purgedGrants });
+    res.json({ ok: true, purgedGrants, purgedMessages, purgedStagingFiles: purgedStaging?.deletedFiles || 0 });
   });
 
   app.post('/api/devices/:deviceId/text', auth.middleware('transfer'), async (req, res) => {
@@ -2403,7 +2419,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
     const { text, target = 'inbox', title } = req.body || {};
     if (typeof text !== 'string') {
-      return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'text 必须为字符串' });
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'text 必须为字符串' });
     }
     if (Buffer.byteLength(text, 'utf8') > 1024 * 1024) {
       return res.status(413).json({ ok: false, code: 'E_LIMIT', msg: '单条文本不能超过 1MB' });
@@ -2671,8 +2687,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     let label = String(req.body?.label || '').trim();
     if (action === 'random') label = randomName();
     if (action === 'suggest') label = nameFromSeed(deviceId);
-    if (!label) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'label 不能为空' });
-    if (label.length > 40) return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: '名字最长 40 字' });
+    if (!label) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'label 不能为空' });
+    if (label.length > 40) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '名字最长 40 字' });
 
     const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
     const rawEntry = (raw.devices || []).find((d) => d.deviceId === deviceId);
@@ -2748,7 +2764,15 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
     const isAdmin = (req.auth.scopes || []).includes('admin');
     const requested = String(req.body?.mode || 'receive-only');
-    const mode = ['available', 'paused', 'receive-only'].includes(requested) ? requested : 'receive-only';
+    // D-02：非法枚举不再静默降级成 receive-only（调用方会误以为已切成功），直接 400
+    if (!['available', 'paused', 'receive-only'].includes(requested)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'E_BAD_REQ',
+        msg: `mode 只能是 available / paused / receive-only（收到「${requested.slice(0, 30)}」）`,
+      });
+    }
+    const mode = requested;
 
     if (!isOwnDevice && !isAdmin) {
       return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机可以开启/关闭接单状态' });
@@ -2848,6 +2872,23 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         return res.status(429).json({ ok: false, code: 'E_LIMIT', msg: '今日发送配额已用完' });
       }
       destPath = `guests\\${req.auth.guestId}\\${String(filename).replace(/[\\/]/g, '_')}`;
+    }
+
+    // D-12（B-04 / F-05b）：服务端前置拒绝穿越、绝对路径、盘符、UNC（两种分隔符都拦），
+    // 不再把「..\..\x」这类值透传给 agent 当普通文件名。访客 destPath 由服务端拼，只需拦文件名。
+    const rejectBadPath = (label, value) => {
+      const v = String(value || '').trim();
+      if (!v) return null;
+      if (v.startsWith('\\\\') || v.startsWith('//')) return `${label}禁止 UNC 路径`;
+      if (/^[A-Za-z]:$/.test(v) || /^[A-Za-z]:[\\/]/.test(v)) return `${label}禁止 Windows 盘符路径`;
+      if (v.startsWith('/') || v.startsWith('\\')) return `${label}禁止绝对路径`;
+      const segs = v.split(/[\\/]+/).filter(Boolean);
+      if (segs.some((s) => s === '..' || s === '.')) return `${label}不能包含 . 或 .. 目录段`;
+      return null;
+    };
+    const badPath = rejectBadPath('文件名', filename) || (!req.auth.guestId ? rejectBadPath('目标路径', destPath) : null);
+    if (badPath) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: badPath });
     }
 
     // mobile 设备（纯 Web/PWA）：文件直接落在服务端暂存，手机打开页面即可下载
@@ -2982,6 +3023,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
 
   app.get('/api/devices/:deviceId/messages', auth.middleware('read'), (req, res) => {
     const { deviceId } = req.params;
+    // D-11：设备已删除时不给空的 200（否则同一服务端里「不存在」与「没消息」分不清）
+    if (!config.devices.some((d) => d.deviceId === deviceId)) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
     if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
     const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 500);
     const messages = messageStore.list(deviceId, limit, (m) => !!visibleMessageFor(req.auth, m));
