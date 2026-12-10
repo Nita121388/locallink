@@ -1424,7 +1424,11 @@ async function revokeGrant(g, fromView) {
 
 $('grant-pending-bell').onclick = () => {
   const first = (grantSelf?.pendingMine || [])[0];
-  if (first) store.selectDevice(first.targetDeviceId);
+  if (!first) return;
+  store.selectDevice(first.targetDeviceId);
+  // 必须给可见反馈：如果当前已经停在目标设备上，selectDevice 是静默 no-op，
+  // 点了看起来就是「没反应」（2026-12-10 真实反馈）。顺带说清去哪等审批。
+  toast(`对「${first.targetLabel}」的授权申请（${grantScopeText(first.scopes)}）仍在等管理员审批`, 'info');
 };
 $('btn-grant-manage').onclick = () => {
   closeSettingsMenu();

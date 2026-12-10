@@ -209,6 +209,13 @@ try {
   check('待审批胶囊不显示「申请」按钮', !/申请操作这台设备/.test(pendingText), pendingText);
   await shot('A1-capsule-pending');
 
+  // 顶栏 ⏳ 授权徽标：待审批时必须可见，且点击要有可见反馈（曾经是静默 no-op）
+  const bell = await evaluate(`(() => ({ hidden: document.getElementById('grant-pending-bell')?.classList.contains('hidden'), badge: document.getElementById('grant-pending-badge')?.textContent || '' }))()`);
+  check('待审批申请 → 顶栏 ⏳ 授权徽标可见且计数为 1', bell.hidden === false && bell.badge === '1', JSON.stringify(bell));
+  await evaluate(`document.getElementById('grant-pending-bell').click()`);
+  await waitFor(`/仍在等管理员审批/.test(document.getElementById('toast')?.textContent || '')`, 5000, '点击徽标给出可见反馈');
+  check('点击徽标不再静默：弹出「仍在等管理员审批」提示', true);
+
   await selectDevice(devC);
   await waitFor(`/申请操作这台设备/.test(document.getElementById('grant-capsule')?.textContent || '')`, 10000, '申请胶囊渲染');
   const freeText = await capsuleText();
