@@ -1681,3 +1681,15 @@ body.v2-mobile .ver-badge { display: none; }
   background: linear-gradient(135deg, #fde68a, #f59e0b);
   color: #4a2c00; font-weight: 700; border-color: #d4a017;
 }
+
+/* ================================================================ 本机组件档案（版本 + 安装位置） */
+.dir-agent-meta {
+  display: flex; flex-direction: column; gap: 5px;
+  margin-bottom: 12px; padding: 9px 12px;
+  border-radius: var(--radius-sm); background: var(--bg-subtle);
+  font-size: 12.5px;
+}
+.dir-agent-meta-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dir-agent-meta-label { flex: none; width: 52px; color: var(--text-muted); }
+.dir-agent-meta-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-agent-meta .btn-ghost { flex: none; padding: 2px 6px; font-size: 12px; }

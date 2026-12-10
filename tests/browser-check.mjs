@@ -339,6 +339,29 @@ try {
   check('「取消管理员权限」有一行面向运维人员的副标题', /回到普通设备身份/.test(menuState.tooltip), menuState.tooltip.slice(0, 40));
   check('非管理员时只显示「管理员登录」，不显示「取消管理员权限」', menuState.offVisible === false);
   check('旧版「认证管理员 / 退出管理员」入口已不存在（单入口收敛）', menuState.legacyEntry === false, JSON.stringify(menuState));
+  // 本机组件档案（版本 + 安装位置）：菜单行在页面加载后就该被 loadAgentMeta 填上
+  await waitFor(`/AnyDoorAgent v\\d/.test(document.getElementById('settings-install-dir')?.textContent || '')`, 10000, '⚙️ 安装目录行显示组件版本');
+  const installedSub = await evaluate(`document.getElementById('settings-install-dir').textContent`);
+  check('⚙️「安装目录」行显示本机组件版本 + 实际安装位置', /AnyDoorAgent v\d+\.\d+\.\d+/.test(installedSub) && /[\\/]/.test(installedSub), installedSub);
+
+  // ---------- 3d. 目录弹窗内的组件档案：版本 / 安装位置 / 配置文件（均可复制） ----------
+  await evaluate(`document.getElementById('btn-settings').click(); true`);
+  await sleep(150);
+  await evaluate(`document.getElementById('btn-install-dir').click(); true`);
+  await waitFor(`!document.getElementById('dir-settings-overlay').classList.contains('hidden')`, 8000, '目录弹窗打开');
+  await waitFor(`!document.getElementById('dir-agent-meta').classList.contains('hidden')`, 8000, '组件档案区出现');
+  const agentMeta = await evaluate(`({
+    ver: document.getElementById('dir-agent-meta-ver').textContent,
+    dir: document.getElementById('dir-agent-meta-dir').textContent,
+    cfg: document.getElementById('dir-agent-meta-config').textContent,
+    copyBtn: !!document.getElementById('btn-dir-meta-copy'),
+  })`);
+  check('目录弹窗显示组件名 + 版本', /AnyDoorAgent v\d+\.\d+\.\d+/.test(agentMeta.ver), agentMeta.ver);
+  check('目录弹窗显示真实安装位置（非空路径）', /[\\/]/.test(agentMeta.dir) && agentMeta.dir.length > 3, agentMeta.dir);
+  check('目录弹窗显示配置文件路径', /[\\/].+\.json$/.test(agentMeta.cfg), agentMeta.cfg);
+  check('安装位置可一键复制', agentMeta.copyBtn === true);
+  await evaluate(`document.getElementById('btn-dir-settings-cancel').click(); true`);
+  await sleep(120);
 
   // 权限纠偏：普通设备会话无权访问服务端全局存储；Skill 抽屉与全局占用条均隐藏
   const ownerRestricted = await evaluate(`(async () => ({

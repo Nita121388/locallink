@@ -532,6 +532,22 @@
         本机还没装组件。装好后这里就能打开/切换数据目录。
       </div>
       <div id="dir-agent-online-panel" class="hidden">
+        <!-- 本机组件档案：版本 + 安装位置 + 配置文件（identity 的 agentVer + /local/config 的路径） -->
+        <div id="dir-agent-meta" class="dir-agent-meta hidden">
+          <div class="dir-agent-meta-row">
+            <span class="dir-agent-meta-label">组件</span>
+            <span id="dir-agent-meta-ver" class="mono-text"></span>
+          </div>
+          <div class="dir-agent-meta-row">
+            <span class="dir-agent-meta-label">安装位置</span>
+            <span id="dir-agent-meta-dir" class="mono-text dir-agent-meta-value"></span>
+            <button id="btn-dir-meta-copy" class="btn btn-ghost small" type="button" title="复制安装位置">📋</button>
+          </div>
+          <div class="dir-agent-meta-row">
+            <span class="dir-agent-meta-label">配置文件</span>
+            <span id="dir-agent-meta-config" class="mono-text dir-agent-meta-value"></span>
+          </div>
+        </div>
         <div class="input-action-row">
           <input id="dir-modal-inbox-input" class="input mono-text" type="text" spellcheck="false" autocomplete="off" placeholder="选择存放位置" aria-label="数据目录" />
           <button id="btn-dir-inbox-copy" class="btn btn-secondary small" type="button" title="复制路径">复制</button>

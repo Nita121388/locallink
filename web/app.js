@@ -422,6 +422,13 @@ async function establishSession() {
   // 个人公网模式（设计 09 §3.1）：未认证访问全部拦在门禁页，绝不创建匿名访客
   await v2.loadServerInfo();
   await detectAgent();
+  // 本机组件档案（版本 / 安装位置）：仅一次 127.0.0.1 请求，失败不影响主流程；
+  // 拿到后回填 ⚙️ 菜单行与页脚（目录弹窗打开时也会自行刷新）
+  loadAgentMeta()
+    .catch(() => {})
+    .finally(() => {
+      if (!$('settings-menu')?.classList.contains('hidden')) renderSettingsMenu();
+    });
   let me = await fetchMe();
   if (v2.isPersonal()) {
     if (!me.authenticated && me.deviceLoginEnabled !== false && localAgentIdentities.length) {
@@ -690,12 +697,19 @@ function renderSettingsMenu() {
   //   「本机访问授权」= 这台电脑自己的安全阀，本机设备会话就能看。
   $('btn-grant-manage').classList.toggle('hidden', !v2.isApprover());
   $('btn-grant-incoming').classList.toggle('hidden', !me.deviceId);
-  // 安装目录（下次装本机组件用；与「让这台电脑收发」弹窗里是同一个本机设置）
+  // 安装目录（下次装本机组件用；与「让这台电脑收发」弹窗里是同一个本机设置）。
+  // 装了组件且拿到档案时升级为「组件版本 + 实际安装位置」（agentMeta 由 loadAgentMeta 填充）
   const dirSub = $('settings-install-dir');
-  if (dirSub) dirSub.textContent = getInstallDir();
+  if (dirSub) {
+    dirSub.textContent = agentMeta
+      ? `${agentMeta.title}${agentMeta.location ? ` · ${agentMeta.location}` : ''}`
+      : getInstallDir();
+  }
   $('settings-foot').textContent = [
     me.clientIp ? `出口 IP: ${me.clientIp}` : '',
-    me.deviceId ? '本机组件已装（可收发）' : '本机未装组件（仅发送）',
+    me.deviceId
+      ? `本机组件已装${agentMeta?.ver ? ` v${agentMeta.ver}` : ''}（可收发）`
+      : '本机未装组件（仅发送）',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -4274,6 +4288,69 @@ function getPreferredLocalAgent() {
   );
 }
 
+// ---------------------------------------------------------------- 本机组件档案（版本 + 安装位置）
+
+/** 探测到的本机组件展示档案；⚙️ 菜单行 / 页脚 / 目录弹窗三处共用 */
+let agentMeta = null;
+
+/**
+ * 由 identity（/identity，含 agentVer）+ /local/config（含 installDir/configPath）拼展示信息。
+ * 两种被控端字段同名同义：C# 版 platform=windows；agent-node 额外带 profile 字段。
+ */
+function agentMetaFrom(identity, cfg) {
+  if (!identity || !cfg) return null;
+  const ver = String(identity.agentVer || '').trim();
+  const platform = String(cfg.platform || identity.platform || '').toLowerCase();
+  const isNode = !!cfg.profile || (platform && platform !== 'windows');
+  const name = isNode ? 'AnyDoorAgent (node)' : 'AnyDoorAgent';
+  return {
+    name,
+    ver,
+    title: `${name} v${ver || '?'}`,
+    location: String(cfg.installDir || '').trim() || String(cfg.configPath || '').trim(),
+    configPath: String(cfg.configPath || '').trim(),
+    platform,
+    profile: String(cfg.profile || '').trim(),
+  };
+}
+
+/** 页面加载后拉一次（仅本机 127.0.0.1，开销可忽略）；目录弹窗打开时也会自行刷新 */
+async function loadAgentMeta(identity = getPreferredLocalAgent()) {
+  agentMeta = null;
+  if (identity) {
+    try {
+      agentMeta = agentMetaFrom(identity, await callLocalAgent(identity, '/local/config'));
+    } catch {
+      agentMeta = null;
+    }
+  }
+  store.state.agentMeta = agentMeta;
+  renderAgentMetaSurfaces();
+  return agentMeta;
+}
+
+/** 组件档案变更后同步三个展示点（菜单行 / 页脚 / 目录弹窗） */
+function renderAgentMetaSurfaces() {
+  const dirSub = $('settings-install-dir');
+  if (dirSub) {
+    dirSub.textContent = agentMeta
+      ? `${agentMeta.title}${agentMeta.location ? ` · ${agentMeta.location}` : ''}`
+      : getInstallDir();
+  }
+  const me = store.state.me;
+  if (me) {
+    $('settings-foot').textContent = [
+      me.clientIp ? `出口 IP: ${me.clientIp}` : '',
+      me.deviceId
+        ? `本机组件已装${agentMeta?.ver ? ` v${agentMeta.ver}` : ''}（可收发）`
+        : '本机未装组件（仅发送）',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if ($('dir-agent-meta')) renderDirAgentMeta();
+}
+
 async function callLocalAgent(identity, path, { method = 'GET', body = null } = {}) {
   const port = Number(identity?.identityPort || 0);
   if (!port || !identity?.webLoginKey) {
@@ -4387,6 +4464,30 @@ function addRootToModal(rawPath) {
 function renderDirAgentMeta() {
   const hint = $('dir-modal-data-hint');
   if (hint) hint.textContent = '收到的文件会存在这里的 inbox 子目录';
+  // 本机组件档案：版本 + 安装位置 + 配置文件（identity 的 agentVer + /local/config 的路径）
+  const box = $('dir-agent-meta');
+  if (!box) return;
+  const meta = agentMetaFrom(dirModalState.identity, dirModalState.cfg);
+  if (!meta) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const verEl = $('dir-agent-meta-ver');
+  if (verEl) {
+    verEl.textContent = `${meta.title}${meta.platform ? ` · ${meta.platform}` : ''}${meta.profile ? ` · ${meta.profile}` : ''}`;
+  }
+  const dirEl = $('dir-agent-meta-dir');
+  if (dirEl) {
+    dirEl.textContent = meta.location || '（未知，旧版组件可升级后查看）';
+    dirEl.title = meta.location || '';
+  }
+  const cfgEl = $('dir-agent-meta-config');
+  if (cfgEl) {
+    cfgEl.textContent = meta.configPath || '';
+    cfgEl.parentElement?.classList.toggle('hidden', !meta.configPath);
+    cfgEl.title = meta.configPath || '';
+  }
 }
 
 async function openDirSettingsModal() {
@@ -4410,6 +4511,8 @@ async function openDirSettingsModal() {
   dirModalState.identity = identity;
   if (!identity) {
     offlineHint.textContent = '本机还没装组件。装好后这里就能打开/切换数据目录。';
+    const box = $('dir-agent-meta');
+    box?.classList.add('hidden');
     return;
   }
 
@@ -4418,6 +4521,10 @@ async function openDirSettingsModal() {
     dirModalState.inboxDir = cfg.inboxDir || '';
     dirModalState.logsDir = cfg.logsDir || '';
     dirModalState.roots = Array.isArray(cfg.allowedRoots) ? [...cfg.allowedRoots] : [];
+    dirModalState.cfg = cfg;
+    // 同步全局组件档案（⚙️ 菜单行 / 页脚跟着更新）
+    agentMeta = agentMetaFrom(identity, cfg);
+    store.state.agentMeta = agentMeta;
 
     offlineHint.classList.add('hidden');
     onlinePanel.classList.remove('hidden');
@@ -4579,6 +4686,12 @@ $('btn-picker-select')?.addEventListener('click', () => {
 // 目录设置弹窗事件绑定
 $('btn-dir-settings-close')?.addEventListener('click', closeDirSettingsModal);
 $('btn-dir-settings-cancel')?.addEventListener('click', closeDirSettingsModal);
+// 复制本机组件安装位置（组件档案区的 📋）
+$('btn-dir-meta-copy')?.addEventListener('click', async () => {
+  const val = $('dir-agent-meta-dir')?.textContent?.trim();
+  if (!val) return toast('没有可复制的安装位置', 'error');
+  toast((await copyText(val)) ? COPY.copyOk('安装位置') : COPY.copyFailed, 'info');
+});
 $('dir-settings-overlay')?.addEventListener('click', (ev) => {
   if (ev.target.id === 'dir-settings-overlay') closeDirSettingsModal();
 });
