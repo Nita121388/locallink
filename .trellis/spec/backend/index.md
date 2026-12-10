@@ -1,12 +1,20 @@
 # Backend Development Guidelines
 
-> Best practices for backend development in this project.
+> 本项目（任意门 AnyDoor / LocalLink）后端规范：Node 22 + ESM + 零构建，服务端 `server/`，被控端 `agent-node/`（Node）与 `agent/`（Windows C#）。
 
 ---
 
 ## Overview
 
-This directory contains guidelines for backend development. Fill in each file with your project's specific conventions.
+后端由三块组成，契约相同、代码不共享：
+
+| 块 | 技术 | 说明 |
+|---|---|---|
+| `server/` | Node 22 + express + ws | HTTPS/WSS 网关、认证、消息、传输、审批 |
+| `agent-node/` | Node 22，零依赖 | macOS/Linux 被控端，主动出站连接 |
+| `agent/` | C# .NET Framework 4.x | Windows 被控端，零 NuGet |
+
+持久化不用数据库，用 JSONL 追加写 + 内存索引。
 
 ---
 
@@ -14,25 +22,26 @@ This directory contains guidelines for backend development. Fill in each file wi
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | To fill |
-| [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
-| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [Directory Structure](./directory-structure.md) | 模块划分、server.js 边界、新代码落点 | ✅ Filled |
+| [Database Guidelines](./database-guidelines.md) | 无数据库：JSONL 追加/墓碑/回放/compact | ✅ Filled |
+| [Error Handling](./error-handling.md) | `{ok,code,msg}` 信封、错误码目录、校验规则 | ✅ Filled |
+| [Quality Guidelines](./quality-guidelines.md) | CI 门禁、测试约定、风格、安全红线、禁止项 | ✅ Filled |
+| [Logging Guidelines](./logging-guidelines.md) | 审计日志 vs 运行日志、字段约定、EPIPE 教训 | ✅ Filled |
 
 ---
 
-## How to Fill These Guidelines
+## 读代码前先建立的认知
 
-For each guideline file:
-
-1. Document your project's **actual conventions** (not ideals)
-2. Include **code examples** from your codebase
-3. List **forbidden patterns** and why
-4. Add **common mistakes** your team has made
-
-The goal is to help AI assistants and new team members understand how YOUR project works.
+1. **鉴权是显式声明**：每个路由都有 `auth.middleware(scope)` 或 `ownerGuard`；权限域只有 `read / transfer / exec / admin`，没有用户账号体系（device / guest / token 三类主体）。
+2. **错误码是契约**：`code` 稳定，`msg` 可改；前端与 CLI 依赖 `code` 分支。
+3. **写入必须可回放**：重启后靠文件尾部重建内存。
+4. **审批留给人**：CLI/AI 凭证不含 `admin`，不能自我审批。
+5. **每次修改都要有可复现测试**，并按 `quality-guidelines.md` 在 macOS + Windows 双平台验证。
 
 ---
 
-**Language**: All documentation should be written in **English**.
+## 相关设计文档
+
+- `docs/design/2026-12-08-设备授权-grant.md`
+- `docs/design/2026-12-09-CLI凭证申请审批流.md`
+- 审计与历史坑汇总：`audit/2026-12-10/00-requirements.md`、`03-findings/FIXES.md`、`03-findings/DECISIONS.md`
