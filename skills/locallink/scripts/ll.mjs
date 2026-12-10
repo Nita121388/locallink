@@ -86,6 +86,8 @@ function parseArgv(argv) {
     else if (a === '--pattern' || a === '-p') flags.pattern = argv[++i];
     else if (a === '--limit') flags.limit = Number(argv[++i]);
     else if (a === '--device' || a === '-d') flags.device = argv[++i];
+    else if (a === '--port') flags.port = Number(argv[++i]);
+    else if (a === '--no-keep-old') flags.noKeepOld = true;
     else if (a === '--label') flags.label = argv[++i];
     else if (a === '--help' || a === '-h') flags.help = true;
     else if (a === '--version' || a === '-v') flags.version = true;
@@ -385,7 +387,12 @@ function readCacheDevices(profile) {
  * 再调 /api/auth/device-login 换浏览器会话 Cookie——和网页「本机连服即登录」同一机制。
  * 这样在已接入的电脑上，AI 工具零配置即可跨机操作，不必先生成 API Token。
  */
-const IDENTITY_PORTS = [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
+const IDENTITY_PORTS = (() => {
+  // 测试可用 LOCALLINK_IDENTITY_PORTS=18137,18138 指定探测端口（避开真实 Agent 干扰）
+  const env = String(process.env.LOCALLINK_IDENTITY_PORTS || '').trim();
+  const list = env ? env.split(/[\s,]+/).map((p) => Number(p)).filter(Boolean) : [];
+  return list.length ? list : [8137, 8138, 8139, 8140, 8141, 8142, 8143, 8144, 8145, 8146];
+})();
 const localSessions = new Map(); // profileName -> session cookie
 const deviceSessions = new Map(); // profileName -> 设备身份会话 cookie（grant 专用，忽略 Token）
 
@@ -926,6 +933,10 @@ const HELP = `LocalLink CLI v${VERSION}
 命令:
   doctor                                 自检：配置/证书指纹/Token 权限/全部环境健康
   info                                  服务端信息：模式/版本/证书指纹/配对开关
+  本机组件（组件本机 127.0.0.1）:
+  local info                            本机组件档案：版本 / 安装位置 / 数据目录 / 配置文件
+  local get-dir                         只看当前数据目录
+  local set-dir <新路径>                改数据目录（热更新；之后的文件落这里）[--device|--port 选实例]
   devices                                聚合列出所有环境的设备（含 online / status / profile）
   send-text <dev> <文本|@文件> [--title "标题"]  发送文本到设备收件箱
   get-text <dev>                         读取收件箱最新文本
@@ -3270,6 +3281,124 @@ async function cmdInfo(ctx) {
   return rows.some((r) => r.ok !== false) ? 0 : 1;
 }
 
+// ---------------------------------------------------------------- 本机组件（local）
+
+/** 调本机 Agent 的 /local/* 接口（仅 127.0.0.1，带 X-Web-Login-Key 自证） */
+async function localAgentRequest(identity, pathname, { method = 'GET', body = null } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(`http://127.0.0.1:${identity.port}${pathname}`, {
+      method,
+      cache: 'no-store',
+      signal: ctrl.signal,
+      headers: { 'X-Web-Login-Key': identity.webLoginKey, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new CliError(data.msg || `本机组件接口失败 (HTTP ${res.status})`, 'E_LOCAL_AGENT');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 选定要操作的本机 Agent；多实例时用 --device / --port 指定（与网页探测同一套 127.0.0.1 端口） */
+async function pickLocalAgent(ctx) {
+  const identities = await probeLocalIdentity();
+  if (!identities.length) {
+    throw new CliError(
+      '本机没有正在运行的本机组件（AnyDoorAgent / agent-node）。先在网页安装，或用 device install 生成安装包。',
+      'E_NO_AGENT'
+    );
+  }
+  const byDevice = ctx.flags.device ? identities.find((i) => i.deviceId === ctx.flags.device) : null;
+  const byPort = ctx.flags.port ? identities.find((i) => i.port === Number(ctx.flags.port)) : null;
+  const pick = byDevice || byPort;
+  if (pick) return pick;
+  if (identities.length === 1) return identities[0];
+  const lines = identities
+    .map(
+      (i) =>
+        `  --device ${i.deviceId}  ${i.profile ? `[${i.profile}] ` : ''}${i.label || i.hostname || ''} (${i.platform || '?'} · 端口 ${i.port})`
+    )
+    .join('\n');
+  throw new CliError(`本机有 ${identities.length} 个组件实例，请用 --device 或 --port 指定一个：\n${lines}`, 'E_USAGE');
+}
+
+/** C# 组件改 dataDir（inbox 固定 <dataDir>\inbox）；agent-node 直接改 inboxDir（收件目录即数据目录） */
+function isNodeAgentIdentity(cfg, identity) {
+  return !!cfg?.profile || String(cfg?.platform || identity?.platform || 'windows').toLowerCase() !== 'windows';
+}
+
+async function cmdLocal(ctx) {
+  const sub = ctx.positionals[0] || 'info';
+  ctx.positionals = ['local', ...ctx.positionals.slice(1)];
+  const identity = await pickLocalAgent(ctx);
+  const cfg = await localAgentRequest(identity, '/local/config');
+  const isNode = isNodeAgentIdentity(cfg, identity);
+  const agentName = isNode ? 'agent-node' : 'AnyDoorAgent';
+  const ver = identity.agentVer || '?';
+  const dataDir = isNode
+    ? cfg.inboxDir || ''
+    : cfg.dataDir || String(cfg.inboxDir || '').replace(/[\\/]inbox[\\/]?$/i, '');
+
+  if (sub === 'info' || sub === 'get-dir') {
+    const view = {
+      ok: true,
+      agent: agentName,
+      version: ver,
+      platform: cfg.platform || identity.platform || '',
+      profile: cfg.profile || identity.profile || '',
+      deviceId: identity.deviceId,
+      label: identity.label || identity.hostname || '',
+      dataDir,
+      inboxDir: cfg.inboxDir || '',
+      installDir: cfg.installDir || '',
+      configPath: cfg.configPath || '',
+      logsDir: cfg.logsDir || '',
+      identityPort: identity.port,
+    };
+    if (ctx.flags.json) {
+      console.log(JSON.stringify(sub === 'info' ? view : { ok: true, dataDir, inboxDir: view.inboxDir }, null, 2));
+      return 0;
+    }
+    if (sub === 'get-dir') {
+      console.log(dataDir);
+      return 0;
+    }
+    console.log(`${agentName} v${ver}${view.profile ? `（profile: ${view.profile}）` : ''} · ${view.platform || '?'} · 端口 ${identity.port}`);
+    if (view.installDir) console.log(`安装位置   ${view.installDir}`);
+    console.log(`数据目录   ${dataDir || '（未知）'}`);
+    if (view.inboxDir && view.inboxDir !== dataDir) console.log(`收件目录   ${view.inboxDir}`);
+    if (view.logsDir) console.log(`日志目录   ${view.logsDir}`);
+    if (view.configPath) console.log(`配置文件   ${view.configPath}`);
+    console.log(`修改数据目录：ll.mjs local set-dir <新路径>`);
+    return 0;
+  }
+
+  if (sub === 'set-dir') {
+    const target = ctx.positionals[1];
+    if (!target) throw new CliError('用法: ll.mjs local set-dir <新数据目录> [--device <id>] [--port <p>] [--no-keep-old]', 'E_USAGE');
+    // C#：改 dataDir（inbox = <dataDir>\inbox，自动剥用户粘进来的 \inbox）；agent-node：直接改收件目录
+    const body = isNode
+      ? { inboxDir: target }
+      : { dataDir: target, keepOldInbox: ctx.flags.noKeepOld ? false : true };
+    const res = await localAgentRequest(identity, '/local/config', { method: 'POST', body });
+    const nextData = isNode ? res.inboxDir : res.dataDir || String(res.inboxDir || '').replace(/[\\/]inbox[\\/]?$/i, '');
+    if (ctx.flags.json) {
+      console.log(JSON.stringify({ ok: true, agent: agentName, dataDir: nextData, inboxDir: res.inboxDir, persisted: res.persisted }, null, 2));
+      return 0;
+    }
+    console.log(`✅ 数据目录已更新（${agentName}）：`);
+    console.log(`   数据目录  ${nextData}`);
+    if (res.inboxDir) console.log(`   收件目录  ${res.inboxDir}`);
+    return 0;
+  }
+
+  throw new CliError(`未知子命令: ${sub}（可用：info / get-dir / set-dir）`, 'E_USAGE');
+}
+
 // ---------------------------------------------------------------- 入口
 
 async function main() {
@@ -3291,8 +3420,10 @@ async function main() {
     for (const p of profiles) if (p.session?.cookie) localSessions.set(p.name, p.session.cookie);
     ctx = { cfgPath, profiles, defaultProfile, flags, positionals };
   } catch (err) {
+    // pair request/status（新机器敲门）与 local（纯本机组件操作）都允许没有配置文件
     const pairKnock = command === 'pair' && ['request', 'status'].includes(positionals[0]);
-    if (err.code === 'E_NOCONFIG' && pairKnock) {
+    const localOnly = command === 'local';
+    if (err.code === 'E_NOCONFIG' && (pairKnock || localOnly)) {
       ctx = { cfgPath: flags.config || process.env.LOCALLINK_CONFIG || DEFAULT_CONFIG, profiles: [], defaultProfile: '', flags, positionals };
     } else {
       throw err;
@@ -3322,6 +3453,7 @@ async function main() {
     case 'whoami': return cmdWhoami(ctx);
     case 'info': return cmdInfo(ctx);
     case 'device': return cmdDevice(ctx);
+    case 'local': return cmdLocal(ctx);
     default:
       throw new CliError(`未知命令: ${command}\n\n${HELP}`, 'E_USAGE');
   }

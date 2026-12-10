@@ -4745,20 +4745,24 @@ $('dir-modal-root-input')?.addEventListener('keydown', (ev) => {
 $('btn-dir-agent-save')?.addEventListener('click', async () => {
   const identity = dirModalState.identity;
   if (!identity) return toast('未检测到运行中的本机 Agent', 'error');
-  // 用户改的是「数据目录」：收到的文件固定落在 <数据目录>\inbox。
-  // 若用户直接把 ...\inbox 粘进来，这里自动剥掉，避免出现 inbox\inbox。
+  const isNodeAgent =
+    !!dirModalState.cfg?.profile || String(dirModalState.cfg?.platform || '').toLowerCase() !== 'windows';
+  // 用户改的是「数据目录」：C# 组件收到的文件固定落在 <数据目录>\inbox，
+  // 若用户直接把 ...\inbox 粘进来，这里自动剥掉，避免出现 inbox\inbox；
+  // agent-node 没有「数据目录」概念（收件目录即数据目录），不做 inbox 剥离。
   let dataDir = $('dir-modal-inbox-input')?.value?.trim();
   if (!dataDir) return toast('数据目录不能为空', 'error');
   dataDir = dataDir.replace(/[\/]+$/, '');
-  if (/[\/]inbox$/i.test(dataDir)) dataDir = dataDir.replace(/[\/]inbox$/i, '');
+  if (!isNodeAgent && /[\/]inbox$/i.test(dataDir)) dataDir = dataDir.replace(/[\/]inbox$/i, '');
   const btn = $('btn-dir-agent-save');
   btn.disabled = true;
   setDirAgentStatus('正在保存并热更新本机数据目录…');
   try {
     const res = await callLocalAgent(identity, '/local/config', {
       method: 'POST',
+      // C# 组件只认 dataDir；agent-node 只认 inboxDir（与 CLI `local set-dir` 同口径）。
       // 不再传 allowedRoots：本机 Agent 现在「不限目录」，传任何值都只会把范围改小
-      body: { dataDir },
+      body: isNodeAgent ? { inboxDir: dataDir } : { dataDir },
     });
     dirModalState.inboxDir = res.inboxDir;
     dirModalState.logsDir = res.logsDir || dirModalState.logsDir;

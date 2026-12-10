@@ -56,6 +56,8 @@ node ~/.agents/skills/locallink/scripts/ll.mjs doctor --json
 | 手机扫码入网（个人模式） | `ll.mjs pair qr --label 手机` |
 | 设备移除 / 接单状态 / 会话参与者 | `ll.mjs device rm <设备> --yes` / `device presence <设备> available` / `device participants <设备>` |
 | 重装后合并身份 | `ll.mjs device merge <旧设备> <新设备> --yes`（消息/记录并入新身份，源删除） |
+| **本机组件版本 / 安装位置** | `ll.mjs local info`（版本 / 安装位置 / 数据目录 / 配置文件 / 加入的设备网） |
+| **改本机数据目录**（热更新，不用重装） | `ll.mjs local get-dir` / `ll.mjs local set-dir "D:\\AnyDoor\\data"`（多实例时 `--device` 或 `--port` 选一个） |
 | 服务端模式 / 版本 / 配对开关 | `ll.mjs info` |
 
 ### 危险动作要 `--yes`
