@@ -170,6 +170,7 @@ node agent-node/src/index.js --config ~/.locallink/agent-node/config.json [--pro
 
 ```bash
 ll.mjs devices --json                         # 聚合所有可达环境（每台设备带 profile/profileLabel）
+ll.mjs networks --json                        # 本机加入过哪些设备网（读 Agent 自证，纯本机只读、离线可用）
 ll.mjs exec cloudcone 'docker ps'             # 未传 --profile：按设备名自动路由
 ll.mjs history DESKTOP-S09MO6O --profile work --offline   # 离线只读本机缓存
 

@@ -937,6 +937,7 @@ const HELP = `LocalLink CLI v${VERSION}
   local info                            本机组件档案：版本 / 安装位置 / 数据目录 / 配置文件
   local get-dir                         只看当前数据目录
   local set-dir <新路径>                改数据目录（热更新；之后的文件落这里）[--device|--port 选实例]
+  networks                              列出本机已加入的设备网（读 127.0.0.1:8137-8146 自证信息）
   devices                                聚合列出所有环境的设备（含 online / status / profile）
   send-text <dev> <文本|@文件> [--title "标题"]  发送文本到设备收件箱
   get-text <dev>                         读取收件箱最新文本
@@ -3399,6 +3400,58 @@ async function cmdLocal(ctx) {
   throw new CliError(`未知子命令: ${sub}（可用：info / get-dir / set-dir）`, 'E_USAGE');
 }
 
+// ---------------------------------------------------------------- 设备网（networks）
+
+/**
+ * 一条命令直出「本机加入过哪些设备网」：聚合各本机组件实例 /identity 自报的 profiles 数组。
+ * 纯 127.0.0.1 只读，离线可用，不调服务端接口（不触发限流）。
+ * 网页「设备网」下拉框认的是同一份证据（identity.js / AgentHost.cs 的 profiles）。
+ */
+async function cmdNetworks(ctx) {
+  const identities = await probeLocalIdentity();
+  if (!identities.length) {
+    throw new CliError(
+      '本机没有正在运行的本机组件（AnyDoorAgent / agent-node）。先在网页安装，或用 device install 生成安装包。',
+      'E_NO_AGENT'
+    );
+  }
+  const byBaseUrl = new Map(); // 去重键：baseUrl（去尾斜杠） → 一个网；同网多实例只留第一条
+  for (const id of identities) {
+    // 新版 Agent 自报 profiles 数组；旧版（或单网 agent-node）退化为顶层单条
+    const items =
+      Array.isArray(id.profiles) && id.profiles.length
+        ? id.profiles
+        : [{ profile: id.profile, baseUrl: id.baseUrl, deviceId: id.deviceId }];
+    for (const p of items) {
+      if (!p || !p.baseUrl) continue;
+      const key = String(p.baseUrl).replace(/\/+$/, '');
+      if (byBaseUrl.has(key)) continue;
+      byBaseUrl.set(key, {
+        profile: p.profile || id.profile || '',
+        baseUrl: String(p.baseUrl).replace(/\/+$/, ''),
+        deviceId: p.deviceId || id.deviceId || '',
+        label: p.label || id.label || id.hostname || '',
+        identityPort: id.port,
+        agentVer: id.agentVer || undefined,
+      });
+    }
+  }
+  const networks = [...byBaseUrl.values()];
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, networks }, null, 2));
+    return 0;
+  }
+  const profileW = Math.max(...networks.map((n) => n.profile.length), 8);
+  const urlW = Math.max(...networks.map((n) => n.baseUrl.length));
+  const pad = (s, w) => String(s || '').padEnd(w);
+  console.log(`本机加入 ${networks.length} 个设备网：`);
+  for (const n of networks) {
+    const tail = [n.label, `(端口 ${n.identityPort})`].filter(Boolean).join('  ');
+    console.log(`  ● ${pad(n.profile, profileW)}  ${pad(n.baseUrl, urlW)}  ${tail}`.replace(/\s+$/, ''));
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------- 入口
 
 async function main() {
@@ -3422,7 +3475,8 @@ async function main() {
   } catch (err) {
     // pair request/status（新机器敲门）与 local（纯本机组件操作）都允许没有配置文件
     const pairKnock = command === 'pair' && ['request', 'status'].includes(positionals[0]);
-    const localOnly = command === 'local';
+    // local / networks 纯本机组件操作，不需要 ~/.locallink/config.json
+    const localOnly = command === 'local' || command === 'networks';
     if (err.code === 'E_NOCONFIG' && (pairKnock || localOnly)) {
       ctx = { cfgPath: flags.config || process.env.LOCALLINK_CONFIG || DEFAULT_CONFIG, profiles: [], defaultProfile: '', flags, positionals };
     } else {
@@ -3433,6 +3487,7 @@ async function main() {
   switch (command) {
     case 'doctor': return cmdDoctor(ctx);
     case 'devices': return cmdDevices(ctx);
+    case 'networks': return cmdNetworks(ctx);
     case 'send-text': return cmdSendText(ctx);
     case 'get-text': return cmdGetText(ctx);
     case 'ls': return cmdLs(ctx);

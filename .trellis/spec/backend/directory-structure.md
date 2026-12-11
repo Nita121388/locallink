@@ -98,3 +98,49 @@ app.post('/api/grants/request', auth.middleware('read'), (req, res) => {
 | 新持久化 | 新模块，模仿 `messageStore.js`（JSONL + 内存索引） |
 | 新被控端生命周期能力 | `agent-node/src/agent.js` 发/收，服务端 `server.js` 分发 |
 | 部署行为 | `deploy/*.sh` / `*.ps1`，统一从 `deploy/anydoor.sh` 暴露 |
+| CLI 新子命令 | `skills/locallink/scripts/ll.mjs`：`cmdXxx(ctx)` + `main()` switch + `HELP` 一行 + 测试 `tests/<name>-cli-test.mjs`（见下节） |
+
+---
+
+## CLI（`skills/locallink/scripts/ll.mjs`）契约
+
+### 设备网的唯一事实源是 `/identity` 自报，不是服务端配置
+
+「这台机器加入过哪些设备网」只能由本机 Agent 证明：`127.0.0.1:8137-8146/identity` 的
+`profiles: [{profile, baseUrl, deviceId, webLoginKey, ...}]`。网页设备网下拉框与 CLI `networks` 命令
+消费的是同一份证据；**不要**改成读 `~/.locallink/config.json` 或 `/api/devices` 推断——
+CLI 配置只记录 CLI 自己见过的环境，会漏网（实测：CLI 配置只有 `default`，Agent 已加入 `door.break.ccwu.cc`）。
+
+### `/identity` 响应两种形状都要兼容
+
+```js
+// 新版：顶层是默认 profile（向后兼容）+ profiles 数组
+{ deviceId, profile, baseUrl, webLoginKey, label, hostname, agentVer, platform, identityPort,
+  profiles: [{ profile, baseUrl, deviceId, ... }] }
+// 旧版 agent-node：没有 profiles，只有顶层单条
+```
+
+读取方一律「有 `profiles` 用数组，否则退化为顶层单条」：
+
+```js
+const items = Array.isArray(id.profiles) && id.profiles.length
+  ? id.profiles
+  : [{ profile: id.profile, baseUrl: id.baseUrl, deviceId: id.deviceId }];
+```
+
+### 约定
+
+- 探测端口列表走 `IDENTITY_PORTS`，**必须**尊重 `LOCALLINK_IDENTITY_PORTS` 环境变量——
+  测试靠它把桩端口（181xx）与真实 Agent（8137/8138）隔离，任何新测试不得写死真端口。
+- 聚合去重键用 `baseUrl` 去尾斜杠（与 `identityStore.js` 的 `getRememberedIdentity` 同口径）；
+  同机多网可能 `profile` 名相同，人读输出以 `baseUrl` 区分。
+- 纯本机组件命令（`local`、`networks`）不需要 `~/.locallink/config.json`：
+  `main()` 里 `localOnly` 分支要放行，否则无配置机器上直接 `E_NOCONFIG`。
+- 输出不含 `webLoginKey` 等凭据；`--json` 结构 `{ok, networks:[{profile, baseUrl, deviceId, label, identityPort}]}`。
+- 无 Agent 在跑 → `CliError(..., 'E_NO_AGENT')`，沿用 `pickLocalAgent` 的文案；
+  JSON 模式由 `main()` 统一输出 `{ok:false, code}` + 退出码 1。
+
+### 测试必需断言点
+
+`tests/networks-cli-test.mjs` 的形态可作模板：本地 `http` 桩起 `/identity` → `execFile` 跑 CLI。
+必测：聚合正确 / 旧形状退化 / 去重 / 无 Agent（人读与 JSON 两种）/ `--help` 可见 / 无配置文件仍可跑。

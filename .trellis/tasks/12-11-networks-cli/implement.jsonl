@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Node 代码质量规范（ll.mjs 为零依赖 Node 脚本）"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "CLI 错误码与友好提示约定（E_NO_AGENT 等）"}

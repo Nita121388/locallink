@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验收 ll.mjs 改动时按质量规范核查"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "核查错误提示与退出码约定"}

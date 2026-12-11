@@ -35,8 +35,9 @@
 1. **鉴权是显式声明**：每个路由都有 `auth.middleware(scope)` 或 `ownerGuard`；权限域只有 `read / transfer / exec / admin`，没有用户账号体系（device / guest / token 三类主体）。
 2. **错误码是契约**：`code` 稳定，`msg` 可改；前端与 CLI 依赖 `code` 分支。
 3. **写入必须可回放**：重启后靠文件尾部重建内存。
-4. **审批留给人**：CLI/AI 凭证不含 `admin`，不能自我审批。
-5. **每次修改都要有可复现测试**，并按 `quality-guidelines.md` 在 macOS + Windows 双平台验证。
+4. **设备网的唯一事实源是本机 Agent 的 `/identity` 自报**（`profiles` 数组），不是 CLI 配置也不是服务端列表；详见 directory-structure.md「CLI 契约」。
+5. **审批留给人**：CLI/AI 凭证不含 `admin`，不能自我审批。
+6. **每次修改都要有可复现测试**，并按 `quality-guidelines.md` 在 macOS + Windows 双平台验证。
 
 ---
 
