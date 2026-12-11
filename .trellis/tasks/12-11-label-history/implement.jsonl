@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "路由/模块落点规范与 CLI 契约（设备网/CLI 新增子命令约定）"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "无数据库：JSONL 追加写 / compact / 回放规范，label-history 复用该模式"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误码契约 E_NOFILE / E_NO_GRANT / limit 校验回落"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "CI 门禁与测试约定、禁止项"}

@@ -56,7 +56,7 @@ res.status(429).json({ ok: false, code: 'E_LIMIT', msg: '已临时锁定，请�
 | `E_CANCELED` | 409 | 已取消 |
 | `E_INTERNAL` | 500 | 兜底：任何未分类异常 |
 
-> 说明：`E_NOFILE` 历史上既表示「文件不存在」也表示「当前模式不支持」，语义已污染。**新代码请用 `E_NODEVICE` / `E_UNAVAILABLE` / `E_STATUS`，不要再新增 `E_NOFILE` 用法**（重命名属专项任务，见 `audit/2026-12-10/03-findings/FIXES.md` F-04）。
+> 说明：`E_NOFILE` 历史上既表示「文件不存在」也表示「当前模式不支持」，语义已污染。**新代码请用 `E_NODEVICE` / `E_UNAVAILABLE` / `E_STATUS`，不要再新增 `E_NOFILE` 用法**（2026-12-11 复核：label-history 路由初稿用了 `E_NOFILE` 被 check 拦下，已改 `E_NODEVICE`——照抄设计文档也容易踩）（重命名属专项任务，见 `audit/2026-12-10/03-findings/FIXES.md` F-04）。
 
 ---
 

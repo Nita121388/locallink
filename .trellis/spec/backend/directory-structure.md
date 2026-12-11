@@ -140,6 +140,18 @@ const items = Array.isArray(id.profiles) && id.profiles.length
 - 无 Agent 在跑 → `CliError(..., 'E_NO_AGENT')`，沿用 `pickLocalAgent` 的文案；
   JSON 模式由 `main()` 统一输出 `{ok:false, code}` + 退出码 1。
 
+### 子命令与位置参数的歧义（踩坑）
+
+新子命令若复用已有命令的第一位置参数（如 `label history <dev>` 复用 `label <dev> <新名>`），
+必须只吃「明确的查询形态」，否则设备名恰好等于子命令词时会被劫持：
+
+```js
+// 例：设备被改名为 "history" 后，`label history --random` 应仍是改名，不是查询
+if (ctx.positionals[0] === 'history' && !ctx.flags.random && ctx.positionals.length <= 2) {
+  return cmdLabelHistory(ctx);
+}
+```
+
 ### 测试必需断言点
 
 `tests/networks-cli-test.mjs` 的形态可作模板：本地 `http` 桩起 `/identity` → `execFile` 跑 CLI。

@@ -684,6 +684,8 @@ function renderSettingsMenu() {
   const canRename = !!dev && !isGuest && (isAdmin || store.isLocalDevice(dev));
   $('btn-rename-device').classList.toggle('hidden', !canRename);
   $('btn-rename-custom').classList.toggle('hidden', !canRename);
+  // 名字历史是只读能力：选了设备就能看（跨设备受服务端 grant 管控），不要求改名的权限
+  $('btn-rename-history').classList.toggle('hidden', !dev || isGuest);
   if (canRename) $('btn-rename-custom').title = `当前设备：${dev.label || dev.name || dev.deviceId}`;
   // 分割线下的运维管理项
   // 个人公网模式没有 SSH 运维门槛：主人身份由主口令授予，SSH 认证入口仅公司内网模式显示
@@ -4978,6 +4980,33 @@ $('btn-rename-custom').onclick = async () => {
     toast(`已改名为「${data.label}」`, 'info');
   } catch (err) {
     toast(friendlyError('改名', err), 'error');
+  }
+};
+
+// 名字历史（只读）：拉最近 5 条旧名 → 新名。列表用 alert 展示（toast 会截断多行）
+const fmtRenameTs = (ts) => {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+$('btn-rename-history').onclick = async () => {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  closeSettingsMenu();
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/label-history?limit=5`);
+    const history = Array.isArray(data.history) ? data.history : [];
+    if (!history.length) {
+      window.alert('这台设备还没有改过名');
+      return;
+    }
+    const lines = history.map(
+      (h) => `${fmtRenameTs(h.ts)}  「${h.from || '（无名）'}」→「${h.to}」${h.actor ? `  (${h.actor})` : ''}`
+    );
+    window.alert(`🕘 ${dev.label || dev.deviceId} 的名字历史（最近 ${history.length} 次）\n\n${lines.join('\n')}`);
+  } catch (err) {
+    toast(friendlyError('读取名字历史', err), 'error');
   }
 };
 

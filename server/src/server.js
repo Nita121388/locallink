@@ -14,6 +14,7 @@ import { TokenRequestManager } from './tokenRequests.js';
 import { buildPairBundle, buildPairInstallSh, buildPairInstallPs1, buildPairInstallCmd } from './pairPackager.js';
 import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
+import { LabelHistoryStore } from './labelHistory.js';
 import {
   nameFromSeed,
   randomName,
@@ -50,6 +51,8 @@ export function createServerApp(configPathArg) {
   const hub = new DeviceHub(config, auth, audit);
   const transfers = new TransferManager(config, hub, audit);
   const messageStore = new MessageStore(config);
+  // 设备改名历史：独立小 JSONL，低频查询不常驻内存（PRD 12-11-label-history）
+  const labelHistory = new LabelHistoryStore(config.storage.labelHistoryFile);
   const pairing = new PairingManager(config, auth, audit);
   // 设备授权（Grant）：操作别人的设备要申请（docs/design/2026-12-08-设备授权-grant.md）
   const grants = new GrantManager(config, auth, audit);
@@ -2690,6 +2693,9 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     if (!label) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'label 不能为空' });
     if (label.length > 40) return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '名字最长 40 字' });
 
+    // 记录旧名（必须在 label 覆盖之前取）：random/suggest/自定义三条路径共用这段收尾，只改这一处
+    const prevLabel = entry.label || '';
+
     const raw = JSON.parse(fs.readFileSync(config.configPath, 'utf8'));
     const rawEntry = (raw.devices || []).find((d) => d.deviceId === deviceId);
     if (rawEntry) {
@@ -2698,9 +2704,24 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
     entry.label = label;
     hub.setDeviceLabel(deviceId, label);
-    audit.write({ action: 'device.renamed', actor: req.auth.actor, deviceId, label });
+    // 改名历史：异步追加，写失败不影响改名主流程（名字是主数据，历史是辅数据）
+    labelHistory.append({ deviceId, from: prevLabel, to: label, actor: req.auth.actor });
+    audit.write({ action: 'device.renamed', actor: req.auth.actor, deviceId, from: prevLabel, label });
     broadcastSse('device.label', { deviceId, label });
     res.json({ ok: true, deviceId, label });
+  });
+
+  // 设备改名历史查询：旧名不再随改名消失（PRD 12-11-label-history）
+  app.get('/api/devices/:deviceId/label-history', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    const entry = config.devices.find((d) => d.deviceId === deviceId);
+    if (!entry) return res.status(404).json({ ok: false, code: 'E_NODEVICE', msg: '设备不存在' });
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权查看名字历史' });
+    if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
+    // limit 非法/缺省回落 50，超上限截到 500（不 500）；先 floor 再判，避免 0.5 落成 0 条
+    const limitRaw = Math.floor(Number(req.query.limit));
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 50;
+    res.json({ ok: true, deviceId, history: labelHistory.list(deviceId, { limit }) });
   });
 
   // 设备 Emoji 头像（设计 08 §4）：本机主人或管理员可一键随机换 / 自定义；持久化并 SSE 广播
@@ -3473,7 +3494,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     httpsServer.close();
   };
 
-  return { config, app, httpsServer, hub, transfers, messageStore, pairing, grants, tokenRequests, auth, audit, shutdown };
+  return { config, app, httpsServer, hub, transfers, messageStore, labelHistory, pairing, grants, tokenRequests, auth, audit, shutdown };
 }
 
 // 直接作为主模块启动

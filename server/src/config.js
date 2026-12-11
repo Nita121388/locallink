@@ -37,6 +37,8 @@ export function loadConfig(configPathArg) {
       logsDir: resolveRel(raw.storage?.logsDir, './logs'),
       historyFile: resolveRel(raw.storage?.historyFile, './data/transfers.jsonl'),
       messagesFile: resolveRel(raw.storage?.messagesFile, './data/messages.jsonl'),
+      // 设备改名历史（PRD 12-11-label-history）：独立小 JSONL，按设备过滤查询
+      labelHistoryFile: resolveRel(raw.storage?.labelHistoryFile, './data/label-history.jsonl'),
       maxFileSizeBytes: Number(raw.storage?.maxFileSizeBytes || 2 * 1024 * 1024 * 1024),
       stagingRetentionHours: Number(raw.storage?.stagingRetentionHours || 24),
     },

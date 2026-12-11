@@ -954,6 +954,7 @@ const HELP = `LocalLink CLI v${VERSION}
   wake <dev> [--wait ms]                 发送唤醒包并等待上线（默认等 15s）
   label <dev> <新名字>                   设备改名
   label <dev> --random                   随机换一个名字
+  label history <dev> [--limit 20]       改名历史（旧名 → 新名，新在前；--json 输出结构化）
   avatar <dev> [--emoji 🐱]              换 Emoji 头像（不带 --emoji 则随机）
   transfers [list]                       传输记录（含进度与失败原因）
   transfers cancel <transferId>          取消进行中的传输
@@ -1532,11 +1533,16 @@ async function cmdWake(ctx) {
 
 /** 设备改名（随机 / 自定义）：服务端允许「本机设备自己」或管理员 */
 async function cmdLabel(ctx) {
+  // label history <dev>：查改名历史（只读），与改名共用同一个入口。
+  // 只吃「明确的查询形态」：不带 --random、位置参数 ≤ 2 个，避免设备名恰好叫 history 时被劫持
+  if (ctx.positionals[0] === 'history' && !ctx.flags.random && ctx.positionals.length <= 2) {
+    return cmdLabelHistory(ctx);
+  }
   const [devSpec, ...rest] = ctx.positionals;
   const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
   const label = rest.join(' ').trim();
   if (!label && !ctx.flags.random) {
-    throw new CliError('用法: label <dev> <新名字> | label <dev> --random', 'E_USAGE');
+    throw new CliError('用法: label <dev> <新名字> | label <dev> --random | label history <dev>', 'E_USAGE');
   }
   const res = await api(hit.profile, 'POST', `/api/devices/${hit.device.deviceId}/label`, {
     headers: { 'Content-Type': 'application/json' },
@@ -1544,6 +1550,36 @@ async function cmdLabel(ctx) {
   });
   if (ctx.flags.json) console.log(JSON.stringify({ ok: true, profile: hit.profile.name, deviceId: res.deviceId, label: res.label }, null, 2));
   else console.log(`✅ ${hit.device.label || hit.device.deviceId} → 「${res.label}」`);
+  return 0;
+}
+
+/** 改名历史格式：YYYY-MM-DD HH:mm（本地时间，只到分钟——人名是给人看的） */
+function fmtLabelHistoryTs(ts) {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts ?? '-');
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 改名历史查询：2026-12-11 10:04  「旧」→「新」  (actor)；无历史退出码 0 */
+async function cmdLabelHistory(ctx) {
+  const [, devSpec] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const limit = Math.min(Math.max(Number(ctx.flags.limit) || 20, 1), 500);
+  const res = await api(hit.profile, 'GET', `/api/devices/${hit.device.deviceId}/label-history?limit=${limit}`);
+  const history = Array.isArray(res.history) ? res.history : [];
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, deviceId: hit.device.deviceId, history }, null, 2));
+    return 0;
+  }
+  if (!history.length) {
+    console.log('（这台设备还没有改过名）');
+    return 0;
+  }
+  for (const h of history) {
+    const from = h.from ? `「${h.from}」` : '「（无名）」';
+    console.log(`${fmtLabelHistoryTs(h.ts)}  ${from}→「${h.to}」${h.actor ? `  (${h.actor})` : ''}`);
+  }
   return 0;
 }
 
