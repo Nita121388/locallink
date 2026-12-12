@@ -117,6 +117,8 @@ export class ProfileAgent extends EventEmitter {
     this.netFingerprint = this._netFingerprint();
 
     this.pathGuard = new PathGuard(profile.inboxDir, profile.allowedRoots);
+    // file.roots 浏览器起点缓存（60s）：避免每次开下拉都枚举盘符/卷（网络盘 stat 可能慢）
+    this._rootsCache = null;
     this.cache = new MessageCache({ dir: profile.cacheDir, profile: profile.name, enabled: profile.offlineCache });
     this.power = new PowerManager({
       mode: profile.powerMode,
@@ -518,6 +520,7 @@ export class ProfileAgent extends EventEmitter {
       'text.set': this._textSet,
       'text.get': this._textGet,
       'file.list': this._fileList,
+      'file.roots': this._fileRoots,
       'file.pull': this._filePull,
       'file.push': this._filePush,
       'file.move': this._fileMove,
@@ -629,9 +632,39 @@ export class ProfileAgent extends EventEmitter {
 
   // ---------------------------------------------------------------- 文件
 
-  _fileList(data) {
+  /**
+   * 浏览起点（盘符/主目录/桌面下载文档/白名单根/收件箱）。
+   * 收件箱统一用 path:'' 表达，与 file.list 的空 path 语义一致。
+   */
+  _fileRoots() {
+    const now = Date.now();
+    if (this._rootsCache && now - this._rootsCache.at < 60_000) return this._rootsCache.data;
+    const inbox = this.pathGuard.inboxDir;
+    const key = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const seen = new Set([key(inbox)]);
+    const roots = [{ name: '收件箱', path: '' }];
+    const allowed = (p) =>
+      this.pathGuard.unrestricted ||
+      p === inbox ||
+      this.pathGuard.roots.some((r) => p === r || p.startsWith(r + path.sep));
+    const push = (name, p) => {
+      if (!p) return;
+      if (!allowed(p)) return;
+      if (seen.has(key(p))) return;
+      seen.add(key(p));
+      roots.push({ name, path: p });
+    };
+    for (const r of this.pathGuard.roots) push(`白名单 ${path.basename(r) || r}`, r);
+    for (const q of this._listQuickLocalRoots()) push(q.name, q.path);
+    const data = { roots };
+    this._rootsCache = { at: now, data };
+    return data;
+  }
+
+  async _fileList(data) {
     const dir = this.pathGuard.validateAndResolve(data.path || '', true);
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    const st = await fs.promises.stat(dir).catch(() => null);
+    if (!st || !st.isDirectory()) {
       const err = new Error(`目录不存在: ${dir}`);
       err.code = 'E_NOFILE';
       throw err;
@@ -642,25 +675,34 @@ export class ProfileAgent extends EventEmitter {
       const src = '^' + String(data.pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
       globRegex = new RegExp(src, 'i');
     }
-    const entries = [];
-    let truncated = false;
-    for (const name of fs.readdirSync(dir)) {
+    // 一次 readdir 拿名字 + 类型，避免同步阻塞事件循环（大目录同时卡住心跳/WSS/传输）
+    const dirents = await fs.promises.readdir(dir, { withFileTypes: true });
+    const names = [];
+    for (const ent of dirents) {
+      const name = ent.name;
       if (name.startsWith('.part.')) continue;
       // Agent 内部文件（最新文本镜像 / 文本落盘）与传输临时文件不属于设备内容，不展示
       if (name === '.inbox-latest.txt' || /^text-\d{8}-?\d{0,6}\.txt$/.test(name)) continue;
       if (globRegex && !globRegex.test(name)) continue;
-      if (entries.length >= limit) {
-        truncated = true;
-        break;
+      names.push(name);
+    }
+    const truncated = names.length > limit;
+    const picked = truncated ? names.slice(0, limit) : names;
+    const entries = [];
+    // 每批 50 条并发 stat：2000 条也只是几十毫秒，且每批 await 让出事件循环
+    for (let i = 0; i < picked.length; i += 50) {
+      const chunk = picked.slice(i, i + 50);
+      const stats = await Promise.all(chunk.map((n) => fs.promises.stat(path.join(dir, n)).catch(() => null)));
+      for (let j = 0; j < chunk.length; j++) {
+        const s = stats[j];
+        if (!s) continue; // stat 失败（刚被删/无权限）跳过，与原版一致
+        entries.push({
+          name: chunk[j],
+          size: s.isDirectory() ? 0 : s.size,
+          mtime: s.mtimeMs,
+          isDir: s.isDirectory(),
+        });
       }
-      const full = path.join(dir, name);
-      let st;
-      try {
-        st = fs.statSync(full);
-      } catch {
-        continue;
-      }
-      entries.push({ name, size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs, isDir: st.isDirectory() });
     }
     return { resolvedPath: dir, entries, truncated };
   }
@@ -1451,6 +1493,7 @@ export class ProfileAgent extends EventEmitter {
       raw.allowedRoots = allowedRoots;
     }
     fs.writeFileSync(this.configPath, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+    this._rootsCache = null; // 白名单/收件箱变了，浏览起点立即重算
     return true;
   }
 
@@ -1553,6 +1596,7 @@ export class ProfileAgent extends EventEmitter {
       this.profile.inboxDir = nextInbox;
       this.profile.allowedRoots = nextRoots;
       this.pathGuard = new PathGuard(nextInbox, nextRoots);
+      this._rootsCache = null; // 目录刚换，浏览起点缓存立即失效
       try {
         this.inboxWatcher?.close();
       } catch {}

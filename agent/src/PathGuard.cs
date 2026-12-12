@@ -52,6 +52,32 @@ namespace AnyDoorAgent
 
         public string InboxDir { get { return _inboxDir; } }
 
+        /// <summary>白名单具体条目（不含 "*"/"**" 通配，它们只体现为 Unrestricted）。
+        /// 供 file.roots 把白名单目录作为浏览起点暴露给调用方，与 agent-node 的 pathGuard.roots 同口径。</summary>
+        public string[] GetAllowedRoots()
+        {
+            return _rootsExact.ToArray();
+        }
+
+        /// <summary>白名单判定（只读查询）：Unrestricted 直接 true；收件箱也算 allowed。
+        /// 与 ValidateAndResolve 第 3 步同口径的前缀比对，不抛异常、不做 ReparsePoint 复核。</summary>
+        public bool IsAllowed(string fullPath)
+        {
+            if (_unrestricted) return true;
+            string trimmed = (fullPath ?? "").TrimEnd('\\', '/');
+            if (trimmed.Length == 0) return false;
+            if (string.Equals(trimmed, _inboxDir, StringComparison.OrdinalIgnoreCase)) return true;
+            for (int i = 0; i < _rootsExact.Count; i++)
+            {
+                if (string.Equals(trimmed, _rootsExact[i], StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.StartsWith(_rootsWithSlash[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public string ValidateAndResolve(string rawPath, bool allowEmptyAsInbox)
         {
             if (string.IsNullOrWhiteSpace(rawPath))

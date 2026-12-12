@@ -942,6 +942,7 @@ const HELP = `LocalLink CLI v${VERSION}
   send-text <dev> <文本|@文件> [--title "标题"]  发送文本到设备收件箱
   get-text <dev>                         读取收件箱最新文本
   ls <dev> [路径] [-p *.log]             列举白名单目录
+  roots <dev>                           列出可浏览起点（收件箱/主目录/桌面/盘符）
   push <dev> <本地文件> [目标路径] [--overwrite|--rename]   上传（SSE 等待落盘）
   pull <dev> <远端路径> [本地目录]       下载并校验 sha256
   pull <dev> --msg <msgId> [本地目录]    取回消息附件（服务端暂存的手机上传/离线文件）
@@ -1212,6 +1213,28 @@ async function cmdLs(ctx) {
       console.log(`  ${e.isDir ? '📁' : '📄'} ${e.name}  ${size}  ${new Date(e.mtime || Date.now()).toLocaleString('zh-CN', { hour12: false })}`);
     }
     if (res.data?.truncated) console.log(`  ...（已截断，用 --limit 调整）`);
+  }
+  return 0;
+}
+
+async function cmdRoots(ctx) {
+  const [devSpec] = ctx.positionals;
+  const hit = await resolveDeviceAny(ctx, devSpec || ctx.flags.device);
+  const device = await ensureAwake(ctx, hit.profile, hit.device);
+  const res = await api(hit.profile, 'GET', `/api/devices/${device.deviceId}/file-roots`);
+  const roots = Array.isArray(res.data?.roots) ? res.data.roots : [];
+  if (ctx.flags.json) {
+    console.log(JSON.stringify({ ok: true, profile: hit.profile.name, device: device.label, roots }, null, 2));
+    return 0;
+  }
+  if (!roots.length) {
+    console.log('（该设备没有可浏览起点）');
+    return 0;
+  }
+  console.log(`${device.label}: 可浏览起点`);
+  for (const r of roots) {
+    const p = r.path || '(收件箱)';
+    console.log(`  📁 ${r.name}  ${p}`);
   }
   return 0;
 }
@@ -3527,6 +3550,7 @@ async function main() {
     case 'send-text': return cmdSendText(ctx);
     case 'get-text': return cmdGetText(ctx);
     case 'ls': return cmdLs(ctx);
+    case 'roots': return cmdRoots(ctx);
     case 'push': return cmdPush(ctx);
     case 'pull': return cmdPull(ctx);
     case 'exec': return cmdExec(ctx);

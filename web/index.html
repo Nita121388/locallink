@@ -274,8 +274,14 @@
             </div>
 
             <div class="crumb-bar">
+              <div class="crumb-left">
+                <button id="btn-locations" class="crumb" type="button" aria-haspopup="true" aria-expanded="false" title="选择浏览位置">📁 位置 ▾</button>
+                <button id="btn-browse-up" class="crumb ghost hidden" type="button" title="上一级" aria-label="上一级">⬆</button>
+              </div>
               <div class="crumbs" id="browse-crumbs"></div>
               <span id="v2-crumb-hint" class="muted small-text"></span>
+              <!-- 浏览位置下拉：锚定在「位置」按钮下方，内容由 app.js openLocations() 填充 -->
+              <div id="browse-locations" class="popover hidden" role="menu" aria-label="浏览位置"></div>
             </div>
 
             <div class="notion-table-wrap drop-target" id="browse-drop">

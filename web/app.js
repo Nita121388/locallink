@@ -737,9 +737,17 @@ document.addEventListener('click', (ev) => {
   if (!menu || menu.classList.contains('hidden')) return;
   if (!menu.contains(ev.target) && ev.target.id !== 'btn-settings' && ev.target.id !== 'auth-badge') closeSettingsMenu();
 });
+// 位置下拉：点外部关闭（点按钮本身由它自己的 click 处理切换）
+document.addEventListener('click', (ev) => {
+  const pop = $('browse-locations');
+  if (!pop || pop.classList.contains('hidden')) return;
+  const btn = $('btn-locations');
+  if (!pop.contains(ev.target) && ev.target !== btn && !btn?.contains(ev.target)) closeLocations();
+});
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     closeSettingsMenu({ restoreFocus: true });
+    closeLocations();
     // 2026-12-10 审计修复：这里曾调用 157e67b 已删除的 closeSshAuth()，
     // 导致每次按 Esc 都抛 ReferenceError（页面错误日志被污染；弹窗关闭逻辑后续代码被中断）。
     // 弹窗各自的 Esc 由 openOverlay() 统一绑定，无需在这里再关。
@@ -3219,6 +3227,120 @@ async function saveTransfer(t) {
 // 浏览路径是「每台设备各自的」：在 Windows 机上进了 C:\...\inbox，切到 Linux 机
 // 还带着这条路径去请求就是 400。切换设备时清掉路径与搜索状态。
 let lastBrowseDeviceId = '';
+
+// ---------------------------------------------------------------- 浏览位置（file-roots）
+// 设备路径浏览（12-12-device-path-browse）：起点列表来自 GET /api/devices/:id/file-roots。
+// 按 deviceId 缓存 60s（设计 §6.2）；收件箱在响应里是 path:''，与 file.list 空 path 语义一致。
+const browseRootsCache = new Map(); // deviceId -> { at, roots }
+let inboxResolvedPath = ''; // browse('') 返回的收件箱绝对路径，用于位置高亮
+let locationsOpen = false;
+
+/** 归一化路径用于前缀比对：统一小写、去尾部分隔符 */
+function normRemotePath(p) {
+  return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+}
+
+/** 当前 browsePath 是否落在某个起点之下（含起点自身） */
+function isCurrentRoot(root) {
+  const cur = normRemotePath(store.state.browsePath);
+  if (!root.path) {
+    // 收件箱：初始态为空，或等于/位于 browse('') 解析出的收件箱绝对路径之内
+    if (!cur) return true;
+    const inb = normRemotePath(inboxResolvedPath);
+    if (!inb) return false;
+    return cur === inb || cur.startsWith(inb + '\\') || cur.startsWith(inb + '/');
+  }
+  const rp = normRemotePath(root.path);
+  return cur === rp || cur.startsWith(rp + '\\') || cur.startsWith(rp + '/');
+}
+
+/** 计算父路径：兼容 Windows \\ 与 Unix /；盘符根（C:\）与 / 没有上一级，返回自身 */
+function parentOf(p) {
+  const s = String(p || '');
+  if (!s) return '';
+  if (/^[a-zA-Z]:[\\/]?$/.test(s) || s === '/' || s === '\\') return s;
+  const idx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+  if (idx < 0) return s;
+  if (idx === 0) return s[0] === '/' ? '/' : s;
+  let parent = s.slice(0, idx);
+  if (/^[a-zA-Z]:$/.test(parent)) parent += '\\'; // C: → C:\
+  return parent || s;
+}
+
+function closeLocations() {
+  const pop = $('browse-locations');
+  const btn = $('btn-locations');
+  pop?.classList.add('hidden');
+  btn?.setAttribute('aria-expanded', 'false');
+  locationsOpen = false;
+}
+
+function renderLocationList(roots, emptyMsg) {
+  const pop = $('browse-locations');
+  if (!pop) return;
+  pop.innerHTML = '';
+  if (!Array.isArray(roots) || !roots.length) {
+    pop.appendChild(el('div', { class: 'popover-empty muted small-text', text: emptyMsg || '没有可用的浏览位置' }));
+    return;
+  }
+  for (const r of roots) {
+    const btn = el('button', {
+      class: `picker-dir-item${isCurrentRoot(r) ? ' on' : ''}`,
+      type: 'button',
+      role: 'menuitem',
+      title: r.path || '收件箱',
+      onclick: () => {
+        closeLocations();
+        browse(r.path || '', '').catch(() => {});
+      },
+    });
+    btn.append(
+      el('span', { text: '📁' }),
+      el('span', { class: 'picker-dir-name', text: r.name }),
+      el('span', { class: 'picker-dir-path mono-text', text: r.path })
+    );
+    pop.appendChild(btn);
+  }
+}
+
+function openLocations() {
+  const pop = $('browse-locations');
+  const btn = $('btn-locations');
+  if (!pop || !btn || locationsOpen) return;
+  locationsOpen = true;
+  pop.classList.remove('hidden');
+  btn.setAttribute('aria-expanded', 'true');
+  const dev = store.selectedDevice();
+  if (!dev) {
+    renderLocationList(null, COPY.pickDevice);
+    return;
+  }
+  // 访客/离线/缓存快照：与 browse() 同口径，直接渲染空态，不发请求
+  if (store.state.me?.actorKind === 'guest') {
+    renderLocationList(null, '访客不能浏览设备上的文件列表（可以发送文件，但不能读取对方磁盘）。');
+    return;
+  }
+  if (!dev.online) {
+    renderLocationList(null, dev.cached ? '这是本机缓存快照，看不到对方的文件列表。' : '设备离线，连上后才能浏览文件。');
+    return;
+  }
+  const hit = browseRootsCache.get(dev.deviceId);
+  if (hit && Date.now() - hit.at < 60_000) {
+    renderLocationList(hit.roots);
+    return;
+  }
+  renderLocationList(null, '读取位置中…');
+  api(`/api/devices/${encodeURIComponent(dev.deviceId)}/file-roots`)
+    .then((data) => {
+      const roots = Array.isArray(data?.data?.roots) ? data.data.roots : [];
+      browseRootsCache.set(dev.deviceId, { at: Date.now(), roots });
+      if (locationsOpen) renderLocationList(roots);
+    })
+    .catch((err) => {
+      if (locationsOpen) renderLocationList(null, friendlyError('读取位置', err));
+    });
+}
+
 function renderListView() {
   const dev = store.selectedDevice();
   if (!dev) return;
@@ -3228,6 +3350,9 @@ function renderListView() {
     store.state.browsePattern = '';
     store.state.files = [];
     dbSearch = '';
+    // 切设备：收起位置下拉、丢弃旧的收件箱解析路径（roots 缓存本来就按 deviceId 分键）
+    closeLocations();
+    inboxResolvedPath = '';
   }
   renderExecHistory(dev);
   renderTransferList(dev);
@@ -3458,6 +3583,8 @@ async function browse(path, pattern) {
     store.state.browsePath = data.data?.resolvedPath || path || '';
     store.state.browsePattern = pattern || '';
     store.state.files = data.data?.entries || [];
+    // 空 path 即收件箱：记下解析后的绝对路径，位置下拉里的「收件箱」高亮靠它对上
+    if (!path) inboxResolvedPath = store.state.browsePath;
     renderBrowse();
   } catch (err) {
     // 没有操作授权不是「坏了」：渲染空态并指路到设备头部的申请入口，不再弹红色 toast 吓人
@@ -3589,14 +3716,24 @@ function renderBrowse() {
   bindNotionTable();
   const path = store.state.browsePath;
   crumbs.innerHTML = '';
-  const rootItem = el('button', { class: 'crumb', type: 'button', text: '收件箱' });
-  rootItem.onclick = () => browse('', store.state.browsePattern);
-  crumbs.append(rootItem);
-  if (path) crumbs.append(el('span', { class: 'muted small-text', text: `› ${path}` }));
+  // 「收件箱」根 crumb 已由「📁 位置」下拉承担（12-12-device-path-browse），
+  // 这里只显示当前路径文本 + 刷新，避免两层入口指向同一件事
+  crumbs.append(
+    el('span', {
+      class: path ? 'mono-text muted small-text' : 'muted small-text',
+      text: path || '收件箱',
+    })
+  );
   const refresh = el('button', { class: 'crumb ghost', type: 'button', text: '↻' });
   refresh.onclick = () => browse(path, store.state.browsePattern);
   crumbs.append(refresh);
   crumbs.append(el('span', { class: 'muted small-text', text: '拖入文件可上传到当前目录' }));
+  // 「⬆ 上一级」：只在非收件箱路径出现；已到盘符根/根目录时禁用
+  const upBtn = $('btn-browse-up');
+  if (upBtn) {
+    upBtn.classList.toggle('hidden', !path);
+    if (path) gateState(upBtn, parentOf(path) !== path, '已到根目录');
+  }
 
   // 表头排序指示
   const table = $('v2-file-table');
@@ -5104,6 +5241,24 @@ bindSetting('send-conflict', (v) => { store.state.composerSettings.conflict = v;
 bindSetting('send-workdir', (v) => { store.state.composerSettings.workDir = v.trim(); });
 
 $('btn-browse').onclick = () => browse(store.state.browsePath, '');
+// 位置下拉 + 上一级（设备路径浏览 12-12-device-path-browse）
+const locationsBtn = $('btn-locations');
+if (locationsBtn) {
+  locationsBtn.addEventListener('click', () => {
+    if (locationsOpen) closeLocations();
+    else openLocations();
+  });
+}
+const browseUpBtn = $('btn-browse-up');
+if (browseUpBtn) {
+  browseUpBtn.addEventListener('click', () => {
+    const cur = store.state.browsePath || '';
+    if (!cur) return;
+    const parent = parentOf(cur);
+    if (parent === cur) return;
+    browse(parent, store.state.browsePattern).catch(() => {});
+  });
+}
 // Notion 工具栏：搜索框（替代旧 browse-pattern）+ 类型筛选 + 页内 Tab
 const dbSearchInput = $('v2-db-search');
 if (dbSearchInput) {

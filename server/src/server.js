@@ -3094,6 +3094,24 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
   });
 
+  // 浏览起点（盘符/主目录/白名单根/收件箱）：与 /files 同闸门，供文件 Tab「位置」下拉与 CLI roots 使用
+  app.get('/api/devices/:deviceId/file-roots', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
+    try {
+      const data = await hub.sendRpc(deviceId, 'file.roots', {}, 8000);
+      res.json({ ok: true, data });
+    } catch (err) {
+      // 旧版 agent 不认识 file.roots：退化为只给收件箱，前端不报错
+      if (err.code === 'E_INTERNAL' || /不支持的消息类型/.test(err.message || '')) {
+        return res.json({ ok: true, data: { roots: [{ name: '收件箱', path: '' }] } });
+      }
+      const status = err.code === 'E_DENY' ? 403 : err.code === 'E_OFFLINE' ? 503 : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
   // 浏览器/CLI 流式上传到设备（Raw body，零整文件内存缓冲）
   app.post('/api/devices/:deviceId/upload', auth.middleware('transfer'), async (req, res) => {
     const { deviceId } = req.params;

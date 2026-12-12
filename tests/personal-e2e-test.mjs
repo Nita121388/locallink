@@ -6,7 +6,8 @@
  *  2. 主口令错误 5 次触发限流锁；正确主口令登录签发主人 Cookie
  *  3. 6 位码反向审批全链路（pair/request → pending → decide → status 一次性换凭证）
  *  4. 二维码手机注册 mobile → 接收文本/文件 → 对其 exec 硬拦截 403 E_UNSUPPORTED_MOBILE
- *  5. agent-node 连接 personal 服务：收发文本、推送/拉取文件（sha256）、presence 开启后执行命令
+ *  5. agent-node 连接 personal 服务：收发文本、推送/拉取文件（sha256）、presence 开启后执行命令、
+ *     file.roots 浏览起点（含白名单目录）+ 异步 _fileList 列目录 glob/limit 截断
  *  6. 多 Profile ll.mjs：devices 聚合、按设备名自动路由、work 离线 --offline 只读查本地缓存
  *  7. WoL 唤醒链路：同 lanGroup 在线 agent-node 收到 wol.send 并成功返回 ok
  *
@@ -355,8 +356,14 @@ async function main() {
   // ================================================================ 场景 5：agent-node 连 personal 服务
   {
     const inbox = path.join(tmpDir, 'agent-inbox');
+    // 白名单外的第二个浏览起点：验证 file.roots 暴露白名单目录 + 非收件箱路径列目录 / glob / limit 截断
+    const browseDir = path.join(tmpDir, 'agent-browse');
     const agentCfgPath = path.join(tmpDir, 'agent-config.json');
     fs.mkdirSync(inbox, { recursive: true });
+    fs.mkdirSync(browseDir, { recursive: true });
+    fs.writeFileSync(path.join(browseDir, 'a.log'), 'a');
+    fs.writeFileSync(path.join(browseDir, 'b.log'), 'b');
+    fs.writeFileSync(path.join(browseDir, 'c.txt'), 'c');
     fs.writeFileSync(
       agentCfgPath,
       JSON.stringify(
@@ -371,7 +378,7 @@ async function main() {
           powerMode: 'battery-friendly',
           presence: 'receive-only',
           inboxDir: inbox,
-          allowedRoots: [inbox],
+          allowedRoots: [inbox, browseDir],
           logsDir: path.join(tmpDir, 'agent-logs'),
           cacheDir: path.join(tmpDir, 'agent-cache'),
         },
@@ -504,8 +511,34 @@ async function main() {
     });
     assert.ok([200, 504].includes(execTimeout.status), `超时执行应返回结果（实际 ${execTimeout.status}）`);
     if (execTimeout.json?.data) assert.equal(execTimeout.json.data.timedOut, true, '超时应标记 timedOut');
+
+    // file.roots：收件箱永远第一且 path:''；白名单目录也应作为浏览起点出现
+    const rootsRes = await preq('GET', `/api/devices/${agentDeviceId}/file-roots`, { headers: bearer });
+    assert.equal(rootsRes.status, 200, 'file-roots 应返回 200');
+    assert.ok(rootsRes.json?.ok, 'file-roots 应 ok');
+    const rootList = rootsRes.json?.data?.roots || [];
+    assert.deepEqual(rootList[0], { name: '收件箱', path: '' }, 'roots[0] 应为收件箱占位');
+    assert.ok(rootList.some((r) => r.path === browseDir), '白名单目录应出现在浏览起点中');
+
+    // 异步 _fileList：非收件箱白名单路径列目录成功
+    const ls = await preq('GET', `/api/devices/${agentDeviceId}/files?path=${encodeURIComponent(browseDir)}`, { headers: bearer });
+    assert.equal(ls.status, 200, '非收件箱路径列目录应 200');
+    const lsNames = (ls.json?.data?.entries || []).map((e) => e.name).sort();
+    assert.deepEqual(lsNames, ['a.log', 'b.log', 'c.txt'], '列目录应返回全部 3 个文件');
+
+    // glob 过滤 + limit 截断：*.log 命中 2 条但 limit=1，应 truncated:true
+    const lsGlob = await preq(
+      'GET',
+      `/api/devices/${agentDeviceId}/files?path=${encodeURIComponent(browseDir)}&pattern=${encodeURIComponent('*.log')}&limit=1`,
+      { headers: bearer }
+    );
+    assert.equal(lsGlob.status, 200);
+    const globEntries = lsGlob.json?.data?.entries || [];
+    assert.equal(globEntries.length, 1, 'limit=1 应只返回 1 条');
+    assert.ok(/\.log$/.test(globEntries[0]?.name || ''), 'glob *.log 应只命中 .log 文件');
+    assert.equal(lsGlob.json?.data?.truncated, true, '超限应标记 truncated:true');
   }
-  console.log('[PASS 5/7] agent-node：上线/identity 免登/文本收发/推送+拉取 sha256/执行 stdout+exitCode/超时强杀');
+  console.log('[PASS 5/7] agent-node：上线/identity 免登/文本收发/推送+拉取 sha256/执行 stdout+exitCode/超时强杀/file.roots 起点/异步列目录 glob+limit');
 
   // ================================================================ 场景 7（先做，场景 6 需要关 work 服务）：WoL
   {

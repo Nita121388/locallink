@@ -81,6 +81,15 @@ app.post('/api/grants/request', auth.middleware('read'), (req, res) => {
 
 ---
 
+## 被控端 RPC 双端一致性（新增信令必读）
+
+agent-node（`agent.js` `_handlerFor`）与 C#（`AgentCore.cs` 消息分支）是两套独立实现，新 RPC 必须**双端同语义落地**，不能只做 agent-node 就算完成（`file.roots` 质检教训：C# 漏掉白名单条目，导致推荐配置下功能不可用）。清单：
+
+1. 响应字段、排序、空值语义（如 `path: ''` 表收件箱）逐项对齐，e2e 与 agent-node 各留断言（e2e 跑 C# exe，personal-e2e 跑 agent-node）。
+2. 白名单过滤双端口径一致：agent-node 用 `pathGuard.roots/unrestricted`，C# 用 `PathGuard.IsAllowed` + `GetAllowedRoots()`，白名单条目本身也要出现在结果里。
+3. 服务端必须给旧版 agent 兜底：不认识新 RPC 时回 `E_INTERNAL` + `不支持的消息类型`，路由捕获后退化返回安全默认值（见 `/file-roots`），前端不报错。
+4. C# 特有坑：`Environment.GetFolderPath((Environment.SpecialFolder)N)` 的魔法数字在 .NET Framework 上不保证命中预期目录（实测 54 命中 CommonPictures），未知 GUID 一律 P/Invoke `SHGetKnownFolderPath`。
+
 ## Config 约定
 
 - 配置从 `server/src/config.js` 的单一入口读取，带默认值，缺字段不崩。

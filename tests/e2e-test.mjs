@@ -435,6 +435,50 @@ try {
   assert.equal(listRes.json.data.truncated, true);
   console.log('[PASS 7/26] file.list 通配符过滤与 limit 截断通过');
 
+  // 测试 7b：浏览起点（file.roots）+ 从非收件箱绝对路径列目录
+  {
+    const rootsRes = await httpsReq('GET', `/api/devices/${deviceId}/file-roots`, { headers: bearerHeaders });
+    assert.equal(rootsRes.status, 200, rootsRes.body.toString('utf8'));
+    assert.equal(rootsRes.json.ok, true);
+    const roots = rootsRes.json.data?.roots || [];
+    assert.ok(Array.isArray(roots) && roots.length > 0, 'roots 应为非空数组');
+    assert.deepEqual(
+      roots[0],
+      { name: '收件箱', path: '' },
+      '收件箱应排第一且 path 为空字符串'
+    );
+    // 白名单只有 inboxDir（C# 端会额外把 logsDir 纳入白名单供 storage.stat/clean 用）：
+    // 除收件箱外，只允许白名单条目本身出现，白名单外的候选（home/桌面/盘符…）必须被过滤
+    for (const r of roots.slice(1)) {
+      const p = String(r.path || '');
+      const insideInbox = p.toLowerCase().startsWith(inboxDir.toLowerCase());
+      const insideLogs = p.toLowerCase().startsWith(logsDir.toLowerCase());
+      assert.ok(
+        insideInbox || insideLogs,
+        `白名单外起点泄漏: ${r.name} -> ${p}`
+      );
+      assert.ok(
+        !r.name.startsWith('用户主目录') && !/^桌面|^文档|^下载/.test(r.name),
+        `未配 "*" 时不应出现常规目录起点: ${r.name}`
+      );
+    }
+    // 从非收件箱绝对路径列目录：inbox 下建子目录 + 文件，用绝对路径浏览
+    const nestedDir = path.join(inboxDir, 'nested-browse');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedDir, 'hello-browse.txt'), 'browse-me', 'utf8');
+    const browseRes = await httpsReq(
+      'GET',
+      `/api/devices/${deviceId}/files?path=${encodeURIComponent(nestedDir)}`,
+      { headers: bearerHeaders }
+    );
+    assert.equal(browseRes.status, 200, browseRes.body.toString('utf8'));
+    assert.equal(browseRes.json.data.resolvedPath.toLowerCase(), nestedDir.toLowerCase());
+    const hitEntry = (browseRes.json.data.entries || []).find((e) => e.name === 'hello-browse.txt');
+    assert.ok(hitEntry, '非收件箱路径浏览应列出子目录内文件');
+    assert.equal(hitEntry.size, Buffer.byteLength('browse-me', 'utf8'));
+  }
+  console.log('[PASS 7b] file.roots 浏览起点（收件箱第一）+ 非收件箱绝对路径列目录通过');
+
   // 测试 8：从被控端流式下载文件 + SHA-256 校验
   const dlStart = await httpsReq('POST', `/api/devices/${deviceId}/download`, {
     headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
@@ -1042,6 +1086,9 @@ try {
   assert.equal(guestReadText.status, 403);
   const guestList = await httpsReq('GET', `/api/devices/${deviceId}/files`, { headers: { Cookie: guestCookie } });
   assert.equal(guestList.status, 403);
+  const guestRoots = await httpsReq('GET', `/api/devices/${deviceId}/file-roots`, { headers: { Cookie: guestCookie } });
+  assert.equal(guestRoots.status, 403, '访客不得读取浏览起点');
+  assert.equal(guestRoots.json.code, 'E_DENY');
   const guestExec = await httpsReq('POST', `/api/devices/${deviceId}/exec`, {
     headers: { Cookie: guestCookie, ...jsonHeaders },
     body: JSON.stringify({ shell: 'cmd', script: 'whoami' }),

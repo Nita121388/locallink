@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Runtime.InteropServices;
 
 namespace AnyDoorAgent
 {
@@ -464,6 +465,10 @@ namespace AnyDoorAgent
                 else if (type == "file.list")
                 {
                     okData = HandleFileList(data);
+                }
+                else if (type == "file.roots")
+                {
+                    okData = HandleFileRoots();
                 }
                 else if (type == "file.pull")
                 {
@@ -1570,6 +1575,120 @@ namespace AnyDoorAgent
                 { "truncated", truncated }
             };
         }
+
+        /// <summary>浏览起点：收件箱（path=""）排第一，然后主目录/桌面/文档/下载 + 盘符；
+        /// 均可被 allowedRoots 白名单过滤（Unrestricted 时全量）。只读、无副作用。</summary>
+        private Dictionary<string, object> HandleFileRoots()
+        {
+            var roots = new List<Dictionary<string, object>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 收件箱统一用 path:"" 表达，与 file.list 空 path 语义一致
+            string inbox = _pathGuard.InboxDir;
+            seen.Add(inbox);
+            roots.Add(new Dictionary<string, object>
+            {
+                { "name", "收件箱" },
+                { "path", "" }
+            });
+
+            Action<string, string> push = (name, p) =>
+            {
+                if (string.IsNullOrWhiteSpace(p)) return;
+                string full;
+                try { full = Path.GetFullPath(p).TrimEnd('\\', '/'); }
+                catch { return; }
+                if (full.Length == 0) return;
+                // 盘符根保留尾反斜杠（"C:\" 而非 "C:"），与 Explorer/CLI 习惯一致
+                if (full.Length == 2 && full[1] == ':') full += "\\";
+                if (seen.Contains(full)) return;
+                if (!_pathGuard.IsAllowed(full)) return;
+                if (!Directory.Exists(full)) return;
+                seen.Add(full);
+                roots.Add(new Dictionary<string, object>
+                {
+                    { "name", name },
+                    { "path", full }
+                });
+            };
+
+            // 白名单条目（与 agent-node 的「白名单 <目录名>」口径一致）：
+            // 配具体目录时用户能从位置下拉直达白名单目录，双端语义一致
+            foreach (string root in _pathGuard.GetAllowedRoots())
+            {
+                string label = root;
+                if (!(root.Length == 2 && root[1] == ':'))
+                {
+                    string fileName = Path.GetFileName(root);
+                    if (!string.IsNullOrEmpty(fileName)) label = fileName;
+                }
+                push("白名单 " + label, root);
+            }
+
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            push("用户主目录", home);
+            push("桌面 (Desktop)", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            push("文档 (Documents)", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            // Downloads 是后加的 Shell 目录（旧 .NET Framework 的 SpecialFolder 枚举里没有），
+            // 直接猜枚举值会命中 CommonPictures（54）等错误目录，必须按已知文件夹 GUID 解析
+            string downloadsDir = TryGetKnownDownloadsFolder();
+            if (!string.IsNullOrWhiteSpace(downloadsDir)) push("下载 (Downloads)", downloadsDir);
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                push("下载 (Downloads)", Path.Combine(home, "Downloads"));
+            }
+
+            try
+            {
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (!d.IsReady) continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    push(d.Name, d.Name);
+                }
+            }
+            catch
+            {
+                // ignore：列盘符失败不阻塞其余起点
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "roots", roots.ToArray() }
+            };
+        }
+
+        /// <summary>用 FOLDERID_Downloads 解析真实 Downloads（支持 OneDrive/注册表重定向）；失败返回空串</summary>
+        private static string TryGetKnownDownloadsFolder()
+        {
+            IntPtr ppszPath = IntPtr.Zero;
+            try
+            {
+                // FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
+                Guid folderId = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+                // SHGetKnownFolderPath 在 Win Vista+ 可用；老系统会直接抛 DllNotFound/EntryPointNotFound
+                int hr = SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out ppszPath);
+                if (hr != 0 || ppszPath == IntPtr.Zero) return "";
+                return Marshal.PtrToStringUni(ppszPath) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                if (ppszPath != IntPtr.Zero) Marshal.FreeCoTaskMem(ppszPath);
+            }
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 
         private Dictionary<string, object> HandleFilePullStart(Dictionary<string, object> data)
         {
