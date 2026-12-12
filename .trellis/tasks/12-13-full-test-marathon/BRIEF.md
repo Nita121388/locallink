@@ -6,7 +6,7 @@
 
 1. 读本文件全文。
 2. 读同目录 `PROGRESS.md`（顶部有「下一步」）、`coverage-matrix.md`、`decisions.md`。
-3. `git status --short` 确认工作区干净（基线 ca6b1b5 或其后提交）；不干净先停下记录，不要混提。
+3. `git status --short` 确认工作区干净（基线 ca6b1b5 或其后提交）。**例外：`.trellis/tasks/12-13-full-test-marathon/` 下的进度/发现/决策文件（PROGRESS.md、findings/、coverage-matrix.md、decisions.md、supervisor-log.md）允许处于未提交状态——它们是活日志，由用户/主会话收尾统一提交，不视为脏、更不算混提。源代码/测试文件不干净才需要停下记录。你的修复性 commit 只 add 代码/测试文件，绝不 add 上述活日志。
 4. 在 PROGRESS.md 追加一条接手记录（时间 + agent 标识 + 你读到的「下一步」），然后开干。
 
 ## 任务
