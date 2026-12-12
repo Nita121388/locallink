@@ -36,3 +36,10 @@
 - C# `Environment.GetFolderPath((SpecialFolder)54)` 在 .NET Framework 命中 CommonPictures 而非 Downloads，未知 GUID 必须 P/Invoke SHGetKnownFolderPath
 - e2e（C# exe）与 personal-e2e（agent-node）必须各留断言：本次 C# 漏白名单条目就是只有单端断言漏掉的
 - 质检发现「E_INTERNAL 兜底无法区分旧 agent 与真 bug」——设计折衷，用日志观察兜底命中频率再决定是否细分错误码
+
+## 2026-12-12 夜 · 测试马拉松启动
+
+- 任务 12-13-full-test-marathon（in_progress）；工件：BRIEF/PRINCIPLES/coverage-matrix/decisions/PROGRESS/SUPERVISOR + findings/ + scripts/
+- 拉起两块（deepseek/deepseek-v4.1-flash）：马拉松块 c2e92cbd（干活的接手代理）+ 监督块 b29cbf24（15 分钟心跳，卡死→唤醒→按 BRIEF 重建）
+- 测试资源：本机 mock（破坏性测试唯一许可）+ 100.110.167.25 家用服务端（只读）
+- 已提交推送：6a237a6 feat(apps) / 1559158 feat(browse) / 89eb93b docs / ca6b1b5 chore(task)

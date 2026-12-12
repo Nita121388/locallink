@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "门禁/测试约定/多平台验证"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误码契约表——接口反向用例的判定依据"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "审计日志字段约定——审计完整性断言"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端性能基线与禁止项——UI/性能域判定"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "el()/转义红线——代码质量扫描规则"}
