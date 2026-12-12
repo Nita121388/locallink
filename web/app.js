@@ -13,6 +13,7 @@ import * as v2 from './v2.js';
 import { mountVersionBadge } from './components/versionBadge.js';
 import { GROUP_GAP_MS, groupTimeline } from './grouping.js';
 import { renderMessageGroup } from './components/messageGroup.js';
+import { initAppsView, mountAppsView, renderAppsView, resetAppsView } from './components/appsView.js';
 import {
   $,
   COPY,
@@ -2040,8 +2041,9 @@ function buildViewSwitch() {
     : [
         { value: 'chat', label: '💬 聊天' },
         { value: 'list', label: '📁 列表' },
+        { value: 'apps', label: '🧩 小程序' },
       ];
-  if (isGuest && store.state.viewMode === 'list') store.setViewMode('chat');
+  if (isGuest && (store.state.viewMode === 'list' || store.state.viewMode === 'apps')) store.setViewMode('chat');
   if (viewSwitchEl) viewSwitchEl.remove();
   viewSwitchEl = segmentedTabs(items, store.state.viewMode, (v) => {
     store.setViewMode(v);
@@ -2454,10 +2456,15 @@ function renderViewSwitch() {
   for (const btn of viewSwitchEl.children) {
     btn.classList.toggle('active', btn.dataset.value === store.state.viewMode);
   }
-  const chat = store.state.viewMode === 'chat';
+  const mode = store.state.viewMode;
+  const chat = mode === 'chat';
+  const list = mode === 'list';
+  const apps = mode === 'apps';
   $('chat-view').classList.toggle('hidden', !chat);
-  $('list-view').classList.toggle('hidden', chat);
-  if (!chat) renderListView();
+  $('list-view').classList.toggle('hidden', !list);
+  $('apps-view').classList.toggle('hidden', !apps);
+  if (list) renderListView();
+  if (apps) renderAppsView();
 }
 
 function renderComposerMode() {
@@ -5146,6 +5153,10 @@ function renderAll() {
   renderSettingsMenu();
 }
 
+// 小程序视图（PRD 12-12-device-apps）：注入 api，避免组件反向导入
+initAppsView({ api });
+mountAppsView();
+
 store.on('devices', () => {
   renderDevices();
   renderSettingsMenu();
@@ -5155,6 +5166,8 @@ store.on('selected', () => {
   renderWorkspaceHead();
   renderTimeline();
   renderListView();
+  resetAppsView();
+  renderViewSwitch();
   scheduleRefreshGrants();
 });
 store.on('messages', () => {

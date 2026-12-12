@@ -16,6 +16,7 @@ import { buildPairBundle, buildPairInstallSh, buildPairInstallPs1, buildPairInst
 import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
 import { LabelHistoryStore } from './labelHistory.js';
+import { AppsStore } from './appsStore.js';
 import {
   nameFromSeed,
   randomName,
@@ -54,6 +55,8 @@ export function createServerApp(configPathArg) {
   const messageStore = new MessageStore(config);
   // 设备改名历史：独立小 JSONL，低频查询不常驻内存（PRD 12-11-label-history）
   const labelHistory = new LabelHistoryStore(config.storage.labelHistoryFile);
+  // 设备小程序清单快照（PRD 12-12-device-apps）：设备上线自报，离线可看上次结果
+  const appsStore = new AppsStore(config.storage.appsFile);
   const pairing = new PairingManager(config, auth, audit);
   // 设备授权（Grant）：操作别人的设备要申请（docs/design/2026-12-08-设备授权-grant.md）
   const grants = new GrantManager(config, auth, audit);
@@ -491,6 +494,19 @@ export function createServerApp(configPathArg) {
     broadcastSse('device.online', withAvatar(d));
   });
   hub.on('device.offline', (d) => broadcastSse('device.offline', d));
+
+  // 设备小程序清单上报（PRD 12-12-device-apps）：设备上线后自报，服务端缓存，离线也可查看
+  hub.on('apps.list', ({ deviceId, data }) => {
+    const rec = appsStore.set(deviceId, { apps: data?.apps, invalid: data?.invalid });
+    if (!rec) return;
+    audit.write({
+      action: 'apps.reported',
+      deviceId,
+      count: rec.apps.length,
+      invalidCount: rec.invalid.length,
+    });
+    broadcastSse('apps.changed', { deviceId, count: rec.apps.length });
+  });
 
   // 被控端本机把文件放进 inbox 时主动上报（direction=inbound，聊天视图自动出现）
   hub.on('inbox.inbound', ({ deviceId, data }) => {
@@ -2661,6 +2677,202 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         messageStore.update(runningRec.msgId, {
           status: 'error',
           data: { errorCode: err.code || 'E_INTERNAL', errorMsg: err.message, wallMs: Date.now() - start },
+        })
+      );
+      const status =
+        err.code === 'E_DENY'
+          ? 403
+          : err.code === 'E_OFFLINE'
+            ? 503
+            : err.code === 'E_TIMEOUT'
+              ? 504
+              : 400;
+      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  // ========== 设备小程序：清单与运行（PRD 12-12-device-apps） ==========
+  // 铁律同 /exec：闸门以目标机实时 presence 为准；调用方只发 appId + 参数，脚本正文不出设备
+
+  app.get('/api/devices/:deviceId/apps', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能查看设备内容' });
+    if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
+
+    const cached = appsStore.get(deviceId);
+    if (!cached) {
+      return res.json({
+        ok: true,
+        data: { deviceId, apps: [], invalid: [], reportedAt: 0, cached: false, online: hub.isOnline(deviceId) },
+      });
+    }
+    res.json({
+      ok: true,
+      data: {
+        deviceId,
+        apps: cached.apps,
+        invalid: cached.invalid,
+        reportedAt: cached.reportedAt,
+        // 设备当前在线则清单是新鲜的；离线时前端据此标「上次在线」
+        cached: !hub.isOnline(deviceId),
+        online: hub.isOnline(deviceId),
+      },
+    });
+  });
+
+  app.post('/api/devices/:deviceId/apps/:appId/run', auth.middleware('exec'), async (req, res) => {
+    const { deviceId } = req.params;
+    const appId = String(req.params.appId || '');
+    const { params = {}, timeoutSec } = req.body || {};
+
+    // 1) appId 白名单（与 agent 侧同一套正则，双重校验）
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(appId)) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'appId 非法' });
+    }
+    // 2) 参数体量与结构前置校验（副作用前快速失败）
+    if (params !== null && (typeof params !== 'object' || Array.isArray(params))) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'params 必须是对象' });
+    }
+    const paramCount = Object.keys(params || {}).length;
+    if (paramCount > 32) {
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '参数数量超过 32 上限' });
+    }
+    if (Buffer.byteLength(JSON.stringify(params || {}), 'utf8') > 64 * 1024) {
+      return res.status(413).json({ ok: false, code: 'E_LIMIT', msg: '参数超过 64KB 上限' });
+    }
+
+    // 3) 手机设备协议层禁执行
+    const targetEntry = config.devices.find((d) => d.deviceId === deviceId);
+    if (
+      targetEntry?.deviceKind === 'mobile' ||
+      (targetEntry?.deviceKind !== 'mobile' &&
+        Array.isArray(targetEntry?.capabilities) &&
+        targetEntry.capabilities.length > 0 &&
+        !targetEntry.capabilities.includes('exec'))
+    ) {
+      audit.write({ action: 'app.blocked', actor: req.auth.actor, deviceId, appId, reason: 'E_UNSUPPORTED_MOBILE' });
+      return res.status(403).json({
+        ok: false,
+        code: 'E_UNSUPPORTED_MOBILE',
+        msg: '手机端仅支持收发文本与文件，不支持运行小程序',
+      });
+    }
+
+    // 4) 小程序必须在该设备上报的清单里（不存在就不发 RPC，避免无意义往返）
+    const cached = appsStore.get(deviceId);
+    const target = (cached?.apps || []).find((a) => a.id === appId);
+    if (!target) {
+      audit.write({ action: 'app.blocked', actor: req.auth.actor, deviceId, appId, reason: 'E_NOT_FOUND' });
+      return res.status(404).json({ ok: false, code: 'E_NOT_FOUND', msg: '该设备上没有这个已注册的小程序' });
+    }
+
+    // 5) 设备授权（Grant）：与 exec 同策略
+    if (grants.enforceMode() === 'always' || grants.policy.execRequiresGrant) {
+      const bound = req.auth?.deviceId;
+      if (bound && bound !== deviceId && !(req.auth.scopes || []).includes('admin')) {
+        const grant = grants.hasGrant(bound, deviceId, 'exec');
+        if (!grant) {
+          const deny = grants.explainDenied(bound, deviceId, 'exec');
+          audit.write({ action: 'grant.denied', actor: req.auth.actor, deviceId, need: 'exec', code: deny.code });
+          return res.status(403).json({
+            ok: false,
+            code: deny.code,
+            msg: deny.msg,
+            hint: { requestUrl: '/api/grants/request', targetDeviceId: deviceId, need: 'exec', deviceLabel: grants._label(deviceId) },
+          });
+        }
+        grants.noteUsage(grant, { actor: req.auth.actor, deviceId, need: 'exec' });
+      }
+    }
+
+    // 6) 接单状态闸门（唯一事实源：目标机本机实时 presence）
+    const presence = hub.getPresence(deviceId);
+    if (presence !== 'available') {
+      audit.write({ action: 'app.blocked', actor: req.auth.actor, deviceId, appId, presence });
+      return res.status(403).json({
+        ok: false,
+        code: 'E_UNAVAILABLE',
+        msg:
+          presence === 'offline'
+            ? '设备离线，无法运行小程序（可先发文本/文件，等它上线）'
+            : '该机器当前为「仅收件」模式：请在它自己的网页上打开「允许远程执行」，或稍等自动回退后再试',
+      });
+    }
+
+    // 7) 超时：调用方可缩短不可延长，上限取 manifest 声明
+    const declared = Math.min(Math.max(Number(target.timeoutSec) || 300, 1), 3600);
+    // timeoutSec 单位为秒；调用方只能缩短，不能超过 manifest 声明
+    const asked = Number(timeoutSec);
+    const askedMs = Number.isFinite(asked) && asked > 0 ? Math.round(asked) * 1000 : 0;
+    const clampedTimeout = askedMs ? Math.min(Math.max(askedMs, 1000), declared * 1000) : declared * 1000;
+    const start = Date.now();
+
+    const runningRec = messageStore.add({
+      deviceId,
+      kind: 'exec',
+      direction: 'outbound',
+      actor: req.auth.actor,
+      sender: senderSnapshot(req.auth, null),
+      visibility: 'public',
+      status: 'running',
+      data: { appId, appName: target.name, shell: 'app', script: `[app] ${target.name}`, params: { ...(params || {}) }, timeoutMs: clampedTimeout },
+    });
+    pushMessage(runningRec);
+
+    try {
+      const data = await hub.sendRpc(
+        deviceId,
+        'app.run',
+        { appId, params: params || {}, timeoutMs: clampedTimeout },
+        clampedTimeout + 20000
+      );
+      const doneRec = messageStore.update(runningRec.msgId, {
+        status: data?.timedOut ? 'timeout' : data?.exitCode === 0 ? 'done' : 'error',
+        data: {
+          appId,
+          appName: target.name,
+          exitCode: data?.exitCode,
+          durationMs: data?.durationMs,
+          timedOut: !!data?.timedOut,
+          stdout: data?.stdout || '',
+          stderr: data?.stderr || '',
+          stdoutBytes: data?.stdoutBytes || 0,
+          stderrBytes: data?.stderrBytes || 0,
+          stdoutTruncated: !!data?.stdoutTruncated,
+          stderrTruncated: !!data?.stderrTruncated,
+          paramsEcho: data?.paramsEcho || null,
+          wallMs: Date.now() - start,
+        },
+      });
+      pushMessageUpdate(doneRec);
+      audit.write({
+        action: 'app.run',
+        actor: req.auth.actor,
+        deviceId,
+        appId,
+        params: data?.paramsEcho || params || {},
+        exitCode: data?.exitCode,
+        timedOut: data?.timedOut,
+        durationMs: data?.durationMs,
+        ok: true,
+      });
+      broadcastSse('exec.done', { deviceId, exitCode: data?.exitCode, durationMs: data?.durationMs, appId });
+      res.json({ ok: true, data, wallMs: Date.now() - start });
+    } catch (err) {
+      audit.write({
+        action: 'app.run',
+        actor: req.auth.actor,
+        deviceId,
+        appId,
+        params: params || {},
+        ok: false,
+        code: err.code || 'E_INTERNAL',
+        msg: err.message,
+      });
+      pushMessageUpdate(
+        messageStore.update(runningRec.msgId, {
+          status: 'error',
+          data: { appId, appName: target.name, errorCode: err.code || 'E_INTERNAL', errorMsg: err.message, wallMs: Date.now() - start },
         })
       );
       const status =

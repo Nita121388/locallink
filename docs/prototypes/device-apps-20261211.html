@@ -1,0 +1,914 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AnyDoor · 设备小程序 原型（真界面外壳）</title>
+<!-- ===================================================================
+  一次性原型，用完即弃。只回答一个问题：
+  「设备注册的小程序，在界面上以什么方式出现、别人怎么调用才顺手」
+  · 外壳 1:1 复用真实 web/style.css + 真实 DOM 类名（sidebar / main-header /
+    segmented / composer / exec-card / timeline），只新增 .pa-* 小程序表面。
+  · 三个结构不同的方案，?variant=A|B|C 切换，底部浮条 ←/→ 或键盘切换。
+  · 模拟数据在内存，无持久化。
+=================================================================== -->
+<link rel="stylesheet" href="../../web/style.css" />
+<style>
+  /* ===== 仅原型新增的小程序表面：全部使用真实主题变量 ===== */
+  .layout { grid-template-columns: 272px minmax(0, 1fr) !important; }
+  .proto-banner { display:flex; align-items:center; gap:10px; padding:5px 14px; background:#fffdf5; border-bottom:1px solid var(--border); font-size:11.5px; color:#8a6d1f; flex-wrap:wrap; flex:none }
+  .proto-banner .sw { display:flex; gap:4px; margin-left:auto }
+  .proto-banner .sw button { padding:3px 9px; font-size:11px; border-radius:var(--radius-md); border:1px solid var(--border); background:#fff; color:var(--text-secondary) }
+  .proto-banner .sw button.on { border-color:var(--brand); color:var(--brand); background:var(--brand-soft); font-weight:600 }
+
+  .pa-view { flex:1; min-height:0; overflow:auto; padding:18px 22px }
+  .pa-lead { display:flex; align-items:center; gap:8px; margin:0 0 4px; font-size:13px; font-weight:600 }
+  .pa-lead .muted { font-weight:400 }
+  .pa-sub { color:var(--text-muted); font-size:12px; margin-bottom:16px }
+  .pa-sec { display:flex; align-items:center; gap:8px; margin:20px 0 10px; font-size:13px; font-weight:700 }
+  .pa-sec .right { margin-left:auto; font-weight:400; font-size:11.5px; color:var(--text-muted) }
+  .pa-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px }
+  .pa-card { border:1px solid var(--border); border-radius:var(--radius-lg); background:var(--bg-surface); padding:12px 13px; display:flex; flex-direction:column; gap:9px; transition:border-color .15s, box-shadow .15s }
+  .pa-card:hover { border-color:var(--border-strong); box-shadow:var(--shadow-xs) }
+  .pa-card.off { opacity:.55 }
+  .pa-card .r1 { display:flex; align-items:flex-start; gap:9px }
+  .pa-ico { width:36px; height:36px; border-radius:10px; background:var(--bg-subtle); display:grid; place-items:center; font-size:18px; flex:none }
+  .pa-nm { font-weight:600; font-size:13px; display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+  .pa-ds { color:var(--text-muted); font-size:11.5px; margin-top:3px; line-height:1.55 }
+  .pa-foot { display:flex; align-items:center; gap:6px; margin-top:auto; color:var(--text-muted); font-size:11px }
+  .pa-foot .btn { margin-left:auto }
+  .pa-manifest-btn { margin-left:auto; flex:none; font-family:var(--font-mono); font-size:10.5px; padding:1px 6px; border-radius:6px; border:1px solid var(--border); background:var(--bg-subtle); color:var(--text-muted); line-height:1.5 }
+  .pa-manifest-btn:hover { border-color:var(--brand-border); background:var(--brand-soft); color:var(--brand) }
+  .pa-manifest-pre { margin:0; padding:11px 13px; background:var(--bg-subtle); border-top:1px solid var(--border); border-bottom:1px solid var(--border); font-family:var(--font-mono); font-size:11px; line-height:1.65; max-height:300px; overflow:auto; white-space:pre; color:var(--text-secondary) }
+  .pa-form { border:1px solid var(--brand-border); background:var(--brand-soft); border-radius:var(--radius-lg); padding:12px 13px; margin-top:10px }
+  .pa-form .fh { display:flex; align-items:center; gap:8px; margin-bottom:10px; font-size:12.5px; font-weight:600 }
+  .pa-form .fh .muted { font-weight:400; font-size:11px }
+  .pa-form .ops { display:flex; gap:7px; margin-top:10px; align-items:center }
+  .pa-form .ops .btn-primary { margin-left:auto }
+  .pa-field { margin-bottom:10px }
+  .pa-field label { display:block; font-size:11.5px; color:var(--text-secondary); margin-bottom:4px; font-weight:500 }
+  .pa-field label .req { color:var(--red) }
+  .pa-field input, .pa-field select { width:100%; padding:6px 9px; border:1px solid var(--border-strong); border-radius:var(--radius-sm); font-size:12.5px; background:#fff; color:var(--text-primary); font-family:inherit }
+  .pa-field input:focus, .pa-field select:focus { outline:2px solid var(--brand-soft); border-color:var(--brand) }
+  .pa-field .hint { font-size:10.5px; color:var(--text-muted); margin-top:3px }
+  .pa-runs { display:flex; flex-direction:column; gap:8px; max-width:760px }
+  .pa-artifact { display:flex; align-items:center; gap:8px; margin-top:8px; padding:7px 9px; border-radius:var(--radius-md); background:var(--green-soft); border:1px solid var(--green-border); font-size:11.5px; color:var(--text-secondary) }
+  .pa-artifact .path { font-family:var(--font-mono); font-size:11px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .pa-artifact .btn { margin-left:auto }
+
+  .pa-chips { display:flex; gap:6px; flex-wrap:wrap }
+  .pa-chip { display:inline-flex; align-items:center; gap:5px; padding:5px 11px; border-radius:var(--radius-pill); border:1px solid var(--border); background:#fff; font-size:12px; color:var(--text-secondary) }
+  .pa-chip:hover { border-color:var(--brand-border); background:var(--brand-soft) }
+  .pa-chip.on { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); font-weight:600 }
+  .pa-chip.off { opacity:.45; cursor:not-allowed }
+  .pa-inline-form { border:1px solid var(--brand-border); background:var(--brand-soft); border-radius:var(--radius-md); padding:10px 11px; margin-top:8px }
+  .pa-inline-form .row { display:flex; gap:9px }
+  .pa-inline-form .row .pa-field { flex:1; margin-bottom:0 }
+  .pa-inline-form .ops { display:flex; gap:7px; margin-top:9px; align-items:center }
+  .pa-inline-form .ops .btn-primary { margin-left:auto }
+  .pa-inline-form .ops .muted { font-size:10.5px }
+
+  .pa-board { flex:1; min-height:0; display:flex }
+  .pa-board-main { flex:1; min-width:0; overflow:auto; padding:18px 22px }
+  .pa-board-hero { display:flex; align-items:center; gap:10px; margin-bottom:4px }
+  .pa-board-hero h2 { margin:0; font-size:16px; font-weight:700 }
+  .pa-search { flex:1; min-width:180px; padding:6px 12px; border:1px solid var(--border-strong); border-radius:var(--radius-pill); font-size:12.5px; font-family:inherit }
+  .pa-search:focus { outline:2px solid var(--brand-soft); border-color:var(--brand) }
+  .pa-group { margin-top:16px }
+  .pa-gh { display:flex; align-items:center; gap:7px; margin-bottom:8px; font-size:12.5px; font-weight:600 }
+  .pa-gh .muted { font-weight:400; font-size:11px }
+  .pa-tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:9px }
+  .pa-tile { border:1px solid var(--border); border-radius:var(--radius-lg); background:#fff; padding:11px 12px; display:flex; flex-direction:column; gap:7px; text-align:left; transition:border-color .15s, transform .15s }
+  .pa-tile:hover { border-color:var(--brand-border); transform:translateY(-1px) }
+  .pa-tile.off { opacity:.5 }
+  .pa-tile .nm { font-weight:600; font-size:12.5px; display:flex; align-items:center; gap:5px }
+  .pa-tile .ds { color:var(--text-muted); font-size:11px; line-height:1.5; min-height:32px }
+  .pa-tile .tf { display:flex; align-items:center; gap:5px; color:var(--text-muted); font-size:10.5px }
+  .pa-tile .tf .btn { margin-left:auto }
+  .pa-queue { width:320px; border-left:1px solid var(--border); background:var(--bg-sidebar); display:flex; flex-direction:column; flex:none }
+  .pa-qh { padding:12px 14px; border-bottom:1px solid var(--border); font-size:13px; font-weight:700; display:flex; align-items:center; gap:8px }
+  .pa-qh .right { margin-left:auto; font-weight:400; font-size:11px; color:var(--text-muted) }
+  .pa-qb { flex:1; overflow:auto; padding:10px; display:flex; flex-direction:column; gap:8px }
+  .pa-qbox { border:1px solid var(--border); border-radius:var(--radius-md); background:#fff; overflow:hidden }
+  .pa-qhead { display:flex; align-items:center; gap:6px; padding:8px 9px; font-size:11.5px; border-bottom:1px solid var(--border) }
+  .pa-qhead .right { margin-left:auto }
+
+  .pa-modal-mask { position:fixed; inset:0; background:rgba(15,23,42,.35); display:grid; place-items:center; z-index:80 }
+  .pa-modal { width:430px; max-width:calc(100vw - 32px); background:#fff; border-radius:var(--radius-lg); box-shadow:var(--shadow-lg); overflow:hidden }
+  .pa-modal .mh { display:flex; align-items:center; gap:9px; padding:13px 16px; border-bottom:1px solid var(--border); font-weight:600; font-size:13.5px }
+  .pa-modal .mh .pa-ico { width:32px; height:32px; border-radius:9px; font-size:16px }
+  .pa-modal .mb { padding:13px 16px }
+  .pa-modal .mf { padding:11px 16px; border-top:1px solid var(--border); display:flex; gap:8px; justify-content:flex-end; background:var(--bg-subtle) }
+
+  .pa-state { position:fixed; left:10px; bottom:12px; max-width:540px; z-index:60 }
+  .pa-state summary { cursor:pointer; font-size:10.5px; color:var(--text-muted); background:#fff; border:1px solid var(--border); border-radius:var(--radius-pill); padding:2px 9px; display:inline-block; list-style:none }
+  .pa-state pre { margin:6px 0 0; background:#fff; border:1px solid var(--border); border-radius:var(--radius-md); padding:8px 10px; font-size:10.5px; max-height:170px; overflow:auto; box-shadow:var(--shadow-xs) }
+  .pa-switcher { position:fixed; left:50%; bottom:12px; transform:translateX(-50%); display:flex; align-items:center; gap:2px; background:#1f1f1f; color:#fff; border-radius:var(--radius-pill); padding:4px; box-shadow:var(--shadow-lg); z-index:70 }
+  .pa-switcher button { width:26px; height:26px; border-radius:50%; border:0; background:transparent; color:#fff; font-size:13px; display:grid; place-items:center }
+  .pa-switcher button:hover { background:#3a3a3a }
+  .pa-switcher .lbl { font-size:11.5px; padding:0 8px; white-space:nowrap; font-variant-numeric:tabular-nums }
+  .pa-switcher .lbl b { color:#a9c2ff }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="proto-banner" id="pbanner">
+    <b>一次性原型</b>
+    <span>外壳复用真实 web/style.css，只新增小程序表面</span>
+    <span class="sw">
+      <button data-v="A">A · 视图页</button>
+      <button data-v="B">B · 输入模式</button>
+      <button data-v="C">C · 小程序台</button>
+    </span>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img src="../../web/icon.svg" class="brand-logo-img" alt="AnyDoor" onerror="this.style.display='none'" />
+      <span>AnyDoor</span>
+    </div>
+    <div class="topbar-right">
+      <span class="sse-dot online" title="已连接"></span>
+      <button id="pa-topbtn" class="btn-icon-text hidden" title="小程序台：跨设备调用已注册脚本">🧩 小程序台</button>
+      <button class="btn-icon-text" title="设置与信息">⚙️</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="env-box">
+        <span class="segmented small" style="display:inline-flex">
+          <button class="env-pill active">🏠 我的设备网</button>
+        </span>
+      </div>
+      <div class="sidebar-head">
+        <div class="sidebar-title-group">
+          <span class="sidebar-title">设备</span>
+          <span class="sidebar-member-count">2 台在线</span>
+        </div>
+        <div class="sidebar-head-actions">
+          <button class="btn btn-ghost small" title="在本机列表隐藏/显示本机">🙈</button>
+          <button class="btn btn-ghost small" title="刷新设备列表">🔄</button>
+        </div>
+      </div>
+      <div class="device-list" id="pa-devices"></div>
+      <div class="sidebar-foot">
+        <div class="muted small-text">🔗 服务器端占用 1.4 MB · 余 743.38 GB</div>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="device-view">
+        <div class="main-header" id="pa-header"></div>
+        <div id="pa-stage" style="flex:1;min-height:0;display:flex;flex-direction:column"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<details class="pa-state"><summary>原型状态</summary><pre id="pa-state"></pre></details>
+<div class="pa-switcher">
+  <button id="pa-prev" title="上一个方案（←）">‹</button>
+  <span class="lbl" id="pa-vlabel"></span>
+  <button id="pa-next" title="下一个方案（→）">›</button>
+</div>
+
+<script>
+/* ---------------- 模拟数据 ---------------- */
+const SELF_ID = 'mywork';
+const DEVICES = [
+  { id:'build', name:'lica500-build-cp', hostname:'DESKTOP-S09MO6O', ico:'🦄', bg:'linear-gradient(135deg,#99f6e4,#0d9488)',
+    os:'Windows 10', online:true, presence:'available', admin:false,
+    apps:[
+      { id:'package-normal', ico:'📦', name:'打安装包', desc:'svn 更新 → 编译 6 个项目 → 生成 Setup.exe',
+        timeoutSec:3600, confirm:true, outputs:'deploy/',
+        params:[
+          { id:'date', label:'发布日期', type:'string', placeholder:'留空 = 今天（yyyy-MM-dd）' },
+          { id:'desc', label:'版本描述', type:'string', placeholder:'留空 = 保留现值' },
+          { id:'upload', label:'完成后上传 FTP', type:'choice', options:['不上传','上传'], default:'不上传', controls:true },
+          { id:'ftpPath', label:'FTP 上传路径', type:'string',
+            default:'/Swap Files/LiCA500/LiCA500Plus/Release/26年主线',
+            showIf:{ id:'upload', equals:'上传' },
+            hint:'远端 192.168.11.201（user）· 预填设备默认目标，可改成别的目录 · 密码由本机保存，无需填写' },
+          { id:'ftpOverwrite', label:'远程同名文件', type:'choice', options:['跳过','覆盖'], default:'跳过',
+            showIf:{ id:'upload', equals:'上传' } }
+        ]},
+      { id:'package-confuser', ico:'🛡️', name:'打安装包（混淆版）', desc:'同正常流程，多一步 ConfuserEx 混淆',
+        timeoutSec:3600, confirm:true, outputs:'deploy/',
+        params:[
+          { id:'date', label:'发布日期', type:'string', placeholder:'留空 = 今天（yyyy-MM-dd）' },
+          { id:'desc', label:'版本描述', type:'string', placeholder:'留空 = 保留现值' },
+          { id:'upload', label:'完成后上传 FTP', type:'choice', options:['不上传','上传'], default:'不上传', controls:true },
+          { id:'ftpPath', label:'FTP 上传路径', type:'string',
+            default:'/Swap Files/LiCA500/LiCA500Plus/Release/26年主线',
+            showIf:{ id:'upload', equals:'上传' },
+            hint:'远端 192.168.11.201（user）· 预填设备默认目标，可改成别的目录 · 密码由本机保存，无需填写' },
+          { id:'ftpOverwrite', label:'远程同名文件', type:'choice', options:['跳过','覆盖'], default:'跳过',
+            showIf:{ id:'upload', equals:'上传' } }
+        ]},
+      { id:'version-info', ico:'🔖', name:'更新版本信息', desc:'只改 release\\versioninfo.config（不编译不打包）',
+        timeoutSec:180, confirm:false,
+        params:[
+          { id:'date', label:'发布日期', type:'string', placeholder:'留空 = 今天（yyyy-MM-dd）' },
+          { id:'desc', label:'版本描述', type:'string', placeholder:'留空 = 保留现值' }
+        ]},
+      { id:'svn-update', ico:'🔄', name:'同步最新代码', desc:'svn cleanup + update，不编译', timeoutSec:600, params:[] }
+    ]},
+  { id:'mywork', name:'my-work-cp', hostname:'DESKTOP-36AHUML', ico:'🏰', bg:'linear-gradient(135deg,#7ec8e3,#5aa8c9)',
+    os:'Windows 11', online:true, presence:'available', self:true, admin:true, apps:[] },
+  { id:'mac-mini', name:'Mac mini', hostname:'mac-mini.local', ico:'🍎', bg:'linear-gradient(135deg,#f3e8ff,#d8b4fe)',
+    os:'macOS 15', online:false, presence:'offline',
+    apps:[
+      { id:'sync-cloud', ico:'☁️', name:'同步网盘', desc:'同步 ~/Archive 到网盘', timeoutSec:300, params:[] }
+    ]}
+];
+const fmtTimeout = (s) => (s >= 3600 ? (s / 3600) + ' 小时' : s >= 60 ? (s / 60) + ' 分钟' : s + 's');
+
+function planLogs(app, params) {
+  const rev = 5351;
+  const dateShown = params.date || '今天';
+  const descShown = params.desc || '保留现值';
+  const confuser = app.id === 'package-confuser';
+  const pkg = app.id === 'package-normal' || confuser;
+  if (pkg) {
+    const art = `deploy\\ChemClin.LICA500.v2.0.0.${rev}${confuser ? '.Confuser' : ''}.Setup.exe`;
+    return { exit: 0, artifact: art,
+      logs: [
+        ['[STEP] Packaging mode: ' + (confuser ? 'confuser' : 'normal') + ' (autobuild: 1)', 'dim'],
+        ['[STEP] Update working copy → r' + rev, 'ok'],
+        ['[STEP] Generate version info (date=' + dateShown + ', desc=' + descShown + ')', 'dim'],
+        ['[STEP] Build ChemClin.Core / Core.UI / Instrument / LiCA500.Core / DataFit / LICA500.UI …', 'dim'],
+        ...(confuser ? [['[STEP] Run ConfuserEx', 'dim']] : []),
+        ['[STEP] Create setup package (CoolRarGui)', 'dim'],
+        ['[DONE] Packaging completed.', 'ok'],
+        ['[AUTOBUILD] OK revision=' + rev + ' package=' + art, 'ok'],
+        ...(params.upload === '上传'
+          ? [['[STEP] Upload package to FTP', 'dim'],
+             ['[STEP] Remote path: ' + (params.ftpPath || '(device default)'), 'dim'],
+             ['[STEP] Credential: saved on device (no input from caller)', 'dim'],
+             ['[STEP] Remote same-name file: ' + (params.ftpOverwrite === '覆盖' ? 'overwrite' : 'skip'), 'dim'],
+             ['[DONE] FTP upload step completed.', 'ok']]
+          : [['[STEP] FTP upload skipped.', 'dim']])
+      ] };
+  }
+  if (app.id === 'version-info') {
+    return { exit: 0, logs: [
+      ['[STEP] Update release version info', 'dim'],
+      ['ReleaseDate: ' + dateShown + ' · VersionDesc: ' + descShown, 'brand'],
+      ['[DONE] release\\versioninfo.config updated. Backup: versioninfo.config.bak', 'ok']
+    ] };
+  }
+  if (app.id === 'svn-update') {
+    return { exit: 0, logs: [
+      ['$ svn cleanup ..', 'brand'], ['$ svn update .. --accept postpone', 'brand'],
+      ['Updating ".": At revision ' + rev + '.', 'ok'], ['[DONE] 同步完成', 'ok']
+    ] };
+  }
+  if (app.id === 'sync-cloud') {
+    return { exit: 0, logs: [['> 同步 ~/Archive → 网盘', 'dim'], ['> 完成（218 MB）', 'ok']] };
+  }
+  return { exit: 0, logs: [['> 运行 ' + app.name, 'dim'], ['完成', 'ok']] };
+}
+
+/* ---------------- 状态 ---------------- */
+const S = {
+  variant: 'A', deviceId: SELF_ID, runs: [], pending: null, confirmFor: null,
+  modeB: 'app', filterC: '', cApp: null, bags: {}
+};
+const $ = (s) => document.querySelector(s);
+const el = (t, c, h) => { const n = document.createElement(t); if (c) n.className = c; if (h != null) n.innerHTML = h; return n; };
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+const DEV = (id) => DEVICES.find((d) => d.id === id);
+const APP = (d, a) => (DEV(d)?.apps || []).find((x) => x.id === a);
+const defParams = (app) => { const p = {}; (app.params || []).forEach((f) => { p[f.id] = f.default != null ? f.default : ''; }); return p; };
+const runsOf = (deviceId, appId) => S.runs.filter((r) => r.deviceId === deviceId && r.appId === appId);
+
+let seq = 0;
+function startRun(deviceId, appId, params) {
+  const dev = DEV(deviceId), app = APP(deviceId, appId);
+  // 只发送当前可见的参数（条件字段隐藏时不传，也不留空值）
+  const sent = {};
+  visibleParams(app, params || {}).forEach((f) => {
+    const v = params?.[f.id];
+    if (v !== '' && v != null) sent[f.id] = v;
+  });
+  const plan = planLogs(app, sent);
+  const rec = { id:++seq, deviceId, appId, devName:dev.name, appName:app.name, appIco:app.ico,
+    params: sent, status:'running', exit:null, ms:0, logs:[], artifact:null, startedAt:Date.now(),
+    nth: runsOf(deviceId, appId).length + 1 };
+  S.runs.unshift(rec);
+  plan.logs.forEach((line, i) => setTimeout(() => {
+    rec.logs.push(line);
+    if (i === plan.logs.length - 1) {
+      rec.status = plan.exit === 0 ? 'done' : 'error';
+      rec.exit = plan.exit;
+      rec.ms = 1600 + Math.round(Math.random() * 4200);
+      rec.artifact = plan.exit === 0 ? (plan.artifact || null) : null;
+    }
+    render();
+  }, 380 * (i + 1)));
+  render();
+}
+
+/* ---------------- 真实 exec-card 结构（复用线上类名） ---------------- */
+function execCard(rec, opts) {
+  opts = opts || {};
+  const status = rec.status;
+  const cls = status === 'running' ? 'running' : status === 'done' ? 'done' : 'error';
+  const card = el('div', 'exec-card ' + cls);
+  const head = el('div', 'exec-head');
+  const openAll = opts.openAll === true;
+  const ps = Object.entries(rec.params || {}).filter(([, v]) => v !== '' && v != null);
+  head.innerHTML = `
+    <span class="exec-icon">${status === 'running' ? '⏳' : status === 'done' ? '✓' : '✗'}</span>
+    <span class="pill shell">APP</span>
+    <span class="exec-summary" title="${esc(rec.appName)}">${esc(rec.appName)}${ps.length ? ' · ' + esc(ps.map(([k, v]) => `${k}=${v}`).join(' ')) : ''}</span>
+    <span class="exec-meta">${rec.nth ? '第 ' + rec.nth + ' 次 · ' : ''}${status === 'running' ? '执行中…' : `${(rec.ms / 1000).toFixed(1)}s · exit ${rec.exit} · 输出 ${rec.logs.length} 行`}</span>
+    <div class="exec-actions">
+      <button class="icon-btn" title="复制输出">⤓</button>
+      <button class="icon-btn" title="重跑">↻</button>
+      <button class="icon-btn js-toggle" title="展开/折叠">${openAll ? '▾' : '▸'}</button>
+    </div>`;
+  card.appendChild(head);
+
+  const body = el('div', 'exec-body' + (openAll || status === 'running' ? '' : ' hidden'));
+  if (ps.length) body.appendChild(el('div', 'exec-inforow muted small-text mono-text', esc(ps.map(([k, v]) => `${k}=${v}`).join('  ·  '))));
+  body.appendChild(el('div', 'exec-section-label', 'stdout · ' + rec.logs.length + ' 行'));
+  const pre = el('pre', 'exec-stdout mono-text');
+  pre.textContent = rec.logs.map(([t]) => t).join('\n');
+  body.appendChild(pre);
+  if (rec.artifact) {
+    const art = el('div', 'pa-artifact');
+    art.innerHTML = `<span class="tag tag-online">产物已回传</span><span class="path">${esc(rec.artifact)}</span>`;
+    const dl = el('button', 'btn btn-secondary small', '下载');
+    dl.onclick = () => { dl.textContent = '已开始下载'; setTimeout(() => (dl.textContent = '下载'), 1200); };
+    art.appendChild(dl);
+    body.appendChild(art);
+  }
+  if (status === 'error') {
+    body.appendChild(el('div', 'exec-section-label', 'stderr · 1 行'));
+    const err = el('pre', 'exec-stderr mono-text');
+    err.textContent = rec.logs.filter(([, c]) => c === 'err').map(([t]) => t).join('\n') || '（失败）';
+    body.appendChild(err);
+  }
+  body.appendChild(el('div', 'exec-foot muted small-text', `${new Date(rec.startedAt).toLocaleTimeString('zh-CN', { hour12:false })} · 我的电脑 调用 · ${esc(rec.devName)}`));
+  card.appendChild(body);
+
+  const toggle = head.querySelector('.js-toggle');
+  toggle.onclick = (e) => { e.stopPropagation(); const hidden = body.classList.toggle('hidden'); toggle.textContent = hidden ? '▸' : '▾'; };
+  head.onclick = () => toggle.click();
+  head.querySelector('[title="重跑"]').onclick = (e) => { e.stopPropagation(); startRun(rec.deviceId, rec.appId, rec.params); };
+  return card;
+}
+
+/* ---------------- 侧栏 / 主头（真实类名） ---------------- */
+function renderSidebar() {
+  const list = $('#pa-devices');
+  list.innerHTML = '';
+  DEVICES.slice().sort((a, b) => (b.self ? 1 : 0) - (a.self ? 1 : 0)).forEach((dev) => {
+    const item = el('div', 'device-item' + (dev.id === S.deviceId ? ' active' : '') + (dev.online ? '' : ' offline'));
+    const ava = el('span', 'avatar' + (dev.admin ? ' avatar-admin' : ''), dev.ico);
+    ava.style.background = dev.bg;
+    if (dev.admin) ava.appendChild(el('span', 'avatar-admin-pin', '👑'));
+    ava.appendChild(el('span', 'avatar-dot' + (dev.online ? '' : ' offline')));
+    item.appendChild(ava);
+    const info = el('div', 'device-info');
+    const top = el('div', 'device-top');
+    top.appendChild(el('span', 'device-name', esc(dev.name)));
+    if (dev.self) top.appendChild(el('span', 'tag tag-self', '本机'));
+    if (dev.online && dev.presence === 'available') top.appendChild(el('span', 'tag tag-exec', '⚙ 允许远程'));
+    if (dev.online && dev.presence === 'receive-only') top.appendChild(el('span', 'tag tag-paused', '仅发送'));
+    info.appendChild(top);
+    const preview = el('div', 'device-preview');
+    const lastRun = S.runs.find((r) => r.deviceId === dev.id);
+    preview.textContent = !dev.online ? '离线'
+      : lastRun ? `${lastRun.status === 'error' ? '❌ ' : ''}${lastRun.appName} · exit ${lastRun.exit ?? '…'}`
+      : dev.self ? '可收发' : dev.presence === 'receive-only' ? '仅发送 · 可接收' : '可收发';
+    info.appendChild(preview);
+    item.appendChild(info);
+    item.onclick = () => { S.deviceId = dev.id; S.pending = null; render(); };
+    list.appendChild(item);
+  });
+}
+
+function seg(items, activeKey, cls) {
+  const w = el('div', 'segmented ' + (cls || ''));
+  items.forEach(([k, label]) => {
+    const b = el('button', k === activeKey ? 'active' : '', label);
+    b.dataset.value = k;
+    b.onclick = () => segHandler(k);
+    w.appendChild(b);
+  });
+  return w;
+}
+function segHandler(k) {
+  if (['chat', 'list', 'apps'].includes(k)) { S.variantView = k; render(); return; }
+  if (['text', 'file', 'ps', 'app'].includes(k)) { S.modeB = k; S.pending = null; render(); return; }
+}
+
+function renderHeader() {
+  const dev = DEV(S.deviceId);
+  const h = $('#pa-header');
+  h.innerHTML = '';
+  const left = el('div', 'main-header-left');
+  const ava = el('span', 'avatar lg' + (dev.admin ? ' avatar-admin' : ''), dev.ico);
+  ava.style.background = dev.bg;
+  if (dev.admin) ava.appendChild(el('span', 'avatar-admin-pin', '👑'));
+  const wrap = el('div', 'main-title-wrap');
+  const row = el('div', 'main-title-row');
+  row.appendChild(el('span', 'main-title', esc(dev.name)));
+  if (dev.self) row.appendChild(el('span', 'tag tag-self', '本机'));
+  row.appendChild(el('span', 'tag ' + (dev.online ? 'tag-online' : 'tag-offline'), dev.online ? '在线' : '离线'));
+  row.appendChild(el('span', 'tag tag-safe', dev.online ? (dev.presence === 'available' ? '可收发 · 允许远程' : '可收发') : '离线'));
+  wrap.appendChild(row);
+  wrap.appendChild(el('div', 'main-sub', '主机 ' + esc(dev.hostname) + ' · ' + dev.os));
+  left.append(ava, wrap);
+  h.appendChild(left);
+
+  const right = el('div', 'main-header-right');
+  // 视图切换：方案 A 多一个「小程序」页签
+  const views = [['chat', '💬 聊天'], ['list', '📁 列表']];
+  if (S.variant === 'A') views.push(['apps', '🧩 小程序']);
+  right.appendChild(seg(views, S.variant === 'A' ? (S.variantView || 'chat') : 'chat', 'small'));
+  right.appendChild(seg([['safe', '🛡 安全'], ['trust', '⚡ 全信任']], 'safe', 'small'));
+  // 接单状态：本机自己可以切
+  right.appendChild(seg([['send-only', '📥 仅发送'], ['receive', '📶 可收发'], ['available', '⚙ 允许远程']],
+    dev.presence === 'available' ? 'available' : 'receive', 'small'));
+  const rm = el('button', 'btn btn-danger small', '移除设备');
+  right.appendChild(rm);
+  h.appendChild(right);
+  h.querySelectorAll('.segmented button').forEach((b) => { b.onclick = () => {}; });
+  // 视图/模式切换挂到 segHandler（去掉上方占位）
+  h.querySelectorAll('.segmented')[0].querySelectorAll('button').forEach((b, i) => {
+    b.onclick = () => { S.variantView = views[i][0]; render(); };
+  });
+  h.querySelectorAll('.segmented')[2].querySelectorAll('button').forEach((b) => {
+    b.onclick = () => { const d = DEV(S.deviceId); if (!d.self) return; d.presence = b.dataset.value === 'available' ? 'available' : b.dataset.value === 'send-only' ? 'receive-only' : (d.presence === 'receive-only' ? 'receive-only' : 'available'); render(); };
+  });
+}
+
+/* ---------------- 参数表单 ---------------- */
+// 条件参数：showIf = { id, equals }，仅当 bag[id] 等于 equals 时才显示
+function visibleParams(app, bag) {
+  return (app.params || []).filter((f) => {
+    if (!f.showIf) return true;
+    return String(bag[f.showIf.id] ?? '') === String(f.showIf.equals);
+  });
+}
+function fieldInput(f, bag, onStructuralChange) {
+  const box = el('div', 'pa-field');
+  box.appendChild(el('label', '', esc(f.label) + (f.required ? ' <span class="req">*</span>' : '')));
+  if (f.type === 'choice') {
+    const sel = el('select');
+    f.options.forEach((o) => sel.appendChild(new Option(o, o, false, bag[f.id] === o)));
+    sel.onchange = () => {
+      bag[f.id] = sel.value;
+      // 选项可能控制其他字段的显隐（如 FTP 参数），需要重绘
+      if (f.controls) onStructuralChange && onStructuralChange();
+    };
+    box.appendChild(sel);
+  } else {
+    const inp = el('input');
+    inp.type = f.type === 'secret' ? 'password' : 'text';
+    inp.value = bag[f.id] || '';
+    inp.placeholder = f.placeholder || '';
+    inp.dataset.fid = f.id;
+    inp.autocomplete = f.type === 'secret' ? 'new-password' : 'off';
+    inp.oninput = () => { bag[f.id] = inp.value; };
+    box.appendChild(inp);
+    if (f.hint) box.appendChild(el('div', 'hint', esc(f.hint)));
+  }
+  return box;
+}
+function validate(app, bag, host) {
+  let ok = true;
+  host.querySelectorAll('input[data-fid]').forEach((i) => { i.style.borderColor = ''; });
+  visibleParams(app, bag).forEach((f) => {
+    if (f.required && !String(bag[f.id] || '').trim()) {
+      ok = false;
+      const inp = host.querySelector(`input[data-fid="${f.id}"]`);
+      if (inp) { inp.style.borderColor = 'var(--red)'; inp.focus(); }
+    }
+  });
+  return ok;
+}
+
+/* 方案 A：第三个视图「小程序」 */
+function renderViewA() {
+  const dev = DEV(S.deviceId);
+  const box = el('div', 'pa-view');
+
+  if (S.variantView === 'list') {
+    box.appendChild(el('div', 'pa-lead', '📁 列表视图（其它原型内容，略）'));
+    box.appendChild(el('div', 'pa-sub', '只保留真实骨架，本原型关注小程序。'));
+    return box;
+  }
+  if (S.variantView !== 'apps') {
+    // 聊天视图（真实空态）
+    const tl = el('div', 'timeline');
+    const tm = el('div', 'timeline-empty');
+    tm.innerHTML = '<div class="muted">还没有往来记录</div><div class="muted small-text">和这台设备互发的文本、文件、命令都会记录在这里；先发一条试试。</div>';
+    tl.appendChild(tm);
+    box.appendChild(tl);
+    // 输入区（真实结构）
+    const cw = el('div', 'composer-wrap');
+    cw.innerHTML = `
+      <div class="composer-toolbar">
+        <div class="segmented small">
+          <button class="active">💬 文本</button><button>📎 文件</button><button>⚡ PS</button><button>💻 CMD</button>
+          ${S.variant === 'A' ? '<button title="本方案：小程序是独立视图页签">🧩 小程序</button>' : ''}
+        </div>
+        <div class="quick-chips"><button class="chip-btn">📎 添加文件</button></div>
+      </div>
+      <div class="composer-box"><textarea rows="1" placeholder="输入文字，或直接拖入 / 粘贴文件与图片…"></textarea><button class="btn btn-primary">发送</button></div>
+      <div class="composer-hint muted small-text">Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送</div>`;
+    cw.querySelector('.composer-toolbar .segmented').querySelectorAll('button')[4]?.addEventListener('click', () => { S.variantView = 'apps'; render(); });
+    box.appendChild(cw);
+    return box;
+  }
+
+  // 小程序视图页
+  box.appendChild(el('div', 'pa-lead', `🧩 小程序 <span class="muted">· ${dev.apps.length} 个</span>`));
+  box.appendChild(el('div', 'pa-sub', `清单来自本机 <span class="mono-text">C:\\LocalLink\\apps\\&lt;名字&gt;\\manifest.json</span>——参数、超时、是否需确认全在设备上配，AnyDoor 只扫描目录、渲染表单、转发调用，不含业务硬编码。`)).style.cssText = 'margin-bottom:14px';
+
+  const grid = el('div', 'pa-grid');
+  if (!dev.apps.length) {
+    const empty = el('div', 'pa-card');
+    empty.style.cssText = 'grid-column:1/-1;padding:26px;text-align:center;color:var(--text-muted)';
+    empty.innerHTML = '这台设备还没注册小程序。<br>把脚本放进它的 <span class="mono-text">C:\\LocalLink\\apps\\&lt;名字&gt;\\</span>（脚本 + manifest），Agent 会自动上报。';
+    grid.appendChild(empty);
+  }
+  dev.apps.forEach((app) => {
+    const card = el('div', 'pa-card' + (dev.online ? '' : ' off'));
+    const r1 = el('div', 'r1');
+    r1.innerHTML = `<span class="pa-ico">${app.ico}</span><div style="min-width:0">
+      <div class="pa-nm">${esc(app.name)}${app.confirm ? '<span class="tag tag-exec">需确认</span>' : ''}</div>
+      <div class="pa-ds">${esc(app.desc)}</div></div>`;
+    // 清单入口：参数不是写死的，来自设备上的 manifest.json
+    const mBtn = el('button', 'pa-manifest-btn', '{ }');
+    mBtn.title = '查看本机 manifest.json（参数由设备配置决定，不在 AnyDoor 里写死）';
+    mBtn.onclick = (e) => { e.stopPropagation(); openManifest(dev, app); };
+    r1.appendChild(mBtn);
+    card.appendChild(r1);
+    // 有参数：参数直接亮在卡片里，不藏在「运行」后面
+    const key = dev.id + ':' + app.id;
+    if (!S.bags[key]) S.bags[key] = defParams(app);
+    const bag = S.bags[key];
+    if (app.params.length) {
+      visibleParams(app, bag).forEach((f) => card.appendChild(fieldInput(f, bag, render)));
+    }
+    const foot = el('div', 'pa-foot', `${app.params.length ? app.params.length + ' 个参数' : '无参数'} · 超时 ${fmtTimeout(app.timeoutSec)} · 已运行 ${runsOf(dev.id, app.id).length} 次`);
+    const btn = el('button', 'btn btn-primary small', dev.online ? (app.params.length ? '运行' : '一键运行') : '离线');
+    btn.disabled = !dev.online;
+    btn.onclick = () => {
+      if (app.params.length && !validate(app, bag, card)) return;
+      S.pending = null;
+      askConfirmOrRun(dev, app, { ...bag });
+    };
+    foot.appendChild(btn);
+    card.appendChild(foot);
+    grid.appendChild(card);
+  });
+  box.appendChild(grid);
+
+  const sec = el('div', 'pa-sec', '最近运行<span class="right">全设备留痕，含调用人</span>');
+  box.appendChild(sec);
+  const runs = S.runs.filter((r) => r.deviceId === dev.id);
+  const holder = el('div', 'pa-runs');
+  if (!runs.length) holder.appendChild(el('div', 'muted small-text', '还没有运行记录。点上面的「运行」试一下。'));
+  runs.slice(0, 4).forEach((rec) => holder.appendChild(execCard(rec, { openAll: false })));
+  box.appendChild(holder);
+  return box;
+}
+
+/* 方案 B：输入模式 + 时间线卡片 */
+function renderViewB() {
+  const dev = DEV(S.deviceId);
+  const box = el('div', 'chat-view');
+  const tl = el('div', 'timeline');
+
+  // 种子消息：对方一条文本 + 一条历史命令
+  const m1 = el('div', 'tl-row left');
+  const bw = el('div', 'bubble-wrap');
+  const av1 = el('span', 'avatar sm', dev.ico); av1.style.background = dev.bg;
+  const b1 = el('div', 'bubble in');
+  b1.innerHTML = `<div class="bubble-sender"><span class="name">${esc(dev.name)}</span></div>
+    <div class="bubble-text">今天的包我已经手动打好了，你们要用就点「小程序」自己跑。</div>`;
+  bw.append(av1, b1);
+  m1.appendChild(bw);
+  tl.appendChild(m1);
+
+  if (!S.runs.length) {
+    const tm = el('div', 'timeline-empty');
+    tm.innerHTML = '<div class="muted">还没有往来记录</div><div class="muted small-text">和这台设备互发的文本、文件、命令都会记录在这里；先发一条试试。</div>';
+    tl.appendChild(tm);
+  }
+  S.runs.forEach((rec) => {
+    const row = el('div', 'tl-row exec-row right');
+    const owner = el('div', 'exec-owner');
+    owner.innerHTML = '<span class="muted small-text">我 · 我的电脑</span>';
+    row.append(owner, execCard(rec, { openAll: false }));
+    tl.appendChild(row);
+  });
+  box.appendChild(tl);
+
+  const cw = el('div', 'composer-wrap');
+  const tb = el('div', 'composer-toolbar');
+  const tabs = [['text', '💬 文本'], ['file', '📎 文件'], ['ps', '⚡ PS'], ['cmd', '💻 CMD'], ['app', '🧩 小程序']];
+  const segW = el('div', 'segmented small');
+  tabs.forEach(([k, label]) => {
+    const b = el('button', S.modeB === k ? 'active' : '', label);
+    b.onclick = () => { S.modeB = k; S.pending = null; render(); };
+    segW.appendChild(b);
+  });
+  tb.appendChild(segW);
+  if (S.modeB !== 'app') {
+    tb.innerHTML += '<div class="quick-chips"><button class="chip-btn">📎 添加文件</button></div>';
+  }
+  cw.appendChild(tb);
+
+  if (S.modeB !== 'app') {
+    cw.innerHTML += `
+      <div class="composer-box"><textarea rows="1" placeholder="${S.modeB === 'ps' || S.modeB === 'cmd' ? '输入 PowerShell 脚本，需目标机允许远程执行' : '输入文字，或直接拖入 / 粘贴文件与图片…'}"></textarea><button class="btn btn-primary">发送</button></div>
+      <div class="composer-hint muted small-text">${S.modeB === 'ps' || S.modeB === 'cmd' ? '执行只对「允许远程」的设备可用，全程审计' : 'Enter 发送 · Shift+Enter 换行 · 直接拖入文件 / 粘贴图片即可发送'}</div>`;
+  } else {
+    const chips = el('div', 'pa-chips');
+    if (!dev.apps.length) {
+      chips.appendChild(el('div', 'muted small-text', '这台设备还没注册小程序。把脚本放进它的 C:\\LocalLink\\apps 目录后，这里会自动出现。'));
+    }
+    dev.apps.forEach((app) => {
+      const c = el('button', 'pa-chip' + (!dev.online ? ' off' : '') + (S.pending?.appId === app.id ? ' on' : ''),
+        `${app.ico} ${esc(app.name)} <span style="font-size:10px;opacity:.7">· ${app.params.length ? app.params.length + ' 参数' : '无参数'} · ${runsOf(dev.id, app.id).length} 次</span>`);
+      if (!dev.online) c.disabled = true;
+      c.onclick = () => {
+        S.pending = S.pending?.appId === app.id ? null : { deviceId: dev.id, appId: app.id, params: defParams(app), stage: 'form' };
+        render();
+      };
+      chips.appendChild(c);
+    });
+    cw.appendChild(chips);
+
+    if (S.pending) {
+      const app = APP(dev.id, S.pending.appId);
+      const form = el('div', 'pa-inline-form');
+      form.innerHTML = `<div style="font-size:12px;font-weight:600;margin-bottom:8px">${app.ico} ${esc(app.name)} <span class="muted" style="font-weight:400">· ${esc(app.desc)}</span></div>`;
+      const row = el('div', 'row');
+      visibleParams(app, S.pending.params).forEach((f) => row.appendChild(fieldInput(f, S.pending.params, render)));
+      if (!app.params.length) row.appendChild(el('div', 'muted small-text', '无参数，直接运行。'));
+      form.appendChild(row);
+      const ops = el('div', 'ops');
+      ops.appendChild(el('span', 'muted', app.confirm ? '此小程序需二次确认' : '将作为一条消息发出'));
+      const mLink = el('button', 'pa-manifest-btn', '{ }');
+      mLink.title = '查看 manifest.json';
+      mLink.style.marginLeft = 'auto';
+      mLink.onclick = (e) => { e.stopPropagation(); openManifest(dev, app); };
+      const go = el('button', 'btn btn-primary small', '运行');
+      go.onclick = () => { if (!validate(app, S.pending.params, form)) return; askConfirmOrRun(dev, app); };
+      ops.append(mLink, go);
+      form.appendChild(ops);
+      cw.appendChild(form);
+    }
+    cw.appendChild(el('div', 'composer-hint muted small-text', '小程序由设备主人注册在本机；调用方只发 appId 和参数，脚本正文不出设备'));
+  }
+  box.appendChild(cw);
+  setTimeout(() => { const t = box.querySelector('.timeline'); if (t) t.scrollTop = t.scrollHeight; }, 10);
+  return box;
+}
+
+/* 方案 C：跨设备小程序台 */
+function renderViewC() {
+  const wrap = el('div', 'pa-board');
+  const main = el('div', 'pa-board-main');
+  const hero = el('div', 'pa-board-hero');
+  hero.innerHTML = '<h2>🧩 小程序台</h2>';
+  main.appendChild(hero);
+  main.appendChild(el('div', 'pa-sub', '全设备已注册脚本，一处调用；谁在跑、跑到哪一步看右侧队列。')).style.marginBottom = '12px';
+  const search = el('input', 'pa-search');
+  search.placeholder = '搜索小程序或设备…';
+  search.value = S.filterC;
+  search.oninput = () => { S.filterC = search.value; render(); };
+  main.appendChild(search);
+
+  const q = S.filterC.trim().toLowerCase();
+  DEVICES.forEach((dev) => {
+    const apps = dev.apps.filter((a) => !q || a.name.toLowerCase().includes(q) || dev.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q));
+    if (!apps.length) return;
+    const g = el('div', 'pa-group');
+    const gh = el('div', 'pa-gh');
+    const av = el('span', 'avatar sm' + (dev.admin ? ' avatar-admin' : ''), dev.ico);
+    av.style.background = dev.bg;
+    gh.append(av, document.createTextNode(dev.name + ' '));
+    gh.appendChild(el('span', 'tag ' + (dev.online ? 'tag-online' : 'tag-offline'), dev.online ? (dev.presence === 'available' ? '允许远程' : '可收发') : '离线'));
+    gh.appendChild(el('span', 'muted', ` · ${dev.apps.length} 个小程序`));
+    g.appendChild(gh);
+    const tiles = el('div', 'pa-tiles');
+    apps.forEach((app) => {
+      const t = el('button', 'pa-tile' + (dev.online ? '' : ' off'));
+      t.innerHTML = `<span class="pa-ico">${app.ico}</span>
+        <span class="nm">${esc(app.name)}${app.confirm ? '<span class="tag tag-exec">需确认</span>' : ''}</span>
+        <span class="ds">${esc(app.desc)}</span>
+        <span class="tf">${app.params.length ? app.params.length + ' 参数' : '无参数'} · ${fmtTimeout(app.timeoutSec)} · 已运行 ${runsOf(dev.id, app.id).length} 次
+          <span class="btn btn-primary small">${dev.online ? (app.params.length ? '填参数并运行' : '运行') : '离线'}</span></span>`;
+      t.onclick = () => {
+        if (!dev.online) return;
+        const key = dev.id + ':' + app.id;
+        if (!S.bags[key]) S.bags[key] = defParams(app);
+        S.cApp = { deviceId: dev.id, appId: app.id, params: S.bags[key] };
+        openCModal(dev, app);
+      };
+      tiles.appendChild(t);
+    });
+    g.appendChild(tiles);
+    main.appendChild(g);
+  });
+  if (!main.querySelector('.pa-group')) main.appendChild(el('div', 'muted small-text', '没有匹配的小程序。'));
+  wrap.appendChild(main);
+
+  const queue = el('div', 'pa-queue');
+  queue.innerHTML = `<div class="pa-qh">运行队列<span class="right">${S.runs.filter((r) => r.status === 'running').length} 个进行中</span></div>`;
+  const qb = el('div', 'pa-qb');
+  if (!S.runs.length) qb.appendChild(el('div', 'muted small-text', '还没有运行。<br>点左边任意小程序的「运行」。'));
+  S.runs.slice(0, 6).forEach((rec) => {
+    const box = el('div', 'pa-qbox');
+    const h = el('div', 'pa-qhead');
+    h.innerHTML = `<span>${rec.appIco}</span><span style="font-weight:600">${esc(rec.appName)}</span>
+      <span class="tag tag-safe" style="font-size:9.5px">${esc(rec.devName)}</span>
+      <span class="right tag ${rec.status === 'running' ? 'tag-paused' : rec.status === 'done' ? 'tag-online' : 'tag-offline'}" style="font-size:9.5px">
+        ${rec.status === 'running' ? '运行中' : rec.status === 'done' ? '成功' : '失败'}</span>`;
+    box.appendChild(h);
+    box.appendChild(execCard(rec, { openAll: true }));
+    qb.appendChild(box);
+  });
+  queue.appendChild(qb);
+  wrap.appendChild(queue);
+  return wrap;
+}
+
+/* ---------------- 确认弹窗 ---------------- */
+function askConfirmOrRun(dev, app, params) {
+  const bag = params ? { ...params } : { ...(S.pending?.params || defParams(app)) };
+  S.pending = null;
+  if (!app.confirm) { startRun(dev.id, app.id, bag); return; }
+  S.confirmFor = { dev, app, params: bag };
+  render();
+}
+
+function buildConfirmModal() {
+  const { dev, app, params } = S.confirmFor;
+  const mask = el('div', 'pa-modal-mask');
+  const m = el('div', 'pa-modal');
+  m.innerHTML = `<div class="mh"><span class="pa-ico">${app.ico}</span>确认运行「${esc(app.name)}」？
+      <span class="tag tag-safe" style="margin-left:auto">${esc(dev.name)}</span></div>
+    <div class="mb">
+      <div class="muted small-text" style="line-height:1.7">此小程序标记了「需确认」。它会在 <b>${esc(dev.name)}</b> 上执行本机脚本，可能改动文件或产物。确认后开始运行。</div>
+      <div class="mono-text muted small-text" style="margin-top:9px">${esc(JSON.stringify(params))}</div>
+    </div>`;
+  const mf = el('div', 'mf');
+  const back = el('button', 'btn btn-secondary small', '返回改参数');
+  back.onclick = () => { S.confirmFor = null; render(); };
+  const ok = el('button', 'btn btn-primary small', '确认运行');
+  ok.onclick = () => { S.confirmFor = null; S.pending = null; startRun(dev.id, app.id, params); };
+  mf.append(back, ok);
+  m.appendChild(mf);
+  mask.appendChild(m);
+  mask.onclick = (e) => { if (e.target === mask) { S.confirmFor = null; render(); } };
+  return mask;
+}
+
+/* ---------------- C 方案的参数弹窗 ---------------- */
+/* ---------------- manifest 清单弹窗：证明参数是配置而不是写死 ---------------- */
+function manifestOf(app) {
+  const m = {
+    id: app.id,
+    name: app.name,
+    description: app.desc,
+    icon: app.ico,
+    run: app.run || 'run.bat',
+    timeoutSec: app.timeoutSec,
+    confirm: !!app.confirm,
+  };
+  if (app.outputs) m.outputs = app.outputs;
+  m.params = (app.params || []).map((p) => {
+    const o = { id: p.id, label: p.label, type: p.type || 'string' };
+    if (p.required) o.required = true;
+    if (p.options) o.options = p.options;
+    if (p.default !== undefined) o.default = p.default;
+    if (p.showIf) o.showIf = p.showIf;
+    if (p.hint) o.hint = p.hint;
+    return o;
+  });
+  return m;
+}
+
+function openManifest(dev, app) {
+  if (document.querySelector('.pa-modal-mask.pa-manifest')) return;
+  const mask = el('div', 'pa-modal-mask pa-manifest');
+  const m = el('div', 'pa-modal');
+  m.style.width = '560px';
+  const hasDemo = (app.params || []).some((p) => p.id === 'demoFlag');
+  m.innerHTML = `<div class="mh"><span class="pa-ico">{ }</span>manifest.json
+      <span class="tag tag-safe" style="margin-left:auto">${esc(dev.name)}</span></div>
+    <div class="mb" style="padding-bottom:9px">
+      <div class="muted small-text" style="line-height:1.7">这份清单就在设备上：<span class="mono-text">C:\\LocalLink\\apps\\${esc(app.id)}\\manifest.json</span><br>
+      表单完全由它生成；改清单 → 界面和参数跟着变，AnyDoor 代码一行都不用改。</div>
+    </div>`;
+  const pre = el('pre', 'pa-manifest-pre');
+  pre.textContent = JSON.stringify(manifestOf(app), null, 2);
+  m.appendChild(pre);
+  const mf = el('div', 'mf');
+  const demo = el('button', 'btn btn-secondary small', hasDemo ? '移除演示参数' : '＋ 加一个参数（演示）');
+  demo.onclick = () => {
+    if (hasDemo) app.params = app.params.filter((p) => p.id !== 'demoFlag');
+    else app.params.push({ id: 'demoFlag', label: '演示参数', type: 'string', placeholder: '这行是刚“配置”出来的' });
+    mask.remove();
+    render();
+  };
+  const close = el('button', 'btn btn-primary small', '关闭');
+  close.onclick = () => mask.remove();
+  mf.append(demo, close);
+  m.appendChild(mf);
+  mask.appendChild(m);
+  mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
+  document.body.appendChild(mask);
+}
+
+function openCModal(dev, app) {
+  if (document.querySelector('.pa-modal-mask.pa-c')) return;
+  const mask = el('div', 'pa-modal-mask pa-c');
+  const m = el('div', 'pa-modal');
+  m.innerHTML = `<div class="mh"><span class="pa-ico">${app.ico}</span>${esc(app.name)}
+      <span class="tag tag-safe" style="margin-left:auto">${esc(dev.name)}</span></div>
+    <div class="mb"><div class="muted small-text" style="margin-bottom:10px">${esc(app.desc)}</div></div>`;
+  const body = m.querySelector('.mb');
+  visibleParams(app, S.cApp.params).forEach((f) => body.appendChild(fieldInput(f, S.cApp.params, () => { mask.remove(); S.cApp && openCModal(dev, app); })));
+  if (!app.params.length) body.appendChild(el('div', 'muted small-text', '无参数'));
+  if (app.confirm) body.appendChild(el('div', 'muted small-text', '此小程序标记需确认：会在目标机上改动文件。')).style.cssText = 'margin-top:8px;color:var(--amber)';
+  const mLink = el('button', 'pa-manifest-btn', '{ manifest.json }');
+  mLink.style.marginTop = '10px';
+  mLink.onclick = (e) => { e.stopPropagation(); mask.remove(); openManifest(dev, app); };
+  body.appendChild(mLink);
+  const mf = el('div', 'mf');
+  const cancel = el('button', 'btn btn-secondary small', '取消');
+  cancel.onclick = () => mask.remove();
+  const go = el('button', 'btn btn-primary small', '运行');
+  go.onclick = () => {
+    const app2 = APP(dev.id, app.id);
+    if (!validate(app2, S.cApp.params, m)) return;
+    mask.remove();
+    startRun(dev.id, app.id, { ...S.cApp.params });
+  };
+  mf.append(cancel, go);
+  m.appendChild(mf);
+  mask.appendChild(m);
+  mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
+  document.body.appendChild(mask);
+}
+
+/* ---------------- 渲染总控 ---------------- */
+function render() {
+  document.querySelectorAll('.pa-modal-mask').forEach((n) => n.remove());
+  S.variantView = S.variantView || 'chat';
+  document.querySelectorAll('#pbanner [data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === S.variant));
+  const names = { A: '视图页', B: '输入模式', C: '小程序台' };
+  $('#pa-vlabel').innerHTML = `<b>${S.variant}</b> · ${names[S.variant]}`;
+  $('#pa-state').textContent = JSON.stringify({
+    variant: S.variant, view: S.variantView, mode: S.modeB, device: S.deviceId,
+    runs: S.runs.map((r) => ({ app: r.appName, dev: r.devName, status: r.status, exit: r.exit, params: r.params })),
+    pending: S.pending ? { app: S.pending.appId } : null, filter: S.filterC, bags: S.bags
+  }, null, 2);
+
+  $('#pa-topbtn').classList.toggle('hidden', S.variant !== 'C');
+  renderSidebar();
+  renderHeader();
+  const stage = $('#pa-stage');
+  stage.innerHTML = '';
+  if (S.variant === 'A') { S.variantView = S.variantView || 'chat'; stage.appendChild(renderViewA()); }
+  else if (S.variant === 'C') stage.appendChild(renderViewC());
+  else stage.appendChild(renderViewB());
+  if (S.confirmFor) stage.appendChild(buildConfirmModal());
+}
+$('#pa-topbtn').onclick = () => { render(); };
+
+function setVariant(v) {
+  S.variant = v; S.pending = null; S.confirmFor = null; S.variantView = 'chat'; S.modeB = 'app';
+  try { const u = new URL(location.href); u.searchParams.set('variant', v); history.replaceState(null, '', u); } catch (e) {}
+  render();
+}
+document.querySelectorAll('#pbanner [data-v]').forEach((b) => { b.onclick = () => setVariant(b.dataset.v); });
+$('#pa-prev').onclick = () => { const o = ['A','B','C']; setVariant(o[(o.indexOf(S.variant) + 2) % 3]); };
+$('#pa-next').onclick = () => { const o = ['A','B','C']; setVariant(o[(o.indexOf(S.variant) + 1) % 3]); };
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (e.key === 'ArrowLeft') $('#pa-prev').click();
+  if (e.key === 'ArrowRight') $('#pa-next').click();
+});
+
+const m = /[?&]variant=([ABC])/.exec(location.search);
+S.variant = m ? m[1] : 'A';
+S.variantView = 'chat';
+S.modeB = 'app';
+render();
+</script>
+</body>
+</html>

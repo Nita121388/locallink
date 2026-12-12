@@ -421,7 +421,8 @@ export class DeviceHub extends EventEmitter {
         msg.type === 'file.progress' ||
         msg.type === 'file.result' ||
         msg.type === 'exec.done' ||
-        msg.type === 'inbox.inbound'
+        msg.type === 'inbox.inbound' ||
+        msg.type === 'apps.list'
       ) {
         this.emit(msg.type, { deviceId: authedDeviceId, connId, data: msg.data || {} });
       }

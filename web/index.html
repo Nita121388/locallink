@@ -317,6 +317,26 @@
             </div>
           </div>
         </div>
+
+        <!-- 设备小程序视图（PRD 12-12-device-apps）：设备本机注册的脚本，按清单渲染 -->
+        <div id="apps-view" class="view apps-view hidden">
+          <div class="apps-page">
+            <div class="apps-head">
+              <h1 class="apps-title">🧩 小程序</h1>
+              <span id="apps-meta" class="muted small-text"></span>
+              <div class="apps-head-actions">
+                <button id="apps-refresh" class="btn btn-secondary small" type="button" title="重新读取本机清单">🔄 刷新</button>
+              </div>
+            </div>
+            <div id="apps-hint" class="apps-hint muted small-text"></div>
+            <div id="apps-list" class="apps-grid"></div>
+            <div class="apps-runs-head">
+              <h2 class="apps-runs-title">最近运行</h2>
+              <span class="muted small-text">全设备留痕，含调用人</span>
+            </div>
+            <div id="apps-runs" class="apps-runs"></div>
+          </div>
+        </div>
       </div>
     </section>
 

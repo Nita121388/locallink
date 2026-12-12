@@ -39,6 +39,8 @@ export function loadConfig(configPathArg) {
       messagesFile: resolveRel(raw.storage?.messagesFile, './data/messages.jsonl'),
       // 设备改名历史（PRD 12-11-label-history）：独立小 JSONL，按设备过滤查询
       labelHistoryFile: resolveRel(raw.storage?.labelHistoryFile, './data/label-history.jsonl'),
+      // 设备小程序清单快照（PRD 12-12-device-apps）：每设备一份，整文件覆盖写
+      appsFile: resolveRel(raw.storage?.appsFile, './data/apps.json'),
       maxFileSizeBytes: Number(raw.storage?.maxFileSizeBytes || 2 * 1024 * 1024 * 1024),
       stagingRetentionHours: Number(raw.storage?.stagingRetentionHours || 24),
     },

@@ -14,6 +14,7 @@ import { PathGuard, PathDeniedError, resolveConflictTarget } from './pathGuard.j
 import { createLogger, PowerManager } from './power.js';
 import { downloadToFile, uploadFile } from './tls.js';
 import { sendWol } from './wol.js';
+import { prepareRun, scanApps, toPublicApp } from './apps.js';
 
 const MAX_CAPTURE_BYTES = 512 * 1024;
 const BACKOFF_STEPS = [3_000, 10_000, 30_000, 60_000, 300_000];
@@ -59,11 +60,19 @@ function collectLocalIps() {
 }
 
 function decodeBuffer(buf) {
-  // 被控端统一按严格 UTF-8 解码；失败时回退 latin1，绝不把二进制写进 JSON 字符串
+  // 被控端统一按严格 UTF-8 解码；失败时（Windows 上 PowerShell 5.1 / cmd 按系统代码页输出，
+  // 简中为 GBK）回退到 GBK；再不行才宽松 UTF-8，绝不把二进制写进 JSON 字符串。
   const strict = new TextDecoder('utf-8', { fatal: true });
   try {
     return strict.decode(buf);
   } catch {
+    if (process.platform === 'win32') {
+      try {
+        return new TextDecoder('gbk', { fatal: true }).decode(buf);
+      } catch {
+        /* 不是合法 GBK：落到下面宽松解码 */
+      }
+    }
     return new TextDecoder('utf-8').decode(buf);
   }
 }
@@ -404,6 +413,8 @@ export class ProfileAgent extends EventEmitter {
       );
       this.emit('state', this.status());
       if (!wasConnected) this.emit('connected', this.status());
+      // 设备小程序清单（PRD 12-12-device-apps）：上线后自报一次；后续靠重连刷新
+      this.reportApps();
       return;
     }
     if (msg.type === 'ping') {
@@ -453,6 +464,11 @@ export class ProfileAgent extends EventEmitter {
     }
     if (msg.type === 'exec.kill') {
       this._sendOk(msg.id, { killed: this.execKill(msg.data?.id || msg.id) });
+      return;
+    }
+    // 设备小程序执行：与 exec.run 同样放后台，结果用同一个 id 回传
+    if (msg.type === 'app.run') {
+      this._dispatchAsync(msg, () => this._runApp(msg), { sendOk: false });
       return;
     }
 
@@ -842,6 +858,108 @@ export class ProfileAgent extends EventEmitter {
     return this._runExec({ id: msg.id, ...data });
   }
 
+  /**
+   * 启动子进程并捕获输出（exec 与 app 共用的执行内核）。
+   * 超时杀整个进程组；输出按 MAX_CAPTURE_BYTES 截断；返回结果与开始时间。
+   */
+  async _captureProcess({ bin, args, cwd, env, timeout, rpcId }) {
+    const startedAt = Date.now();
+    this.power.acquire();
+    const result = await new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn(bin, args, {
+          cwd,
+          // Windows 上 detached=true 会让 PowerShell 的 stdout 丢失（实测 Node 22/24），
+          // 且 process.kill(-pid) 在 Windows 本来就无效；改用 taskkill /T 杀进程树。
+          detached: process.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env,
+        });
+      } catch (err) {
+        resolve({ exitCode: -1, stdout: '', stderr: err.message, timedOut: false, stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0 });
+        return;
+      }
+      this.runningExecs.set(rpcId, child);
+      const out = [];
+      const errOut = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let outTrunc = false;
+      let errTrunc = false;
+      child.stdout.on('data', (chunk) => {
+        outBytes += chunk.length;
+        if (outBytes <= MAX_CAPTURE_BYTES) out.push(chunk);
+        else outTrunc = true;
+      });
+      child.stderr.on('data', (chunk) => {
+        errBytes += chunk.length;
+        if (errBytes <= MAX_CAPTURE_BYTES) errOut.push(chunk);
+        else errTrunc = true;
+      });
+      let timedOut = false;
+      let settled = false;
+      let forceTimer = null;
+      const finish = (r) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(forceTimer);
+        this.runningExecs.delete(rpcId);
+        resolve(r);
+      };
+      const killTree = () => {
+        if (process.platform === 'win32') {
+          // Windows 没有进程组信号：用 taskkill /T 杀整棵进程树（含 PowerShell 派生的子进程）
+          try {
+            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+          } catch {
+            try { child.kill(); } catch {}
+          }
+          return;
+        }
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree();
+        forceTimer = setTimeout(() => {
+          finish({
+            exitCode: -1,
+            stdout: decodeBuffer(Buffer.concat(out)),
+            stderr: decodeBuffer(Buffer.concat(errOut)) || '',
+            timedOut: true,
+            stdoutTruncated: outTrunc,
+            stderrTruncated: errTrunc,
+            stdoutBytes: outBytes,
+            stderrBytes: errBytes,
+          });
+        }, 2000);
+        if (forceTimer.unref) forceTimer.unref();
+      }, timeout);
+      child.on('error', (err) => {
+        finish({ exitCode: -1, stdout: Buffer.concat(out).toString('utf8'), stderr: err.message, timedOut, stdoutTruncated: outTrunc, stderrTruncated: errTrunc, stdoutBytes: outBytes, stderrBytes: errBytes });
+      });
+      child.on('close', (code, signal) => {
+        finish({
+          exitCode: timedOut ? -1 : code === null ? -1 : code,
+          stdout: decodeBuffer(Buffer.concat(out)),
+          stderr: decodeBuffer(Buffer.concat(errOut)),
+          timedOut,
+          signal: signal || null,
+          stdoutTruncated: outTrunc,
+          stderrTruncated: errTrunc,
+          stdoutBytes: outBytes,
+          stderrBytes: errBytes,
+        });
+      });
+    });
+    this.power.release();
+    return { result, startedAt };
+  }
+
   async _runExec({ id, shell, script, timeoutMs = 30000, workDir = '' }) {
     if (this.presence !== 'available') {
       this._sendErr(id, 'E_UNAVAILABLE', '本机当前为「仅收发」模式，未开启允许执行命令');
@@ -866,92 +984,14 @@ export class ProfileAgent extends EventEmitter {
     }
     const cwd = workDir ? this.pathGuard.validateAndResolve(workDir, true) : execDir;
     const timeout = Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 600000);
-    const startedAt = Date.now();
-    this.power.acquire();
-
-    const result = await new Promise((resolve) => {
-      let child;
-      try {
-        child = spawn(bin, args, {
-          cwd: fs.existsSync(cwd) ? cwd : execDir,
-          detached: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          env: { ...process.env, PYTHONIOENCODING: 'utf-8', LANG: process.env.LANG || 'en_US.UTF-8' },
-        });
-      } catch (err) {
-        resolve({ exitCode: -1, stdout: '', stderr: err.message, timedOut: false, stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0 });
-        return;
-      }
-      this.runningExecs.set(id, child);
-      const out = [];
-      const errOut = [];
-      let outBytes = 0;
-      let errBytes = 0;
-      let outTrunc = false;
-      let errTrunc = false;
-      child.stdout.on('data', (chunk) => {
-        outBytes += chunk.length;
-        if (outBytes <= MAX_CAPTURE_BYTES) out.push(chunk);
-        else outTrunc = true;
-      });
-      child.stderr.on('data', (chunk) => {
-        errBytes += chunk.length;
-        if (errBytes <= MAX_CAPTURE_BYTES) errOut.push(chunk);
-        else errTrunc = true;
-      });
-      let timedOut = false;
-      let settled = false;
-      const finish = (result) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        clearTimeout(forceTimer);
-        this.runningExecs.delete(id);
-        resolve(result);
-      };
-      const killTree = () => {
-        // 超时杀整个进程组，不留僵尸；Windows 上负 pid 无效时回退杀直接子进程
-        try { process.kill(-child.pid, 'SIGKILL'); } catch {
-          try { child.kill('SIGKILL'); } catch {}
-        }
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killTree();
-        // 子进程的子进程仍握着管道时（bash -c 派生），close 事件可能迟迟不到：强制收单
-        forceTimer = setTimeout(() => {
-          finish({
-            exitCode: -1,
-            stdout: decodeBuffer(Buffer.concat(out)),
-            stderr: decodeBuffer(Buffer.concat(errOut)) || '',
-            timedOut: true,
-            stdoutTruncated: outTrunc,
-            stderrTruncated: errTrunc,
-            stdoutBytes: outBytes,
-            stderrBytes: errBytes,
-          });
-        }, 2000);
-        if (forceTimer.unref) forceTimer.unref();
-      }, timeout);
-      let forceTimer = null;
-      child.on('error', (err) => {
-        finish({ exitCode: -1, stdout: Buffer.concat(out).toString('utf8'), stderr: err.message, timedOut, stdoutTruncated: outTrunc, stderrTruncated: errTrunc, stdoutBytes: outBytes, stderrBytes: errBytes });
-      });
-      child.on('close', (code, signal) => {
-        finish({
-          exitCode: timedOut ? -1 : code === null ? -1 : code,
-          stdout: decodeBuffer(Buffer.concat(out)),
-          stderr: decodeBuffer(Buffer.concat(errOut)),
-          timedOut,
-          signal: signal || null,
-          stdoutTruncated: outTrunc,
-          stderrTruncated: errTrunc,
-          stdoutBytes: outBytes,
-          stderrBytes: errBytes,
-        });
-      });
+    const { result, startedAt } = await this._captureProcess({
+      bin,
+      args,
+      cwd: fs.existsSync(cwd) ? cwd : execDir,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', LANG: process.env.LANG || 'en_US.UTF-8' },
+      timeout,
+      rpcId: id,
     });
-    this.power.release();
 
     const payload = {
       shell: normalized,
@@ -980,6 +1020,110 @@ export class ProfileAgent extends EventEmitter {
     });
     this._sendOk(id, payload);
     this.auditLog(`exec.run shell=${normalized} exit=${payload.exitCode} ${payload.durationMs}ms`);
+  }
+
+  /** 上报本机已注册的小程序清单（设备上线后调用一次）。 */
+  reportApps() {
+    try {
+      const { apps, invalid } = scanApps(this.profile.appsDir);
+      this._send({
+        v: 1,
+        id: `evt-${crypto.randomBytes(5).toString('hex')}`,
+        type: 'apps.list',
+        ts: Date.now(),
+        data: { apps: apps.map(toPublicApp), invalid },
+      });
+      this.log.info(
+        `小程序清单已上报：${apps.length} 个可用${invalid.length ? `，${invalid.length} 个无效` : ''}（目录 ${this.profile.appsDir}）`
+      );
+    } catch (err) {
+      // 清单是辅数据：上报失败不影响主流程，下次上线再试
+      this.log.warn(`上报小程序清单失败: ${err.message}`);
+    }
+  }
+
+  /** 解释器与参数：按脚本扩展名选，参数只走环境变量，绝不拼接命令行。 */
+  _appLauncher(runPath) {
+    const ext = path.extname(runPath).toLowerCase();
+    if (ext === '.ps1') {
+      return {
+        bin: process.platform === 'win32' ? 'powershell.exe' : 'pwsh',
+        args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runPath],
+      };
+    }
+    if (ext === '.bat' || ext === '.cmd') {
+      return process.platform === 'win32'
+        ? { bin: 'cmd.exe', args: ['/c', runPath] }
+        : { bin: 'sh', args: [runPath] };
+    }
+    return { bin: 'sh', args: [runPath] };
+  }
+
+  async _runApp(msg) {
+    const appId = String(msg.data?.appId || '');
+    const inputParams = msg.data?.params || {};
+    if (this.presence !== 'available') {
+      this._sendErr(msg.id, 'E_UNAVAILABLE', '本机当前为「仅收发」模式，未开启允许执行命令');
+      return;
+    }
+    // 每次都重新扫描：设备主人删掉目录后，下一次调用立即失效
+    const { apps } = scanApps(this.profile.appsDir);
+    const app = apps.find((a) => a.id === appId);
+    if (!app) {
+      this._sendErr(msg.id, 'E_NOT_FOUND', `本机没有这个已注册的小程序: ${appId}`);
+      return;
+    }
+    const prepared = prepareRun(app, inputParams);
+    if (!prepared.ok) {
+      this._sendErr(msg.id, prepared.code, prepared.msg);
+      return;
+    }
+    const { bin, args } = this._appLauncher(app.runPath);
+    const declaredMs = Math.min(Math.max(Number(app.timeoutSec) || 300, 1), 3600) * 1000;
+    const askedMs = Number(msg.data?.timeoutMs);
+    const timeout = Number.isFinite(askedMs) && askedMs > 0 ? Math.min(Math.max(askedMs, 1000), declaredMs) : declaredMs;
+
+    const { result, startedAt } = await this._captureProcess({
+      bin,
+      args,
+      cwd: app.dirPath,
+      env: {
+        ...process.env,
+        ...prepared.env,
+        PYTHONIOENCODING: 'utf-8',
+        LANG: process.env.LANG || 'en_US.UTF-8',
+      },
+      timeout,
+      rpcId: msg.id,
+    });
+
+    const payload = {
+      appId,
+      exitCode: result.exitCode,
+      durationMs: Date.now() - startedAt,
+      timedOut: !!result.timedOut,
+      stdout: result.stdout || '',
+      stderr: result.stderr || '',
+      stdoutBytes: result.stdoutBytes || 0,
+      stderrBytes: result.stderrBytes || 0,
+      stdoutTruncated: !!result.stdoutTruncated,
+      stderrTruncated: !!result.stderrTruncated,
+      paramsEcho: prepared.echo,
+    };
+    this.cache.append({
+      kind: 'exec',
+      direction: 'outbound',
+      deviceId: this.profile.deviceId,
+      deviceLabel: this.profile.label,
+      shell: 'app',
+      script: `[app] ${app.name} (${appId})`,
+      exitCode: payload.exitCode,
+      durationMs: payload.durationMs,
+      stdout: payload.stdout.slice(0, 8000),
+      stderr: payload.stderr.slice(0, 8000),
+    });
+    this._sendOk(msg.id, payload);
+    this.auditLog(`app.run id=${appId} exit=${payload.exitCode} ${payload.durationMs}ms`);
   }
 
   _pruneExecDir(execDir) {

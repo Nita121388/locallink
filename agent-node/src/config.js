@@ -71,6 +71,9 @@ export function normalizeProfile(name, raw, configDir) {
   );
   const logsDir = resolvePath(p.logsDir, path.join(dataRoot, 'logs', name));
   const cacheDir = resolvePath(p.cacheDir, path.join(dataRoot, 'cache', name));
+  // 设备小程序目录（PRD 12-12-device-apps）：缺省与 inbox 同级，方便设备主人直接放；
+  // 不允许越界到系统目录：只接受 dataRoot 之下的路径或绝对路径（由设备主人自己决定）。
+  const appsDir = resolvePath(p.appsDir, path.join(dataRoot, 'apps'));
 
   return {
     name,
@@ -90,6 +93,7 @@ export function normalizeProfile(name, raw, configDir) {
     allowedRoots,
     logsDir,
     cacheDir,
+    appsDir,
     dataDir: dataRoot,
     offlineCache: p.offlineCache !== false,
     connectPolicy: ['always', 'pauseWhenWorkOnline'].includes(p.connectPolicy)

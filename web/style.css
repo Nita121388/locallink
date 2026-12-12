@@ -1781,3 +1781,49 @@ body.v2-mobile .ver-badge { display: none; }
 .dir-agent-meta-label { flex: none; width: 52px; color: var(--text-muted); }
 .dir-agent-meta-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir-agent-meta .btn-ghost { flex: none; padding: 2px 6px; font-size: 12px; }
+
+/* ============================ 设备小程序视图（PRD 12-12-device-apps） ============================ */
+.apps-view { flex: 1; min-height: 0; overflow-y: auto; }
+.apps-page { max-width: 980px; margin: 0 auto; padding: 18px 22px 40px; }
+.apps-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.apps-title { margin: 0; font-size: 17px; font-weight: 800; }
+.apps-head-actions { margin-left: auto; display: flex; gap: 8px; }
+.apps-hint { margin: 6px 0 14px; line-height: 1.7; }
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.app-card {
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-surface);
+  padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.15s, box-shadow 0.15s;
+}
+.app-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-xs); }
+.app-card.offline { opacity: 0.6; }
+.app-card-head { display: flex; align-items: flex-start; gap: 9px; }
+.app-card-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--bg-subtle); display: grid; place-items: center; font-size: 18px; flex: none; }
+.app-card-titles { min-width: 0; flex: 1; }
+.app-card-name { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; flex-wrap: wrap; }
+.app-card-desc { color: var(--text-muted); font-size: 11.5px; line-height: 1.55; margin-top: 3px; }
+.app-card-form { display: flex; flex-direction: column; gap: 8px; }
+.app-card-noparam { font-size: 11.5px; color: var(--text-muted); }
+.app-field { display: flex; flex-direction: column; gap: 4px; }
+.app-field-label { font-size: 11.5px; color: var(--text-secondary); font-weight: 500; }
+.app-req { color: var(--red); }
+.app-field-hint { font-size: 10.5px; color: var(--text-muted); }
+.app-input {
+  width: 100%; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  font-size: 12.5px; font-family: inherit; background: #fff; color: var(--text-primary);
+}
+.app-input:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+.app-input.invalid { border-color: var(--red); background: var(--red-soft); }
+.app-card-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 2px; }
+.app-card-meta { font-size: 11px; color: var(--text-muted); }
+.app-card-foot .btn { margin-left: auto; }
+.apps-runs-head { display: flex; align-items: center; gap: 8px; margin: 22px 0 10px; }
+.apps-runs-title { margin: 0; font-size: 13px; font-weight: 700; }
+.apps-runs { display: flex; flex-direction: column; gap: 8px; }
+.app-run-card { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); overflow: hidden; }
+.app-run-card.error { border-color: var(--red-border); }
+.app-run-params { padding: 8px 11px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 11px; }
+.app-run-head { display: flex; align-items: center; gap: 7px; padding: 9px 11px; font-size: 12px; }
+.app-run-icon { flex: none; }
+.app-run-name { font-weight: 600; }
+.app-run-time { margin-left: auto; font-size: 10.5px; color: var(--text-muted); }
+.app-run-pre { margin: 0; padding: 9px 11px; background: var(--bg-subtle); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
