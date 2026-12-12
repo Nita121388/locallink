@@ -156,9 +156,13 @@ await sleep(2500); // 等 agent 上线
 // ---------------- 3. 无头 Chrome（CDP） ----------------
 const chromeCandidates = [
   process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
+  // 兜底：Playwright 装的 chromium（与 grants-ui-check / browser-check 同源）
+  path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', 'chromium-1255', 'chrome-win64', 'chrome.exe'),
 ].filter(Boolean);
 const CHROME = chromeCandidates.find((p) => fs.existsSync(p));
 if (!CHROME) {
