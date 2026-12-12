@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "CI 门禁、测试约定、安全红线"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "校验错误码契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端自查清单"}
+{"file": "docs/design/2026-12-11-设备目录浏览提案-待讨论.md", "reason": "性能红线验收依据"}

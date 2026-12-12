@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端总纲：鉴权显式声明、错误码契约、每改必有测试"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "{ok,code,msg} 信封与 E_DENY/E_OFFLINE/E_INTERNAL 错误码用法"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "server.js 路由落点与 agent-node 模块边界"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "el() 组件模式、COPY 文案表、转义红线"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "store.js 状态约定；roots 缓存放哪一层"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "门禁与禁止项"}
+{"file": "docs/design/2026-12-11-设备目录浏览提案-待讨论.md", "reason": "原始调研：性能结论与最小形态草案"}
