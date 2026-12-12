@@ -322,10 +322,10 @@ try {
     check('limit 超上限截到 500（不 500）', rBig.status === 200 && Array.isArray(rBig.json?.history), `status=${rBig.status}`);
   }
 
-  console.log('\n[A3] 设备不存在 → 404 E_NODEVICE');
+  console.log('\n[A3] 设备不存在 → 404 E_NOFILE');
   {
     const r = await httpsReq('GET', '/api/devices/no-such-device/label-history');
-    check('404 + E_NODEVICE', r.status === 404 && r.json?.code === 'E_NODEVICE', JSON.stringify(r.json));
+    check('404 + E_NOFILE', r.status === 404 && r.json?.code === 'E_NOFILE', JSON.stringify(r.json));
   }
 
   console.log('\n[A4] 空历史 → 200 + history: []（不 404）');

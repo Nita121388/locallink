@@ -593,7 +593,7 @@ export class AuthManager {
     const policy = this.guestPolicy;
     if (!policy.enabled) throw codedError('E_DENY', '访客发送已关闭');
     const id = String(guestId || '').trim();
-    if (!/^g-[A-Za-z0-9-]{6,64}$/.test(id)) throw codedError('E_INTERNAL', 'guestId 格式不合法');
+    if (!/^g-[A-Za-z0-9-]{6,64}$/.test(id)) throw codedError('E_BAD_REQ', 'guestId 格式不合法');
     const hours = remember ? this.config.auth.rememberTtlDays * 24 : this.config.auth.sessionTtlHours;
     const iat = Date.now();
     const exp = iat + hours * 3600 * 1000;

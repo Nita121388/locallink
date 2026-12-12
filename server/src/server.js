@@ -669,6 +669,8 @@ export function createServerApp(configPathArg) {
         policy: { allowRead: policy.allowRead, maxFileBytes: policy.maxFileBytes },
       });
     } catch (err) {
+      // 坏输入计入匿名入口限流：原来只查 checkRateLimit、从不记失败，等于限流空转
+      auth.recordLoginFailure(auth.getClientIp(req), 'guest');
       res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
     }
   });
@@ -2566,7 +2568,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
 
     if (typeof script !== 'string' || !script.trim()) {
-      return res.status(400).json({ ok: false, code: 'E_INTERNAL', msg: 'script 不能为空' });
+      return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'script 不能为空' });
     }
     if (Buffer.byteLength(script, 'utf8') > 256 * 1024) {
       return res.status(413).json({ ok: false, code: 'E_LIMIT', msg: '脚本超过 256KB 上限' });
@@ -2957,7 +2959,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   app.get('/api/devices/:deviceId/label-history', auth.middleware('read'), (req, res) => {
     const { deviceId } = req.params;
     const entry = config.devices.find((d) => d.deviceId === deviceId);
-    if (!entry) return res.status(404).json({ ok: false, code: 'E_NODEVICE', msg: '设备不存在' });
+    if (!entry) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    const history = labelHistory.list(deviceId);
     if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权查看名字历史' });
     if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
     // limit 非法/缺省回落 50，超上限截到 500（不 500）；先 floor 再判，避免 0.5 落成 0 条
@@ -3070,6 +3073,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   app.get('/api/devices/:deviceId/files', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    // 同 text/upload/messages：设备不存在必须 404 E_NOFILE，不能放行到 RPC 层变成 503 E_OFFLINE
+    if (!config.devices.some((d) => d.deviceId === deviceId)) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
     if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
     const dirPath = String(req.query.path || '');
     const pattern = req.query.pattern ? String(req.query.pattern) : undefined;
@@ -3098,6 +3105,9 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   app.get('/api/devices/:deviceId/file-roots', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能读取设备内容' });
+    if (!config.devices.some((d) => d.deviceId === deviceId)) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
     if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
     try {
       const data = await hub.sendRpc(deviceId, 'file.roots', {}, 8000);
