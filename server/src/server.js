@@ -5,6 +5,7 @@ import https from 'node:https';
 import path from 'node:path';
 import express from 'express';
 import { loadConfig, SERVER_ROOT } from './config.js';
+import { readCaCert, readScript } from './caDistributor.js';
 import { AuditLogger } from './audit.js';
 import { AuthManager, parseCookies, sha256Hex, timingSafeEqualHex } from './auth.js';
 import { DeviceHub, normalizeIp } from './deviceHub.js';
@@ -829,6 +830,35 @@ export function createServerApp(configPathArg) {
       time: Date.now(),
     });
   });
+
+  // ========== 内部 CA 分发（公开只读、免登录）==========
+  // 为什么公开：本机要信任内部 CA 才打得开站点，而这一步天生发生在「还没有任何身份」之前。
+  // 只暴露 CA 公钥材料与安装脚本正文，不含 ca.key / 配置 / 令牌 / 目录清单（设计 §2 安全边界）。
+  // 刻意不写 audit：无状态变化、无凭据、无副作用，记了只是噪声（见 implement.md 1.3）。
+  // Cache-Control一律 no-store：旧 CA 被浏览器/代理缓存会直接制造「装了还是不受信」的坑 3。
+
+  app.get('/ca.crt', (_req, res) => {
+    const ca = readCaCert(config);
+    if (!ca) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '服务端未生成 CA 证书（certs/ca.crt 不存在）' });
+    }
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(ca.pem);
+  });
+
+  // 脚本正文与 deploy/ 同源（readScript 直读仓库文件），避免「下载到的脚本和实际部署不一致」
+  const sendCaScript = (kind, contentType) => (_req, res) => {
+    const text = readScript(kind);
+    if (!text) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: `服务端未提供 install-ca.${kind}（deploy/ 部署不完整）` });
+    }
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(text);
+  };
+  app.get('/ca/install-ca.ps1', sendCaScript('ps1', 'text/plain; charset=utf-8'));
+  app.get('/ca/install-ca.sh', sendCaScript('sh', 'text/x-shellscript; charset=utf-8'));
 
   // ========== 个人主口令登录（设计 09 §3.2 场景 B 兜底 / 首台认领）==========
   app.post('/api/auth/master-login', (req, res) => {

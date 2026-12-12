@@ -59,6 +59,11 @@
               <span class="settings-item-title">📁 安装目录与文件位置</span>
               <span id="settings-install-dir" class="settings-item-sub">%LOCALAPPDATA%\AnyDoor</span>
             </button>
+            <!-- 内部 CA 信任（PRD 12-12-ca-install-ai-handoff）：先给 AI，其次才是自己跑脚本 -->
+            <button id="btn-ca-trust" class="settings-item" type="button">
+              <span class="settings-item-title">🔐 让本机信任证书</span>
+              <span class="settings-item-sub">浏览器报警告时用 · 可整段复制交给 AI</span>
+            </button>
             <button id="btn-remove-self" class="settings-item hidden" type="button">🧹 移除本机组件</button>
             <button id="btn-device-storage-menu" class="settings-item hidden" type="button">
               <span class="settings-item-title">💾 存储占用</span>
@@ -427,6 +432,21 @@
       <button id="btn-server-storage-refresh" class="btn btn-secondary small" type="button">↻ 刷新</button>
       <button id="btn-purge-staging" class="btn btn-secondary small" type="button">🧹 释放空闲暂存</button>
       <button id="btn-compact-messages" class="btn btn-primary small" type="button">🗜️ 压缩消息库</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 2.5：内部 CA 信任（PRD 12-12-ca-install-ai-handoff）——内容由 web/caTrust.js 动态构建 -->
+<div id="ca-trust-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ca-trust-title">
+  <div class="modal modal-card">
+    <div class="modal-head">
+      <span id="ca-trust-title" class="modal-title">🔐 让本机信任证书</span>
+      <button id="btn-ca-trust-x" class="btn btn-ghost small" type="button" aria-label="关闭" data-ca-close="1">✕</button>
+    </div>
+    <div id="ca-trust-body" class="modal-body"></div>
+    <div class="modal-foot">
+      <button id="btn-ca-trust-copy" class="btn btn-primary small" type="button">📋 复制交给 AI</button>
+      <button id="btn-ca-trust-ok" class="btn btn-secondary small" type="button" data-ca-close="1">关闭</button>
     </div>
   </div>
 </div>

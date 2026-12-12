@@ -23,6 +23,16 @@ jobs:
             node --check "$f"
           done
           echo "all js ok"
+      - name: web/*.js ESM 语法（node --check 对无就近 package.json 的 ESM 是空转）
+        run: |
+          set -e
+          # 实测（Node 22.18）：web/ 下没有 package.json "type":"module"，`node --check` 直接 exit 0，
+          # 哪怕写着 `export const a = ;` 也不报错。必须走 stdin 的 ESM 模式才真校验。
+          for f in web/*.js web/components/*.js; do
+            [ -f "$f" ] || continue
+            node --input-type=module --check < "$f"
+          done
+          echo "web esm ok"
       - name: 硬约束扫描（只看真实代码，不看注释）
         run: |
           set -e
@@ -85,7 +95,7 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\agent\build.ps1
 
-      - name: 服务端契约验收（设备授权 / CLI-AI 凭证申请 / CLI 运维命令）
+      - name: 服务端契约验收（设备授权 / CLI-AI 凭证申请 / CLI 运维命令 / CA 分发）
         shell: pwsh
         run: |
           node .\tests\grants-e2e-test.mjs
@@ -93,6 +103,7 @@ jobs:
           node .\tests\token-cli-test.mjs
           node .\tests\cli-ops-test.mjs
           node .\tests\networks-cli-test.mjs
+          node .\tests\ca-distributor-test.mjs
 
       - name: 端到端联调（20 项）
         shell: pwsh

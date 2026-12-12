@@ -27,6 +27,7 @@
 | [Error Handling](./error-handling.md) | `{ok,code,msg}` 信封、错误码目录、校验规则 | ✅ Filled |
 | [Quality Guidelines](./quality-guidelines.md) | CI 门禁、测试约定、风格、安全红线、禁止项 | ✅ Filled |
 | [Logging Guidelines](./logging-guidelines.md) | 审计日志 vs 运行日志、字段约定、EPIPE 教训 | ✅ Filled |
+| [CA Trust & Deployment](./ca-trust-deployment.md) | 内部 CA 信任的权威来源、链证明、`LocalMachine\Root`、自提权坑、失败即交接、ESM 校验漏检 | ✅ Filled |
 
 ---
 
@@ -38,6 +39,7 @@
 4. **设备网的唯一事实源是本机 Agent 的 `/identity` 自报**（`profiles` 数组），不是 CLI 配置也不是服务端列表；详见 directory-structure.md「CLI 契约」。
 5. **审批留给人**：CLI/AI 凭证不含 `admin`，不能自我审批。
 6. **每次修改都要有可复现测试**，并按 `quality-guidelines.md` 在 macOS + Windows 双平台验证。
+7. **CA / 证书类“真相”只认服务端运行时状态**：仓库里的 `server/certs/*` 是本地副本，部署机各生成一套（同名 CN 不同公钥）。任何“发给用户去装”的证书必须从 `GET /ca.crt` 取，并且先做链证明再写入信任存储；细节见 `ca-trust-deployment.md`。
 
 ---
 

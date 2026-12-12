@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端分层与文件放置约定，新增 caDistributor.js 与路由挂载必须遵循"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "新端点 404/错误码 E_NOFILE、code+msg 响应格式必须与既有约定一致"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "REPO_ROOT/SERVER_ROOT 路径解析与 deploy/ 目录职责，脚本分发走哪一层"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "公开端点安全边界、注释与命名规范"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端模块放置与 app.js/v2.js 分工"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "el() 构造器与既有 modal/.modal-tabs 样式复用规则，禁止内联样式"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "动态 import 与菜单项挂载状态刷新约定"}

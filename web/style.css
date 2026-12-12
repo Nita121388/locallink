@@ -989,6 +989,29 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .modal-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 0 0 14px; }
 .modal-tab { padding: 8px 12px; font-size: 13px; color: var(--text-secondary); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .modal-tab.active { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--text-primary); }
+
+/* ---------- 内部 CA 信任弹窗（PRD 12-12-ca-install-ai-handoff）---------- */
+.ca-status { display: flex; flex-direction: column; gap: 4px; }
+.ca-fp { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; word-break: break-all; margin: 0; color: var(--text-primary); }
+.ca-note { font-size: 12px; line-height: 1.6; color: var(--text-secondary); margin: 0; }
+.ca-note-warn { background: var(--amber-soft); border: 1px solid var(--amber-border); color: var(--text-amber-strong); border-radius: var(--radius-sm); padding: 8px 10px; }
+.ca-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ca-cmd-box {
+  margin: 0; padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--bg-code); color: var(--text-on-code);
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto;
+}
+.ca-cmd-box-sub { opacity: 0.88; font-size: 11px; }
+.ca-pitfall { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px dashed var(--border); }
+.ca-pitfall:first-child { border-top: none; }
+.ca-pitfall-title { font-size: 12px; font-weight: 600; }
+.ca-handoff-box {
+  width: 100%; box-sizing: border-box; min-height: 180px; max-height: 260px;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+}
+/* 第一档复制失败时的临时载体：移出视口但可被 select() 选中（不写内联样式） */
+.ca-copy-sink { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .pair-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 13px 14px; margin-bottom: 12px; }
 .pair-card-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 650; margin-bottom: 6px; }
 .pair-url-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }

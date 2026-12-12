@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核查公开端点未泄露敏感信息、无强缓存"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "核查 404/错误码/响应体格式"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核查弹窗复用既有组件与样式，未引入内联样式"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核查剪贴板三档回退、非安全上下文处理"}

@@ -24,7 +24,7 @@
 | `server/` | Node 22 服务端（HTTPS/WSS 双面网关、认证限流、流式暂存、一键安装包生成、审计日志） |
 | `web/` | 零构建原生前端（拖拽上传、两段进度、文本收件箱、远程文件浏览下载、**一键生成被控端安装包**） |
 | `agent/` | Windows .NET Framework 4.7.2/4.8 被控端（零 NuGet 依赖，可做 Windows 服务或 `--console` 运行） |
-| `deploy/` | TLS 证书生成（`gen-certs.sh`/`gen-certs.ps1`）、`systemd --user` 托管、Windows 双击自提权安装/卸载脚本 |
+| `deploy/` | TLS 证书生成（`gen-certs.sh`/`gen-certs.ps1`）、内部根 CA 一键安装（`install-ca.ps1`/`.sh`，失败自动产出「CA 交接包」）、`systemd --user` 托管、Windows 双击自提权安装/卸载脚本 |
 | `scripts/` | 一键本地 Mock/演示环境（`run-mock.mjs`：脱离内网跑通全链路原型，可选拉起真 Agent） |
 | `agent-node/` | 跨平台低功耗被控端（macOS + Linux，Node >= 22；多 Profile / WoL / launchd+systemd / 离线只读缓存） |
 | `tests/` | 自动化全链路端到端联调测试（`e2e-test.mjs` + `personal-e2e-test.mjs`） |
@@ -49,6 +49,8 @@ bash deploy/anydoor.sh status               # ⑤ 状态 + 在线设备
 | `deploy/setup-agent.sh` | 被控端：解析加入码 → 合并写配置 → 证书指纹自检 → 起 Agent |
 | `deploy/lib.sh` | 共享函数库（IP 探测 / 证书 / JSON / launchd+systemd / HTTPS 指纹自检） |
 | `deploy/deploy-cloudcone.sh` | 公网服务器 SSH 远程部署（原有） |
+| `deploy/install-ca.ps1` | Windows：自提权把**当前生效**的内部根 CA 写进 `LocalMachine\Root`；六阶段体检，失败即产出可整段复制的「CA 交接包」（落盘 + 剪贴板） |
+| `deploy/install-ca.sh` | macOS / Linux 同构版本（钥匙串 / `update-ca-certificates` / `update-ca-trust`） |
 
 > 只想在本机看界面、不搭真实环境：`node scripts/run-mock.mjs`（见下文「一键演示」）。
 
@@ -121,6 +123,8 @@ loginctl enable-linger "$USER"
 | 接口 | 鉴权 | 用途 |
 |---|---|---|
 | `GET /api/server/info` | 公开脱敏 | serverMode / certFingerprintShort / 配对参数 |
+| `GET /ca.crt` | 公开（`no-store`） | **当前生效**的内部 CA（PEM）；`certs/ca.crt` 缺失 → 404 `E_NOFILE`，不 500。真源是服务端，不是仓库副本 |
+| `GET /ca/install-ca.ps1` · `/ca/install-ca.sh` | 公开（`no-store`） | 与 `deploy/` 同源分发的 CA 安装脚本，供「不敲命令」路径与 AI 交接包使用；不写审计（无状态变化） |
 | `POST /api/auth/master-login` | 公开 + 限流 | 主口令登录（同 IP 错 5 次锁 15 分钟），签发 365 天主人 Cookie |
 | `POST /api/pair/request` | 公开 + 限流 | 新设备敲门 → `{requestId, code6, pollSecret, expiresAt}`，SSE 推 `pair.request` |
 | `GET /api/pair/pending` / `POST /api/pair/:id/decide` | Owner | 待审批列表 / 同意或拒绝（`action: approve\|reject`） |

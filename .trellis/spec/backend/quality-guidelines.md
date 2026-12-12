@@ -16,6 +16,8 @@
 ## 必须通过的门禁（CI 会跑）
 
 1. **语法**：所有 `server/src/*.js`、`server/scripts/*.js`、`agent-node/src/*.js`、`web/*.js`、`web/components/*.js`、`skills/locallink/scripts/*.{mjs,js}`、`tests/*.mjs` 逐个 `node --check`。
+
+   > **已知漏检（2026-12-12 实测）**：`web/*.js`、`web/components/*.js` 没有就近 `package.json` 的 `"type": "module"`，`node --check` 把它们当 ESM 后**直接返回 0，不校验语法**（Node v22.18.0：故意写坏的 `export const a = ;` 也 exit 0）。这些文件必须额外用 `node --input-type=module --check < <file>` 再验一遍，详见 [`ca-trust-deployment.md`](./ca-trust-deployment.md) §8.3。新 UI 另需配套 `tests/*-ui-check.mjs`（真服务端 + headless Chrome），否则“语法通过”等于什么都没验。
 2. **硬约束扫描**（`ci.yml` lint job）：
    - 真实代码（非注释）中出现 `-EncodedCommand` 直接失败——会被杀软判为恶意。
    - `.cmd` 文件必须纯 ASCII。
@@ -25,6 +27,8 @@
 
 ```bash
 for f in server/src/*.js agent-node/src/*.js web/*.js web/components/*.js tests/*.mjs; do node --check "$f"; done
+# web/*.js 必须再跑一遍 ESM 模式（node --check 对 ESM 文件是空转）
+for f in web/*.js web/components/*.js; do node --input-type=module --check < "$f"; done
 ```
 
 ---

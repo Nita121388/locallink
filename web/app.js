@@ -4864,6 +4864,21 @@ $('btn-install-dir').onclick = () => {
   openDirSettingsModal();
 };
 
+// 内部 CA 信任（PRD 12-12-ca-install-ai-handoff / Step 4）：
+// 弹窗代码单独一个模块，动态 import——这块只在用户点进来时才会用到，
+// 不该让主包为它变大。baseUrl 优先用服务端公布的 publicBaseUrl（VPS 上比 location.origin 准）。
+// 旧 index.html 可能被浏览器缓存（没有这个按钮）：用可选链绑定，不能因为少一个按钮炸整页。
+$('btn-ca-trust')?.addEventListener('click', async () => {
+  closeSettingsMenu();
+  const baseUrl = String(store.state.serverInfo?.publicBaseUrl || location.origin || '').replace(/\/+$/, '');
+  try {
+    const mod = await import('./caTrust.js');
+    await mod.openCaTrustDialog({ baseUrl, onOpen: openOverlay, onClose: closeOverlay });
+  } catch (err) {
+    toast(friendlyError('打开证书安装指引', err), 'error');
+  }
+});
+
 $('btn-remove-self').onclick = async () => {
   const deviceId = store.state.loopbackDeviceId || store.state.me?.deviceId;
   if (!deviceId) return;
@@ -5011,7 +5026,7 @@ $('btn-rename-history').onclick = async () => {
 };
 
 // 弹窗点遮罩关闭（与原型 backdropClose 一致）
-for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-delete-overlay']) {
+for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-delete-overlay', 'ca-trust-overlay']) {
   $(id).addEventListener('click', (ev) => {
     // 点遮罩关闭也走统一助手：保证 Esc 监听被移除、焦点归还
     if (ev.target.id === id) closeOverlay(id);
