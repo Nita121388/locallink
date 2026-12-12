@@ -7,15 +7,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 fs.rmSync(path.join(root, 'tmp', 'grouping-test'), { recursive: true, force: true });
 fs.mkdirSync(path.join(root, 'tmp', 'grouping-test'), { recursive: true });
 
+// Windows 绝对路径（E:\...）不能直接进 ESM 动态导入（ERR_UNSUPPORTED_ESM_URL_SCHEME），必须转 file:// URL
 const { GROUP_GAP_MS, groupClassOf, groupTimeline, execGroupStatus, fileGroupStatus } = await import(
-  path.join(root, 'web', 'grouping.js')
+  pathToFileURL(path.join(root, 'web', 'grouping.js')).href
 );
 
 let pass = 0;
