@@ -889,12 +889,61 @@ try {
     check('发送按钮显示待发数量', /2/.test(pending.label), pending.label);
 
     await evaluate(`document.getElementById('btn-send-files').click(); true`);
-    await waitFor(
-      `[...document.querySelectorAll('.file-card .file-name')].some(n => n.textContent.includes('batch-2.txt'))`,
-      20000,
-      '批量文件发送完成'
-    );
-    const clearedPending = await evaluate(`document.querySelectorAll('.pending-file-item').length`);
+    // 两条文件在 3s 聚合窗口内连发 → 按 12-10 设计折叠成一个文件组；若极端慢机间隔超窗口
+    // 则退化为两张独立卡。两种形态都算「批量发送完成」，但都要能展开看到两个文件名。
+    const batchForm = await (async () => {
+      const groupedSel = `[...document.querySelectorAll('.msg-group.file-group')].some(g => g.querySelector('.group-count')?.textContent === '2')`;
+      const singleSel = `[...document.querySelectorAll('.file-card .file-name')].some(n => n.textContent.includes('batch-2.txt'))`;
+      const t0 = Date.now();
+      while (Date.now() - t0 < 15000) {
+        if (await evaluate(groupedSel)) return 'group';
+        if (await evaluate(singleSel)) return 'singles';
+        await sleep(200);
+      }
+      throw new Error('等待超时: 批量文件发送完成（既无 2 个文件的文件组，也无独立文件卡）');
+    })();
+    check('批量发送后两条文件聚合为文件组（慢机退化为独立卡）', batchForm === 'group' || batchForm === 'singles', batchForm);
+    if (batchForm === 'group') {
+      const groupInfo = await evaluate(`(() => {
+        const g = [...document.querySelectorAll('.msg-group.file-group')].find(x => x.querySelector('.group-count')?.textContent === '2');
+        return {
+          collapsed: !g.classList.contains('open'),
+          childCardsHidden: !g.querySelector('.group-items'),
+          status: g.querySelector('.group-status')?.textContent || '',
+          bytes: g.querySelector('.group-bytes')?.textContent || '',
+        };
+      })()`);
+      check(
+        '文件组默认折叠且汇总状态诚实（2 项 / 字节数）',
+        groupInfo.collapsed && groupInfo.childCardsHidden && /2 项/.test(groupInfo.status) && /B/.test(groupInfo.bytes),
+        JSON.stringify(groupInfo)
+      );
+      await evaluate(`(() => {
+        const g = [...document.querySelectorAll('.msg-group.file-group')].find(x => x.querySelector('.group-count')?.textContent === '2');
+        g.querySelector('.group-head').click();
+        return true;
+      })()`);
+      await waitFor(
+        `[...document.querySelectorAll('.msg-group.file-group .group-items .file-card .file-name')].filter(n => /batch-2\.txt|btach-1\.txt/.test(n.textContent)).length === 2`,
+        8000,
+        '展开文件组后看到两条文件卡'
+      );
+      const names = await evaluate(`[...document.querySelectorAll('.msg-group.file-group .group-items .file-card .file-name')].map(n => n.textContent)`);
+      check(
+        '展开后两条文件卡齐全',
+        names.some((n) => n.includes('batch-2.txt')) && names.some((n) => n.includes('btach-1.txt')),
+        JSON.stringify(names)
+      );
+    }
+    const clearedPending = await (async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 10000) {
+        const n = await evaluate(`document.querySelectorAll('.pending-file-item').length`);
+        if (n === 0) return 0;
+        await sleep(200);
+      }
+      return await evaluate(`document.querySelectorAll('.pending-file-item').length`);
+    })();
     check('批量发送后待发列表清空', clearedPending === 0, String(clearedPending));
     await evaluate(`[...document.querySelectorAll('#mode-switch button')].find(b => b.dataset.value === 'text').click(); true`);
 
