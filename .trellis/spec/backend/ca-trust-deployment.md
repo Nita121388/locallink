@@ -108,8 +108,8 @@ install-ca.sh  [--url] [--ca-file] [--expected-sha256] [--check] [--report] [--y
 | 套件 | 必测断言 |
 |---|---|
 | `tests/ca-distributor-test.mjs` | `readCaCert` 存在/缺失/损坏三态；`sha256` 是 64 位小写 hex 且与 openssl 一致；`readScript` 白名单（`'../package.json'`、`'PS1'` → `null`）；`/ca.crt` 200 + `no-store` + 指纹等于 `certs/ca.crt`；`ps1` 带 BOM 且不含 `-EncodedCommand`；CA 缺失 → 404 `E_NOFILE`（非 500） |
-| `tests/ca-trust-ui-check.mjs` | ⚙️ 入口存在；UA 预选平台；「复制命令 / 复制交给 AI」内容含目标地址 + 指纹 + 命令 + 报告路径；剪贴板被禁时回退 readonly textarea；`/ca.crt` 404 时隐藏命令区但保留「交给 AI」；390×844 视口不溢出 |
-| 脚本手工验收 | `-Check` 已装 → `ALREADY_PRESENT` exit 0；装错 CA → exit 4；指纹不符 → exit 3；任意失败 → 报告文件存在且路径被打印 |
+| `tests/ca-trust-ui-check.mjs` | ⚙️ 入口存在；UA 预选平台；「复制命令 / 复制交给 AI」内容含目标地址 + 指纹 + 命令 + 报告路径；剪贴板被禁时回退 readonly textarea；`/ca.crt` 404 时隐藏命令区但保留「交给 AI」；390×844 视口不溢出；**Windows 命令不含 `ServerCertificateValidationCallback`、含 `curl.exe -fsSk`、不含裸 `$_`/`$LASTEXITCODE`；macOS/Linux 命令含 `-fsSk` 不含 `-fsSL`**（见 §10） |
+| 脚本手工验收 | `-Check` 已装 → `ALREADY_PRESENT` exit 0；装错 CA → exit 4；指纹不符 → exit 3；任意失败 → 报告文件存在且路径被打印；**未装 CA 的干净机器上引导下载全链路**（Windows 一行命令 / `curl -fsSk` 取 sh）——见 §10 |
 
 改脚本后至少跑一遍：`bash -n deploy/install-ca.sh`、`install-ca.ps1 -Check`（真站点或本地桩）、上面两个 `tests/*.mjs`。
 
@@ -217,3 +217,57 @@ curl（--ssl-no-revoke）：exit=0 http=200
 ```
 
 「默认策略 False + `RevocationStatusUnknown`」是**正常状态**（内部 CA 无 CRL/OCSP），不要为了让输出好看去关吊销检查。
+
+---
+
+## 10. 引导下载：两个真机实测的坑（2026-12-12，改 `install-ca.ps1` / `caTrust.js` 前必读）
+
+这一节记的是「CA 还没装的那台机器」上才暴露的 bug。**CA 已装的机器（开发机往往是这种）根本走不到这些分支，所以自测全绿也说明不了什么** —— 必须在一台真正未装 CA 的机器上验。
+
+### 10.1 scriptblock 不能当证书回调：`此线程中没有可用于运行脚本的运行空间`
+
+```powershell
+# 错误（曾经就是这么写的）：干净机器上 100% 失败
+[Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c, $ch, $e) $true }
+```
+
+实测输出：
+
+```text
+callback set: True
+ERR type=System.Net.WebException
+msg=基础连接已经关闭: 发送时发生错误。
+inner=此线程中没有可用于运行脚本的运行空间。你可以在 … DefaultRunspace 属性中提供一个运行空间。
+     你尝试调用的脚本块为: param($s,$c,$ch,$e) $true
+```
+
+回调由 .NET 的 TLS 握手线程（**非** PowerShell 线程）调用，scriptblock 转成的委托在那条线程上没有 Runspace，于是「临时放行」直接抛异常。写 `True` 也不行，因为异常发生在赋值之后的调用期。
+
+| 场景 | 可用做法 |
+|---|---|
+| 有 `curl.exe`（Win10 1803+ 自带） | `curl.exe -fsSk <url> -o <file>` —— 首选 |
+| 无 `curl.exe`（Win7/8.1、Server 2012） | `Add-Type` 一个 `ICertificatePolicy` 实现，赋给 `[Net.ServicePointManager]::CertificatePolicy`（.NET FX 上不走 Runspace）；`Add-Type` 必须带 `-ErrorAction SilentlyContinue`，否则同一窗口第二次运行会因「类型已存在」失败 |
+| 前端给用户的一行命令 | 同样只能 `curl.exe -fsSk`（见 10.2），**不要**在命令行里塞 scriptblock 回调 |
+
+### 10.2 引导阶段必须 `-k`，安全性由链证明 + 指纹兜底
+
+```text
+$ curl -fsSL https://door.break.ccwu.cc/ca/install-ca.sh -o /tmp/install-ca.sh   # 未装 CA 时
+curl: (60) SSL certificate problem: unable to get local issuer certificate …  exit=60
+$ curl -fsSk …                                                                  # exit=0
+```
+
+引导下载发生在「信任尚未建立」这一前提下，校验必然失败。**`-k` 只放行这一跳**，不代表信任：脚本随后用
+`openssl verify -CAfile` / `X509Chain` 做链证明（待装 CA 必须真的签发了站点此刻下发的叶子证书）+ SHA256 指纹比对，
+任一不过 → 退出 3/4 且**不写入**。所以这条路径的安全性不依赖 TLS 校验，也不该为了「看起来安全」而写 `-fsSL`。
+
+### 10.3 前端一行命令的引号纪律
+
+用户会把命令粘进 **PowerShell 控制台**，外层双引号会先展开 `$变量`：
+
+- 禁用裸 `$_`（变成空，消息乱码）、禁用 `$LASTEXITCODE`（被换上一层会话的旧值，判断失效）；
+- `$env:TEMP` 例外（外层/内层同一用户，展开结果一致，故意保留）；
+- 下载失败要能翻译成人话：先 `Remove-Item` 旧文件 → `curl.exe` 下载 → `Test-Path` 判定 → 没下到就 `exit 2`，
+  否则会被后续 `& $env:TEMP\install-ca.ps1` 掩盖成「找不到路径」。
+
+`tests/ca-trust-ui-check.mjs` 已把这些写成断言：Windows 命令**不含** `ServerCertificateValidationCallback`、含 `curl.exe -fsSk`、不含 `$_`/`$LASTEXITCODE`；macOS/Linux 命令含 `-fsSk` 且不含 `-fsSL`。

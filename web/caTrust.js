@@ -26,15 +26,29 @@ const BODY_ID = 'ca-trust-body';
  * 平台命令表：install 与 check 是唯一事实源，UI 与交接包共用（避免两处文案漂移）
  *
  * Windows 一条命令要同时解决三件事（trellis-check S6）：
- *   1. 从还没被信任的站点下载脚本 → 必须先临时放行证书校验（脚本自己取 CA 时也是这么做的）；
- *   2. 下不到（旧版服务端 /ca/install-ca.ps1 返回 404）时抛的是 WebException，
- *      不处理就会被后续 `& $env:TEMP\install-ca.ps1` 掩盖成「找不到路径」→ 用 -ErrorAction Stop + try/catch
- *      给出人话并 exit 2；
- *   3. catch 里刻意不引用任何 PowerShell 变量（如 $_.Exception）：这条命令常被粘进
- *      PowerShell 控制台，外层双引号会先把 $变量 展开，引用变量会让提示变成乱码。
+ *   1. 从还没被信任的站点下载脚本。**不能用 scriptblock 当证书回调**（2026-12-12 真机实测）：
+ *        [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+ *      → `此线程中没有可用于运行脚本的运行空间。你可以在 … DefaultRunspace 属性中提供一个运行空间。`
+ *      回调由 .NET 的 TLS 握手线程（非 PowerShell 线程）调用，scriptblock 委托在那条线程上没有
+ *      Runspace，于是「临时放行」直接抛错 —— 干净机器上这条路 100% 失败。改用 curl.exe -fsSk
+ *      （Win10 1803+ 自带；-k 只放行这一次引导下载，真伪由脚本内的链证明 + 指纹校验担保）。
+ *   2. 下载失败要给人话，不能让它被后面的 `& $env:TEMP\install-ca.ps1` 掩盖成「找不到路径」——
+ *      所以先 Remove-Item 旧文件，再 Test-Path 判断是否真的下到了，没下到就 exit 2。
+ *   3. 命令里不能出现裸 `$_` / `$LASTEXITCODE`：这条命令常被粘进 PowerShell 控制台，
+ *      外层双引号会先展开 `$变量`，`$_` 直接被吃成空、`$LASTEXITCODE` 被换上一层会话的旧值。
+ *      `$env:TEMP` 是例外（外层与内层是同一个用户的 TEMP，展开结果一致，故意保留）。
  */
 const winOneLiner = (base, extra = '') =>
-  `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; try { iwr ${base}/ca/install-ca.ps1 -OutFile $env:TEMP\\install-ca.ps1 -UseBasicParsing -ErrorAction Stop } catch { Write-Host '[X] 下载 /ca/install-ca.ps1 失败：服务端没提供该端点（旧版服务端）或网络不通。请点下面「复制交给 AI」。'; exit 2 }; & $env:TEMP\\install-ca.ps1${extra} -BaseUrl ${base}"`;
+  `powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item $env:TEMP\\install-ca.ps1 -ErrorAction SilentlyContinue; curl.exe -fsSk ${base}/ca/install-ca.ps1 -o $env:TEMP\\install-ca.ps1; if (-not (Test-Path $env:TEMP\\install-ca.ps1)) { Write-Host '[X] 下载 /ca/install-ca.ps1 失败：本机没有 curl.exe（Win10 1803 以前）、服务端没提供该端点（旧版服务端）或网络不通。请点下面「复制交给 AI」。'; exit 2 }; & $env:TEMP\\install-ca.ps1${extra} -BaseUrl ${base}"`;
+
+/**
+ * macOS / Linux 引导下载：必须 curl -fsSk。
+ * 实测（2026-12-12，VPS，CA 未装）：`curl -fsSL .../ca/install-ca.sh` → `curl: (60)`、exit=60；
+ * 换成 -k 后 exit=0。引导阶段还没装 CA，校验必然失败，所以 -fsS **L** 在这条路径上是死路。
+ * 安全性不靠这跳：脚本内部用 openssl 做链证明 + 指纹校验，装错/装假都会被拒（退出码 3/4）。
+ */
+const posixOneLiner = (base, { sudo = false, check = false } = {}) =>
+  `curl -fsSk ${base}/ca/install-ca.sh -o /tmp/install-ca.sh && ${sudo ? 'sudo ' : ''}bash /tmp/install-ca.sh${check ? ' --check' : ''} --url ${base}`;
 
 export const PLATFORMS = {
   windows: {
@@ -48,16 +62,16 @@ export const PLATFORMS = {
   macos: {
     label: '🍎 macOS',
     osLabel: 'macOS',
-    install: (base) => `curl -fsSL ${base}/ca/install-ca.sh -o /tmp/install-ca.sh && sudo bash /tmp/install-ca.sh --url ${base}`,
-    check: (base) => `curl -fsSL ${base}/ca/install-ca.sh -o /tmp/install-ca.sh && bash /tmp/install-ca.sh --check --url ${base}`,
+    install: (base) => posixOneLiner(base, { sudo: true }),
+    check: (base) => posixOneLiner(base, { check: true }),
     report: '~/.locallink/ca-report-<时间戳>.txt',
     note: '会写入系统钥匙串（System.keychain），需要一次 sudo 密码。',
   },
   linux: {
     label: '🐧 Linux',
     osLabel: 'Linux',
-    install: (base) => `curl -fsSL ${base}/ca/install-ca.sh -o /tmp/install-ca.sh && sudo bash /tmp/install-ca.sh --url ${base}`,
-    check: (base) => `curl -fsSL ${base}/ca/install-ca.sh -o /tmp/install-ca.sh && bash /tmp/install-ca.sh --check --url ${base}`,
+    install: (base) => posixOneLiner(base, { sudo: true }),
+    check: (base) => posixOneLiner(base, { check: true }),
     report: '~/.locallink/ca-report-<时间戳>.txt',
     note: 'Debian/Ubuntu 写 /usr/local/share/ca-certificates 并跑 update-ca-certificates；RHEL 系写 ca-trust/source/anchors 并跑 update-ca-trust。',
   },

@@ -123,11 +123,57 @@ function Invoke-External([string]$exe, [string[]]$argv) {
     return [pscustomobject]@{ Code = $code; Out = $out }
 }
 
-# 通过 TLS 抓取远端文本；临时放行证书校验（此时信任尚未建立，必须放行）
+# 通过 TLS 抓取远端文本。此刻信任还没建立（这正是要装 CA 的原因），必须临时放行证书校验
+# 才能「引导」下载脚本 / CA。放行只作用于这一次引导下载：CA 的真伪由阶段 4 的指纹校验与
+# 阶段 5 的链证明兜底，所以引导阶段不校验是安全的（-k 不等于「信任」）。
+#
+# === 严禁把 scriptblock 赋给 ServerCertificateValidationCallback（2026-12-12 真机实测）===
+#   [Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s,$c,$ch,$e) $true }
+#   callback set: True
+#   ERR type=System.Net.WebException
+#   inner=此线程中没有可用于运行脚本的运行空间。你可以在 … DefaultRunspace 属性中提供一个运行空间。
+# 该回调是由 .NET 的 TLS 握手线程（非 PowerShell 线程）调用的，scriptblock 委托在那个线程上
+# 没有 Runspace，于是「临时放行」变成直接抛异常 —— 干净机器上 `-BaseUrl` 取 CA 必然失败。
+# （CA 已装的机器根本走不到取 CA 这一步，所以旧实现能自测「通过」。）
+#
+# 只用两种不依赖 Runspace 的做法：
+#   1. 首选 curl.exe -fsSk（Win10 1803+ 自带）；
+#   2. 回退 Add-Type 一个 ICertificatePolicy 实现赋给 [Net.ServicePointManager]::CertificatePolicy
+#      （.NET FX 上这条不走 Runspace，旧 Win7/8.1 也能用）。
 function Get-RemoteText([string]$url) {
-    $old = [Net.ServicePointManager]::ServerCertificateValidationCallback
+    $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curlCmd) {
+        $tmp = [IO.Path]::GetTempFileName()
+        try {
+            # --write-out 拿状态码：正文落文件（不污染日志），404 才能翻译成人话
+            # -k 只放行这一跳；-fsS 让 curl 在 4xx/5xx 时给非 0 退出码而不是静默写错误页
+            $r = Invoke-External "curl.exe" @("--fail", "--silent", "--show-error", "--insecure", "--ssl-no-revoke", "--max-time", "30", "--output", $tmp, "--write-out", "%{http_code}", $url)
+            if ($r.Code -eq 0) {
+                $http = $r.Out.Trim()
+                if ($http -eq "200") { return [IO.File]::ReadAllText($tmp) }
+                throw ("请求 " + $url + " 失败：HTTP " + $http)
+            }
+            # --fail 下 curl 不写状态码正文，只能从退出码判 404（22 = HTTP >= 400）
+            if ($r.Code -eq 22 -and $r.Out -match "404") { throw "服务端未提供 $url（HTTP 404）：服务端可能没有生成 CA 证书" }
+            throw ("请求 " + $url + " 失败：curl 退出码 " + $r.Code)
+        } finally {
+            try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    }
+
+    # --- 回退：本机没有 curl.exe（Win10 1803 以前）---
+    # -ErrorAction SilentlyContinue 必须有：同一个窗口里跑第二次时类型已存在，Add-Type 会报
+    # 「类型已存在」，不去压制就会让整条回退路径失败。
+    Add-Type -ErrorAction SilentlyContinue -TypeDefinition @"
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+public class LocalLinkTrustAnyPolicy : ICertificatePolicy {
+    public bool CheckValidationResult(ServicePoint sp, X509Certificate cert, WebRequest req, int problem) { return true; }
+}
+"@
+    $old = [Net.ServicePointManager]::CertificatePolicy
     try {
-        [Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c, $ch, $e) $true }
+        [Net.ServicePointManager]::CertificatePolicy = New-Object LocalLinkTrustAnyPolicy
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
         $wc = New-Object Net.WebClient
         $wc.Encoding = [Text.Encoding]::UTF8
@@ -139,8 +185,10 @@ function Get-RemoteText([string]$url) {
         if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
         if ($status -eq 404) { throw "服务端未提供 $url（HTTP 404）：服务端可能没有生成 CA 证书" }
         throw ("请求 " + $url + " 失败：HTTP " + $status)
+    } catch {
+        throw ("请求 " + $url + " 失败：" + $_.Exception.Message)
     } finally {
-        [Net.ServicePointManager]::ServerCertificateValidationCallback = $old
+        try { [Net.ServicePointManager]::CertificatePolicy = $old } catch { }
     }
 }
 

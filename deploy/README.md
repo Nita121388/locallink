@@ -106,6 +106,30 @@ bash deploy/anydoor.sh show-join     # 重新显示主机自身加入码
 
 剪贴板写不进去（页面不是 HTTPS、或权限被拒）时不会静默失败：退回可选中的只读文本框，内容一字不少。
 
+弹窗里 Windows 那条一行命令等价于下面两步（`%TEMP%` 里落地的那份脚本就是服务端分发的同一份）：
+
+```powershell
+curl.exe -fsSk https://door.break.ccwu.cc/ca/install-ca.ps1 -o $env:TEMP\install-ca.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\install-ca.ps1 -BaseUrl https://door.break.ccwu.cc
+```
+
+macOS / Linux 等价于：
+
+```bash
+curl -fsSk https://door.break.ccwu.cc/ca/install-ca.sh -o /tmp/install-ca.sh && sudo bash /tmp/install-ca.sh --url https://door.break.ccwu.cc
+curl -fsSk https://door.break.ccwu.cc/ca/install-ca.sh -o /tmp/install-ca.sh && bash /tmp/install-ca.sh --check --url https://door.break.ccwu.cc
+```
+
+**为什么引导下载要带 `-k`（还有人问是不是降低了安全性）**：这一步本来就是在「CA 还没装」的机器上跑，
+TLS 校验必然失败（实测：`curl -fsSL .../ca/install-ca.sh` → `curl: (60)`、exit 60；`-fsSk` → exit 0）。
+`-k` 只放行**这一跳**「下载脚本」；脚本拿到 CA 后并不信任它，而是先做链证明
+（待装 CA 必须真的签发了站点此刻下发的叶子证书）+ SHA256 指纹校验，两条任一不过就退出 3/4 且**不写入**。
+所以安全性不靠这跳 TLS 校验，靠链证明与指纹；不用 `-k` 的唯一效果是用户永远卡在第一步。
+同理，Windows 侧**不要**再用 `[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }` 这种
+scriptblock 回调：回调跑在 .NET 的 TLS 线程上，那里没有 PowerShell Runspace，实测直接抛
+「此线程中没有可用于运行脚本的运行空间」。脚本与一行命令都改用 `curl.exe -fsSk`（`install-ca.ps1`
+在无 `curl.exe` 的旧系统上回退到 `Add-Type` 的 `ICertificatePolicy`）。
+
 ### 档二：直接跑脚本
 
 ```powershell

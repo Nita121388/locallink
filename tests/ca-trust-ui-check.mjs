@@ -220,6 +220,16 @@ const fpShown = await evaluate(`document.getElementById('ca-trust-body').querySe
 check('弹窗显示 CA SHA256（来自 /ca.crt 现场计算）', fpShown === caSha, fpShown);
 const cmdWin = await evaluate(`document.getElementById('ca-cmd-install')?.textContent || ''`);
 check('Windows 命令含 /ca/install-ca.ps1 与 -BaseUrl <base>', /ca\/install-ca\.ps1/.test(cmdWin) && cmdWin.includes(A.base), cmdWin);
+// 2026-12-12 真机实测：scriptblock 当证书回调在非 PowerShell 线程上没有 Runspace，
+// 抛「此线程中没有可用于运行脚本的运行空间」→ 引导下载必须改走 curl.exe（或 ICertificatePolicy）
+check(
+  'Windows 命令不再用 ServerCertificateValidationCallback（非 PS 线程无 Runspace，实测必败）',
+  !/ServerCertificateValidationCallback/.test(cmdWin),
+  cmdWin
+);
+check('Windows 命令改用 curl.exe -fsSk 引导（-k 只放行这一跳）', /curl\.exe -fsSk /.test(cmdWin), cmdWin);
+check('Windows 命令不含裸 $_（粘进 PowerShell 控制台会被外层双引号吃掉）', !/\$_/.test(cmdWin), cmdWin);
+check('Windows 命令不含 $LASTEXITCODE（外层先展开，判断会失效）', !/\$LASTEXITCODE/.test(cmdWin), cmdWin);
 const dl = await evaluate(`!!document.getElementById('ca-trust-body').querySelector('a[href="/ca.crt"]')`);
 check('存在「下载 CA 证书」链接 → /ca.crt', dl);
 
@@ -233,14 +243,17 @@ check('「📋 复制命令」把整条 PowerShell 命令写进剪贴板', clipC
 await evaluate(`[...document.querySelectorAll('.modal-tab')].find(b => /macOS/.test(b.textContent)).click()`);
 await sleep(300);
 const cmdMac = await evaluate(`document.getElementById('ca-cmd-install')?.textContent || ''`);
-check('切到 macOS：命令变成 curl + install-ca.sh + sudo', /curl -fsSL .*\/ca\/install-ca\.sh/.test(cmdMac) && /sudo bash/.test(cmdMac), cmdMac);
+check('切到 macOS：命令变成 curl -fsSk + install-ca.sh + sudo', /curl -fsSk .*\/ca\/install-ca\.sh/.test(cmdMac) && /&& sudo bash/.test(cmdMac), cmdMac);
+check('macOS 引导下载带 -k（未装 CA 时 curl -fsSL 必然 exit=60，实测）', !/curl -fsSL/.test(cmdMac) && /-fsSk/.test(cmdMac), cmdMac);
+const chkMac = await evaluate(`document.getElementById('ca-trust-body').querySelector('.ca-cmd-box-sub')?.textContent || ''`);
+check('macOS 体检命令也是 -fsSk 且带 --check（不 sudo）', /-fsSk/.test(chkMac) && /bash \/tmp\/install-ca\.sh --check/.test(chkMac) && !/sudo/.test(chkMac), chkMac);
 const activeMac = await evaluate(`[...document.querySelectorAll('.modal-tab')].find(b => b.classList.contains('active'))?.textContent || ''`);
 check('macOS 标签变为 active', /macOS/.test(activeMac), activeMac);
 // 切到 Linux
 await evaluate(`[...document.querySelectorAll('.modal-tab')].find(b => /Linux/.test(b.textContent)).click()`);
 await sleep(250);
 const cmdLinux = await evaluate(`document.getElementById('ca-cmd-install')?.textContent || ''`);
-check('切到 Linux：同样 curl + install-ca.sh', /install-ca\.sh/.test(cmdLinux), cmdLinux);
+check('切到 Linux：同样 curl -fsSk + install-ca.sh', /install-ca\.sh/.test(cmdLinux) && /-fsSk/.test(cmdLinux), cmdLinux);
 const pitfallCount = await evaluate(`document.getElementById('ca-trust-body').querySelectorAll('.ca-pitfall').length`);
 check('折叠区包含四类坑', pitfallCount === 4, pitfallCount);
 
