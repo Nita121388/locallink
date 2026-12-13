@@ -43,3 +43,10 @@
 - 拉起两块（deepseek/deepseek-v4.1-flash）：马拉松块 c2e92cbd（干活的接手代理）+ 监督块 b29cbf24（15 分钟心跳，卡死→唤醒→按 BRIEF 重建）
 - 测试资源：本机 mock（破坏性测试唯一许可）+ 100.110.167.25 家用服务端（只读）
 - 已提交推送：6a237a6 feat(apps) / 1559158 feat(browse) / 89eb93b docs / ca6b1b5 chore(task)
+
+## 2026-12-13 06:15 · cloudcone 更新部署
+
+- 目标 yuzifq（door.break.ccwu.cc，SSH root 密钥可用；非 git checkout，rsync/tar 部署）
+- 只更代码（HEAD 74f48b4）不动 config/certs/data/logs，避开 FORCE_INIT 轮换 Token 的破坏性路径
+- 验证：443/200、新 UI 上线、设备重连、ll roots OK
+- 沉淀 F-DEPLOY-01（deploy-cloudcone.sh 缺 --update 模式）给测试马拉松修复
