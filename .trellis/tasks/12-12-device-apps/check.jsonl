@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验收时对照质量门禁与安全红线"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "核对错误码复用与 HTTP 语义"}

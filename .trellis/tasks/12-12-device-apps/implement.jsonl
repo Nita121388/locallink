@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端总规范：鉴权显式声明、错误码契约、写入可回放、设备自报为唯一事实源"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "统一 {ok,code,msg} 信封与 E_* 错误码目录，新接口必须复用"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "新代码落点与 server.js 边界"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "CI 门禁、测试约定、安全红线、禁止项"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端零构建约定与视图切换规范"}

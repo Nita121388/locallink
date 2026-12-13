@@ -50,3 +50,9 @@
 - 只更代码（HEAD 74f48b4）不动 config/certs/data/logs，避开 FORCE_INIT 轮换 Token 的破坏性路径
 - 验证：443/200、新 UI 上线、设备重连、ll roots OK
 - 沉淀 F-DEPLOY-01（deploy-cloudcone.sh 缺 --update 模式）给测试马拉松修复
+
+## 2026-12-13 16:09 · chemclin 并入家里的设备网
+
+- 用户看到的「不在线」= 它从未加入家里网（audit 里查无此机），不是掉线；chemclin 跑的是自己的独立 AnyDoor(100.110.167.25:8100)
+- 处置：家里 config 手工登记设备（无 credentials.json，add-device 不适用）+ chemclin 第二套 agent（identityPort 8138）+ 计划任务 AnyDoorHome-Agent（SYSTEM/AtStartup）
+- 验证：ll devices → chemclin [online] ip=114.240.161.62；家网 2/7 → 3/8
