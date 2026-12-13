@@ -1,3 +1,10 @@
+## 2026-12-13 16:00 · 主会话(pi) 排障：chemclin 测试环境离线
+- 现象：用户报 100.110.167.25 上的 AnyDoor 不在线
+- 根因两层：① 该环境无自启，机器 01:15 重启后 server/agent 没被拉起；② 经 SSH 启动的长驻进程会随 SSH 会话结束被一起杀掉（本次实测进程 2 分钟内消失）
+- 修法：注册 SYSTEM 计划任务 AnyDoorTest-Server / AnyDoorTest-Agent（AtStartup + 失败每分钟重启 + 无执行时限）
+- 验证绿：8100/200、device.online + apps.reported、WSS established、两任务 Running
+- 沉淀：findings/F-DEPLOY-03-chemclin-test-env-no-autostart.md（含可复现 PowerShell + 待脚本化 TODO）
+
 ## 2026-12-13 06:20 · 主会话(pi) 部署记录
 - 用户指令「部署到 cloudcone」已执行：HEAD 74f48b4 → yuzifq（door.break.ccwu.cc），只更代码不动 config/certs/data/logs，未轮换 Token
 - 验证绿：443 HTTPS 200、新 UI（位置下拉/小程序视图）上线、设备重连 online、`ll roots cloudcone` 正常
