@@ -13,22 +13,28 @@
   .pill-bar button.active { background: #0284c7; border-color: #38bdf8; }
   .pill-bar button.danger.active { background: #dc2626; border-color: #f87171; }
   .badge { font-size: 11px; color: #94a3b8; white-space: nowrap; padding: 0 4px; }
-  .stage { flex: 1; display: grid; place-items: center; overflow: hidden; touch-action: none; }
+  .stage { flex: 1; display: grid; place-items: center; overflow: hidden; touch-action: none; position: relative; }
   .canvas-img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
   .canvas-img.fill { width: 100%; height: 100%; object-fit: cover; }
   .canvas-img.control { cursor: crosshair; }
   .placeholder { color: #94a3b8; font-size: 13px; text-align: center; padding: 20px; }
-  .dock { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100% - 20px)); background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 16px; padding: 10px; }
+  .dock { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; width: min(540px, calc(100% - 20px)); background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 16px; padding: 10px; }
   .dock.hidden { display: none; }
   .pad-row { display: flex; gap: 8px; align-items: stretch; }
-  .trackpad { flex: 1; min-height: 82px; border-radius: 10px; background: rgba(30, 41, 59, 0.72); border: 1px dashed rgba(148, 163, 184, 0.35); display: flex; align-items: center; justify-content: center; font-size: 12px; color: #94a3b8; user-select: none; touch-action: none; }
-  .mouse-btns { display: flex; flex-direction: column; gap: 6px; width: 92px; }
-  .mouse-btns button { flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; font-size: 12px; cursor: pointer; min-height: 36px; }
+  .trackpad { flex: 1; min-height: 86px; border-radius: 10px; background: rgba(30, 41, 59, 0.72); border: 1px dashed rgba(148, 163, 184, 0.35); display: flex; align-items: center; justify-content: center; font-size: 12px; color: #94a3b8; user-select: none; touch-action: none; }
+  .trackpad:active { border-color: #38bdf8; background: rgba(2, 132, 199, 0.16); color: #e2e8f0; }
+  .mouse-btns { display: flex; flex-direction: column; gap: 5px; width: 96px; }
+  .mouse-btns button { flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; font-size: 12px; cursor: pointer; min-height: 28px; }
+  .mouse-btns button:active { background: #0284c7; }
+  .scroll-pair { display: flex; gap: 4px; }
+  .scroll-pair button { flex: 1; padding: 0 4px; }
   .keys-row { display: flex; gap: 6px; overflow-x: auto; }
-  .keys-row button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 32px; }
+  .keys-row button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 30px; }
+  .keys-row button:active { background: #0284c7; }
   .txt-row { display: flex; gap: 6px; }
   .txt-row input { flex: 1; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
-  .txt-row button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0 12px; font-size: 12px; cursor: pointer; }
+  .txt-row button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .dock-status { font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; }
 </style>
 </head>
 <body>
@@ -61,21 +67,31 @@
       <div class="mouse-btns">
         <button type="button" id="btn-lclick">左键</button>
         <button type="button" id="btn-rclick">右键</button>
-        <button type="button" id="btn-scroll">滚轮 ↓</button>
+        <div class="scroll-pair">
+          <button type="button" id="btn-scroll-up" title="向上滚轮">↑</button>
+          <button type="button" id="btn-scroll-down" title="向下滚轮">↓</button>
+        </div>
       </div>
     </div>
     <div class="keys-row">
       <button type="button" data-key="{ESC}">Esc</button>
       <button type="button" data-key="{TAB}">Tab</button>
+      <button type="button" data-key="{WIN}">Win</button>
+      <button type="button" data-key="%{TAB}">Alt+Tab</button>
+      <button type="button" data-key="^a">Ctrl+A</button>
       <button type="button" data-key="^c">Ctrl+C</button>
       <button type="button" data-key="^v">Ctrl+V</button>
       <button type="button" data-key="{ENTER}">Enter</button>
       <button type="button" data-key="{BACKSPACE}">退格</button>
     </div>
     <form class="txt-row" id="txt-form">
-      <input id="txt-in" type="text" placeholder="发送文字到远程焦点…" autocomplete="off" />
+      <input id="txt-in" type="text" placeholder="发送文字到远程焦点（支持中英文）…" autocomplete="off" />
       <button type="submit">发送</button>
     </form>
+    <div class="dock-status">
+      <span id="dock-hint">操控已开启 · 先点击远端输入框获得焦点再发送文字</span>
+      <span id="dock-ack"></span>
+    </div>
   </div>
 </div>
 <script>
@@ -90,30 +106,67 @@ const selFps = document.getElementById('sel-fps');
 const selQ = document.getElementById('sel-q');
 const pad = document.getElementById('pad');
 const txtIn = document.getElementById('txt-in');
+const dockHint = document.getElementById('dock-hint');
+const dockAck = document.getElementById('dock-ack');
 
 let controlMode = false;
 let cursorX = 0.5;
 let cursorY = 0.5;
 let transportLabel = '常驻低延迟';
+let ackTimer = null;
 
 function post(msg) { window.parent.postMessage({ __anydoor: 1, ...msg }, '*'); }
 function startStream() {
   post({ type: 'stream.data', payload: { kind: 'stream', fps: Number(selFps.value), quality: Number(selQ.value), maxWidth: 1280 } });
 }
-function sendInput(payload) {
-  if (!controlMode) {
-    post({ type: 'toast', message: '当前为只读查看模式，请先切到「操控中」', level: 'info' });
-    return;
-  }
-  post({ type: 'stream.data', payload: { kind: 'input', ...payload } });
-}
-
-btnMode.onclick = () => {
-  controlMode = !controlMode;
+function setControlMode(next) {
+  controlMode = !!next;
   btnMode.textContent = controlMode ? '🖱️ 操控中' : '👁️ 仅查看';
   btnMode.classList.toggle('danger', controlMode);
+  btnMode.classList.toggle('active', true);
   img.classList.toggle('control', controlMode);
-};
+  dockHint.textContent = controlMode
+    ? '操控已开启 · 先点击远端输入框获得焦点再发送文字'
+    : '当前为只读查看模式 · 点顶部「仅查看」切换操控';
+}
+function flashAck(text, isErr = false) {
+  dockAck.textContent = text;
+  dockAck.style.color = isErr ? '#f87171' : '#38bdf8';
+  clearTimeout(ackTimer);
+  ackTimer = setTimeout(() => { dockAck.textContent = ''; }, 2000);
+}
+function sendInput(payload) {
+  if (!controlMode) {
+    flashAck('请先切到「操控中」', true);
+    post({ type: 'toast', message: '当前为只读查看模式，请先切到「操控中」', level: 'info' });
+    return false;
+  }
+  post({ type: 'stream.data', payload: { kind: 'input', ...payload } });
+  return true;
+}
+
+function eventToNorm(e) {
+  const r = img.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  let left = r.left, top = r.top, w = r.width, h = r.height;
+  if (!img.classList.contains('fill') && img.naturalWidth && img.naturalHeight) {
+    const imgRatio = img.naturalWidth / img.naturalHeight;
+    const boxRatio = r.width / r.height;
+    if (boxRatio > imgRatio) {
+      w = r.height * imgRatio;
+      left = r.left + (r.width - w) / 2;
+    } else {
+      h = r.width / imgRatio;
+      top = r.top + (r.height - h) / 2;
+    }
+  }
+  return {
+    x: Math.min(Math.max((e.clientX - left) / w, 0), 1),
+    y: Math.min(Math.max((e.clientY - top) / h, 0), 1),
+  };
+}
+
+btnMode.onclick = () => setControlMode(!controlMode);
 btnFit.onclick = () => {
   const fill = img.classList.toggle('fill');
   btnFit.textContent = fill ? '拉满' : '适配';
@@ -122,26 +175,57 @@ btnFit.onclick = () => {
 btnDock.onclick = () => {
   const open = !dock.classList.toggle('hidden');
   btnDock.classList.toggle('active', open);
+  // 打开触控板时自动进入操控模式，避免用户滑动/发字被静默拦截
+  if (open && !controlMode) setControlMode(true);
 };
 selFps.onchange = startStream;
 selQ.onchange = startStream;
 
 img.onclick = (e) => {
-  const r = img.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  cursorX = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
-  cursorY = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+  const p = eventToNorm(e);
+  if (!p) return;
+  cursorX = p.x; cursorY = p.y;
   sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
 };
 img.ondblclick = (e) => {
-  const r = img.getBoundingClientRect();
-  cursorX = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
-  cursorY = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+  const p = eventToNorm(e);
+  if (!p) return;
+  cursorX = p.x; cursorY = p.y;
   sendInput({ action: 'dblclick', xNorm: cursorX, yNorm: cursorY });
 };
+img.oncontextmenu = (e) => {
+  if (!controlMode) return;
+  e.preventDefault();
+  const p = eventToNorm(e);
+  if (!p) return;
+  cursorX = p.x; cursorY = p.y;
+  sendInput({ action: 'rclick', xNorm: cursorX, yNorm: cursorY });
+};
+img.addEventListener('wheel', (e) => {
+  if (!controlMode) return;
+  e.preventDefault();
+  const p = eventToNorm(e);
+  if (p) { cursorX = p.x; cursorY = p.y; }
+  sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: e.deltaY > 0 ? -180 : 180 });
+}, { passive: false });
 
+// 触控板移动节流（45ms），避免高频 pointermove 堵死单通道队列
 let lastTouch = null;
-pad.addEventListener('pointerdown', (e) => { lastTouch = { x: e.clientX, y: e.clientY, moved: false }; pad.setPointerCapture(e.pointerId); });
+let lastMoveSentAt = 0;
+let moveDirty = false;
+let moveTimer = null;
+function flushMove() {
+  moveTimer = null;
+  if (!moveDirty || !controlMode) return;
+  moveDirty = false;
+  lastMoveSentAt = Date.now();
+  sendInput({ action: 'move', xNorm: cursorX, yNorm: cursorY });
+}
+pad.addEventListener('pointerdown', (e) => {
+  if (!controlMode) setControlMode(true);
+  lastTouch = { x: e.clientX, y: e.clientY, moved: false };
+  pad.setPointerCapture(e.pointerId);
+});
 pad.addEventListener('pointermove', (e) => {
   if (!lastTouch) return;
   const dx = e.clientX - lastTouch.x;
@@ -151,23 +235,32 @@ pad.addEventListener('pointermove', (e) => {
   lastTouch.y = e.clientY;
   cursorX = Math.min(Math.max(cursorX + dx / 360, 0), 1);
   cursorY = Math.min(Math.max(cursorY + dy / 220, 0), 1);
-  if (controlMode) sendInput({ action: 'move', xNorm: cursorX, yNorm: cursorY });
+  moveDirty = true;
+  const wait = 45 - (Date.now() - lastMoveSentAt);
+  if (wait <= 0) flushMove();
+  else if (!moveTimer) moveTimer = setTimeout(flushMove, wait);
 });
 pad.addEventListener('pointerup', () => {
+  if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
+  if (moveDirty) flushMove();
   if (lastTouch && !lastTouch.moved) sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
   lastTouch = null;
 });
 document.getElementById('btn-lclick').onclick = () => sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
 document.getElementById('btn-rclick').onclick = () => sendInput({ action: 'rclick', xNorm: cursorX, yNorm: cursorY });
-document.getElementById('btn-scroll').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: -240 });
+document.getElementById('btn-scroll-up').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: 240 });
+document.getElementById('btn-scroll-down').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: -240 });
 document.querySelectorAll('[data-key]').forEach((b) => {
   b.onclick = () => sendInput({ action: 'key', key: b.getAttribute('data-key'), xNorm: cursorX, yNorm: cursorY });
 });
 document.getElementById('txt-form').onsubmit = (e) => {
   e.preventDefault();
-  if (!txtIn.value) return;
-  sendInput({ action: 'text', text: txtIn.value, xNorm: cursorX, yNorm: cursorY });
-  txtIn.value = '';
+  const val = txtIn.value;
+  if (!val) return;
+  if (sendInput({ action: 'text', text: val, xNorm: cursorX, yNorm: cursorY })) {
+    txtIn.value = '';
+    flashAck('发送中…');
+  }
 };
 
 window.addEventListener('message', (ev) => {
@@ -189,8 +282,12 @@ window.addEventListener('message', (ev) => {
       img.style.display = 'block';
       empty.style.display = 'none';
       badge.textContent = `${transportLabel} · ${p.width || '?'}×${p.height || '?'} · ${p.elapsedMs || 0}ms`;
+    } else if (p.kind === 'input.ack') {
+      const labelMap = { move: '光标已移动', click: '左键已点击', dblclick: '双击已发送', rclick: '右键已点击', scroll: '滚轮已发送', text: '✓ 文字已发送', key: '✓ 按键已发送' };
+      flashAck(labelMap[p.action] || '✓ 已执行');
     } else if (p.kind === 'error') {
       badge.textContent = '提示：' + (p.msg || '');
+      flashAck('失败：' + (p.msg || ''), true);
     }
   } else if (d.type === 'close') {
     badge.textContent = '已断开';

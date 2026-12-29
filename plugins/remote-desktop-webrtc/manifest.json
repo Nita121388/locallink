@@ -1,7 +1,7 @@
 {
   "id": "remote-desktop-webrtc",
   "name": "高阶远程桌面",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "interactive",
   "runtime": "worker",
   "category": "remote",

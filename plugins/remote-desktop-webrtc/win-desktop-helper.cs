@@ -23,11 +23,49 @@ namespace AnyDoorDesktopHelper
         public static extern bool SetCursorPos(int x, int y);
 
         [StructLayout(LayoutKind.Sequential)]
-        public struct INPUT
+        public struct POINT
         {
-            public uint type;
-            public MOUSEINPUT mi;
+            public int x;
+            public int y;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct CURSORINFO
+        {
+            public int cbSize;
+            public int flags;
+            public IntPtr hCursor;
+            public POINT ptScreenPos;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ICONINFO
+        {
+            public bool fIcon;
+            public int xHotspot;
+            public int yHotspot;
+            public IntPtr hbmMask;
+            public IntPtr hbmColor;
+        }
+
+        public const int CURSOR_SHOWING = 0x00000001;
+        public const int DI_NORMAL = 0x0003;
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+        [DllImport("user32.dll")]
+        public static extern bool DrawIconEx(
+            IntPtr hdc, int xLeft, int yTop, IntPtr hIcon,
+            int cxWidth, int cyWidth, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObject);
+
+        // ---- Win32 SendInput 正确联合体布局（兼容 x64=40B 与 x86=28B） ----
 
         [StructLayout(LayoutKind.Sequential)]
         public struct MOUSEINPUT
@@ -40,15 +78,188 @@ namespace AnyDoorDesktopHelper
             public IntPtr dwExtraInfo;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        public struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct INPUT
+        {
+            public uint type;
+            public INPUTUNION u;
+        }
+
         public const uint INPUT_MOUSE = 0;
+        public const uint INPUT_KEYBOARD = 1;
+
         public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
         public const uint MOUSEEVENTF_LEFTUP = 0x0004;
         public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
         public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
         public const uint MOUSEEVENTF_WHEEL = 0x0800;
 
+        public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        public const uint KEYEVENTF_KEYUP = 0x0002;
+        public const uint KEYEVENTF_UNICODE = 0x0004;
+
+        public const ushort VK_BACK = 0x08;
+        public const ushort VK_TAB = 0x09;
+        public const ushort VK_RETURN = 0x0D;
+        public const ushort VK_SHIFT = 0x10;
+        public const ushort VK_CONTROL = 0x11;
+        public const ushort VK_MENU = 0x12; // Alt
+        public const ushort VK_ESCAPE = 0x1B;
+        public const ushort VK_SPACE = 0x20;
+        public const ushort VK_LEFT = 0x25;
+        public const ushort VK_UP = 0x26;
+        public const ushort VK_RIGHT = 0x27;
+        public const ushort VK_DOWN = 0x28;
+        public const ushort VK_DELETE = 0x2E;
+        public const ushort VK_LWIN = 0x5B;
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        public static void ClickMouse(uint downFlag, uint upFlag)
+        {
+            var inputs = new INPUT[2];
+            inputs[0].type = INPUT_MOUSE;
+            inputs[0].u.mi.dwFlags = downFlag;
+            inputs[1].type = INPUT_MOUSE;
+            inputs[1].u.mi.dwFlags = upFlag;
+            uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0) throw new Exception("SendInput(mouse) 失败 Win32=" + Marshal.GetLastWin32Error());
+        }
+
+        public static void WheelMouse(int delta)
+        {
+            var inputs = new INPUT[1];
+            inputs[0].type = INPUT_MOUSE;
+            inputs[0].u.mi.dwFlags = MOUSEEVENTF_WHEEL;
+            inputs[0].u.mi.mouseData = delta;
+            uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0) throw new Exception("SendInput(wheel) 失败 Win32=" + Marshal.GetLastWin32Error());
+        }
+
+        public static void SendVk(ushort vk, bool extended = false)
+        {
+            var inputs = new INPUT[2];
+            uint ext = extended ? KEYEVENTF_EXTENDEDKEY : 0u;
+            inputs[0].type = INPUT_KEYBOARD;
+            inputs[0].u.ki.wVk = vk;
+            inputs[0].u.ki.dwFlags = ext;
+            inputs[1].type = INPUT_KEYBOARD;
+            inputs[1].u.ki.wVk = vk;
+            inputs[1].u.ki.dwFlags = ext | KEYEVENTF_KEYUP;
+            uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0) throw new Exception("SendInput(vk) 失败 Win32=" + Marshal.GetLastWin32Error());
+        }
+
+        public static void SendCombo(ushort modifierVk, ushort keyVk)
+        {
+            var inputs = new INPUT[4];
+            inputs[0].type = INPUT_KEYBOARD;
+            inputs[0].u.ki.wVk = modifierVk;
+            inputs[1].type = INPUT_KEYBOARD;
+            inputs[1].u.ki.wVk = keyVk;
+            inputs[2].type = INPUT_KEYBOARD;
+            inputs[2].u.ki.wVk = keyVk;
+            inputs[2].u.ki.dwFlags = KEYEVENTF_KEYUP;
+            inputs[3].type = INPUT_KEYBOARD;
+            inputs[3].u.ki.wVk = modifierVk;
+            inputs[3].u.ki.dwFlags = KEYEVENTF_KEYUP;
+            uint sent = SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0) throw new Exception("SendInput(combo) 失败 Win32=" + Marshal.GetLastWin32Error());
+        }
+
+        /// <summary>直接通过内核级 KEYEVENTF_UNICODE 注入任意中英文、符号与换行，无需消息循环且不惧特殊字符转义。</summary>
+        public static void SendUnicodeText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var list = new System.Collections.Generic.List<INPUT>(text.Length * 2);
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch == '\r') continue;
+                if (ch == '\n')
+                {
+                    var kd = new INPUT { type = INPUT_KEYBOARD };
+                    kd.u.ki.wVk = VK_RETURN;
+                    var ku = new INPUT { type = INPUT_KEYBOARD };
+                    ku.u.ki.wVk = VK_RETURN;
+                    ku.u.ki.dwFlags = KEYEVENTF_KEYUP;
+                    list.Add(kd);
+                    list.Add(ku);
+                    continue;
+                }
+                var down = new INPUT { type = INPUT_KEYBOARD };
+                down.u.ki.wScan = ch;
+                down.u.ki.dwFlags = KEYEVENTF_UNICODE;
+                var up = new INPUT { type = INPUT_KEYBOARD };
+                up.u.ki.wScan = ch;
+                up.u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                list.Add(down);
+                list.Add(up);
+            }
+            if (list.Count == 0) return;
+            INPUT[] arr = list.ToArray();
+            uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0) throw new Exception("SendInput(unicode) 失败 Win32=" + Marshal.GetLastWin32Error());
+        }
+
+        public static void DrawCursorOnGraphics(Graphics g, int originX, int originY)
+        {
+            try
+            {
+                var ci = new CURSORINFO();
+                ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+                if (!GetCursorInfo(ref ci)) return;
+                if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
+
+                int x = ci.ptScreenPos.x - originX;
+                int y = ci.ptScreenPos.y - originY;
+                ICONINFO ii;
+                if (GetIconInfo(ci.hCursor, out ii))
+                {
+                    x -= ii.xHotspot;
+                    y -= ii.yHotspot;
+                    if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+                }
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
+                }
+                finally
+                {
+                    g.ReleaseHdc(hdc);
+                }
+            }
+            catch { }
+        }
 
         // ---- Session 0 -> 活动控制台桌面会话投递（用于 SYSTEM 服务态被控端） ----
 
@@ -109,25 +320,6 @@ namespace AnyDoorDesktopHelper
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
-
-        public static void ClickMouse(uint downFlag, uint upFlag)
-        {
-            var inputs = new INPUT[2];
-            inputs[0].type = INPUT_MOUSE;
-            inputs[0].mi.dwFlags = downFlag;
-            inputs[1].type = INPUT_MOUSE;
-            inputs[1].mi.dwFlags = upFlag;
-            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        public static void WheelMouse(int delta)
-        {
-            var inputs = new INPUT[1];
-            inputs[0].type = INPUT_MOUSE;
-            inputs[0].mi.dwFlags = MOUSEEVENTF_WHEEL;
-            inputs[0].mi.mouseData = delta;
-            SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
 
         public static Process LaunchInConsoleSession(string exePath, string arguments, out string error)
         {
@@ -219,7 +411,6 @@ namespace AnyDoorDesktopHelper
             Console.OutputEncoding = new UTF8Encoding(false);
             try { Native.SetProcessDPIAware(); } catch { }
 
-            // 子模式：由 Session 0 服务投递到活动控制台桌面后，连接本地认证回环端口执行采集与输入
             if (args.Length >= 3 && string.Equals(args[0], "--desktop-client", StringComparison.OrdinalIgnoreCase))
             {
                 int port;
@@ -227,14 +418,12 @@ namespace AnyDoorDesktopHelper
                 return RunDesktopClient(port, args[2]);
             }
 
-            // Session 0（Windows SYSTEM 服务）：通过认证 127.0.0.1 回环桥接至交互式桌面会话
             int sid = Process.GetCurrentProcess().SessionId;
             if (sid == 0)
             {
                 return RunSession0Bridge();
             }
 
-            // 交互式桌面会话（Session > 0）：直接处理 stdin/stdout 协议
             Console.Out.WriteLine("HELPER_READY");
             Console.Out.Flush();
             return ServeLoop(Console.In, Console.Out);
@@ -324,7 +513,6 @@ namespace AnyDoorDesktopHelper
                 return null;
             };
 
-            // 预热一次（即使当前锁屏也不致命，仍报 HELPER_READY，单帧请求时按需重连）
             string warmupErr = ensureDesktop();
             if (!string.IsNullOrEmpty(warmupErr))
             {
@@ -453,6 +641,8 @@ namespace AnyDoorDesktopHelper
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.CopyFromScreen(vs.Left, vs.Top, 0, 0, bmp.Size, CopyPixelOperation.SourceCopy);
+                    // 叠加真实鼠标指针，确保远程触控板/鼠标移动可见
+                    Native.DrawCursorOnGraphics(g, vs.Left, vs.Top);
                 }
                 int tw = vs.Width;
                 int th = vs.Height;
@@ -516,11 +706,88 @@ namespace AnyDoorDesktopHelper
                     break;
                 case "text":
                     string txt = Encoding.UTF8.GetString(Convert.FromBase64String(arg ?? ""));
-                    SendKeys.SendWait(txt);
+                    Native.SendUnicodeText(txt);
                     break;
                 case "key":
-                    SendKeys.SendWait(arg ?? "");
+                    HandleKeyToken(arg ?? "");
                     break;
+            }
+        }
+
+        private static void HandleKeyToken(string token)
+        {
+            string k = (token ?? "").Trim();
+            switch (k.ToUpperInvariant())
+            {
+                case "{ESC}":
+                case "ESC":
+                    Native.SendVk(Native.VK_ESCAPE);
+                    return;
+                case "{TAB}":
+                case "TAB":
+                    Native.SendVk(Native.VK_TAB);
+                    return;
+                case "{ENTER}":
+                case "ENTER":
+                    Native.SendVk(Native.VK_RETURN);
+                    return;
+                case "{BACKSPACE}":
+                case "{BS}":
+                case "BACKSPACE":
+                    Native.SendVk(Native.VK_BACK);
+                    return;
+                case "{DELETE}":
+                case "{DEL}":
+                case "DELETE":
+                    Native.SendVk(Native.VK_DELETE, true);
+                    return;
+                case "{UP}":
+                case "UP":
+                    Native.SendVk(Native.VK_UP, true);
+                    return;
+                case "{DOWN}":
+                case "DOWN":
+                    Native.SendVk(Native.VK_DOWN, true);
+                    return;
+                case "{LEFT}":
+                case "LEFT":
+                    Native.SendVk(Native.VK_LEFT, true);
+                    return;
+                case "{RIGHT}":
+                case "RIGHT":
+                    Native.SendVk(Native.VK_RIGHT, true);
+                    return;
+                case "{WIN}":
+                case "WIN":
+                    Native.SendVk(Native.VK_LWIN, true);
+                    return;
+                case "^C":
+                case "CTRL+C":
+                    Native.SendCombo(Native.VK_CONTROL, (ushort)'C');
+                    return;
+                case "^V":
+                case "CTRL+V":
+                    Native.SendCombo(Native.VK_CONTROL, (ushort)'V');
+                    return;
+                case "^A":
+                case "CTRL+A":
+                    Native.SendCombo(Native.VK_CONTROL, (ushort)'A');
+                    return;
+                case "^Z":
+                case "CTRL+Z":
+                    Native.SendCombo(Native.VK_CONTROL, (ushort)'Z');
+                    return;
+                case "^X":
+                case "CTRL+X":
+                    Native.SendCombo(Native.VK_CONTROL, (ushort)'X');
+                    return;
+                case "%{TAB}":
+                case "ALT+TAB":
+                    Native.SendCombo(Native.VK_MENU, Native.VK_TAB);
+                    return;
+                default:
+                    Native.SendUnicodeText(k);
+                    return;
             }
         }
 
