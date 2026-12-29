@@ -36,7 +36,7 @@ export function initAppsView({ api, getPreviewUrl, onSaveArtifact, onOpenPluginU
 const state = {
   deviceId: null,
   tab: 'installed', // 'installed' | 'market'
-  userPickedTab: false,
+  autoTabPicked: false,
   data: null, // { apps, invalid, reportedAt, cached, online }
   catalog: null, // { items, isOwnDevice, pendingRequests }
   loading: false,
@@ -48,7 +48,7 @@ const state = {
 
 export function resetAppsView() {
   state.deviceId = null;
-  state.userPickedTab = false;
+  state.autoTabPicked = false;
   state.data = null;
   state.catalog = null;
   state.busyIds.clear();
@@ -90,11 +90,13 @@ async function load(container, { silent = false, refresh = false } = {}) {
     state.deviceId = dev.deviceId;
     state.data = appsRes.data;
     if (catRes?.ok) state.catalog = catRes.data;
-    // 体验纠偏：切到新设备首次加载时，若已安装为 0 且工具市场有插件，自动打开「工具市场」页签，不给用户看空白页
-    if (!refresh && !state.userPickedTab) {
+    // 体验纠偏：切到新设备首次加载时，若已安装为 0 且工具市场有插件，自动打开「工具市场」页签；
+    // 选定一次后不再因安装/刷新强行把用户拽回另一页签。
+    if (!refresh && !state.autoTabPicked) {
       const installedCount = (appsRes.data?.apps || []).length;
       const marketCount = (state.catalog?.items || []).length;
       state.tab = installedCount === 0 && marketCount > 0 ? 'market' : 'installed';
+      state.autoTabPicked = true;
     }
     render(container);
     if (refresh && !silent && appsRes.data?.online) {
@@ -623,13 +625,14 @@ function render(container) {
     tabsHost.appendChild(
       segmentedTabs(
         [
-          { id: 'installed', label: `${COPY.appTabInstalled} (${instCount})` },
-          { id: 'market', label: `${COPY.appTabMarket}${marketCount ? ` (${marketCount})` : ''}` },
+          { value: 'installed', label: `${COPY.appTabInstalled} (${instCount})` },
+          { value: 'market', label: `${COPY.appTabMarket}${marketCount ? ` (${marketCount})` : ''}` },
         ],
         state.tab,
         (next) => {
+          if (!next) return;
           state.tab = next;
-          state.userPickedTab = true;
+          state.autoTabPicked = true;
           render(container);
         }
       )
@@ -733,7 +736,7 @@ function render(container) {
               text: `去工具市场 (${state.catalog.items.length})`,
               onclick: () => {
                 state.tab = 'market';
-                state.userPickedTab = true;
+                state.autoTabPicked = true;
                 render(container);
               },
             }),
@@ -771,7 +774,7 @@ export async function renderAppsView() {
   if (state.deviceId !== dev.deviceId) {
     state.data = null;
     state.catalog = null;
-    state.userPickedTab = false;
+    state.autoTabPicked = false;
     state.formOpen.clear();
     state.runs = [];
     await load(container);
