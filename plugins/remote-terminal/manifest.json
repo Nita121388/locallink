@@ -1,0 +1,17 @@
+{
+  "id": "remote-terminal",
+  "name": "远程交互终端",
+  "version": "1.0.0",
+  "kind": "interactive",
+  "runtime": "worker",
+  "category": "remote",
+  "platforms": ["win32", "darwin", "linux"],
+  "capabilities": ["stream.duplex", "pty"],
+  "icon": "⌨️",
+  "description": "在浏览器内直接与目标设备建立持久交互式终端会话，支持手机快捷按键（443 全网必通，独立进程隔离）",
+  "run": "worker.mjs",
+  "ui": {
+    "entry": "ui/index.html",
+    "mode": "inline"
+  }
+}

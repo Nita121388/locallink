@@ -1878,7 +1878,17 @@ body.v2-mobile .ver-badge { display: none; }
 .app-card.disabled-app { opacity: 0.72; border-style: dashed; }
 .app-card-caps { display: flex; flex-wrap: wrap; gap: 5px; }
 .app-card-manage { display: flex; align-items: center; gap: 6px; }
+.plugin-overlay { position: fixed; inset: 0; z-index: 1200; background: rgba(15, 23, 42, 0.56); display: flex; align-items: center; justify-content: center; padding: 18px; }
+.plugin-overlay.fullscreen { padding: 0; }
+.plugin-shell { width: min(1040px, 100%); height: min(740px, 92vh); background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(15, 23, 42, 0.35); }
+.plugin-overlay.fullscreen .plugin-shell { width: 100%; height: 100%; border-radius: 0; border: 0; }
+.plugin-shell-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); flex: none; }
+.plugin-shell-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plugin-shell-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.plugin-iframe { flex: 1; width: 100%; border: 0; background: #0f172a; }
 @media (max-width: 768px) {
+  .plugin-overlay { padding: 0; }
+  .plugin-shell { width: 100%; height: 100%; border-radius: 0; }
   .app-artifact-save { min-height: 44px; padding: 0 14px; }
   .app-req-actions .btn, .app-card-foot .btn { min-height: 40px; }
 }

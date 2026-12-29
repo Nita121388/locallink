@@ -16,6 +16,7 @@ import { downloadToFile, uploadFile } from './tls.js';
 import { sendWol } from './wol.js';
 import { prepareRun, scanApps, toPublicApp } from './apps.js';
 import { PluginManager } from './pluginManager.js';
+import { PluginHost } from './pluginHost.js';
 
 const MAX_CAPTURE_BYTES = 512 * 1024;
 const BACKOFF_STEPS = [3_000, 10_000, 30_000, 60_000, 300_000];
@@ -141,6 +142,10 @@ export class ProfileAgent extends EventEmitter {
     });
     this.macAddresses = collectMacAddresses();
     this.pluginManager = new PluginManager(profile.appsDir, this.log);
+    this.pluginHost = new PluginHost({
+      sendEvent: (type, data) => this._sendEvent(type, data),
+      log: this.log,
+    });
     this._loadPresence();
   }
 
@@ -168,6 +173,7 @@ export class ProfileAgent extends EventEmitter {
     try { this.inboxWatcher?.close(); } catch {}
     this.identity.stop();
     this.power.stop();
+    this.pluginHost.closeAll();
     for (const child of this.runningExecs.values()) {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
     }
@@ -475,6 +481,19 @@ export class ProfileAgent extends EventEmitter {
       this._dispatchAsync(msg, () => this._runApp(msg), { sendOk: false });
       return;
     }
+    // 独立进程插件双向流与信令（单向转发，不阻塞心跳）
+    if (msg.type === 'plugin.stream.data') {
+      this.pluginHost.forwardToWorker(msg.data?.sessionId, 'stream.data', msg.data?.payload);
+      return;
+    }
+    if (msg.type === 'plugin.signal') {
+      this.pluginHost.forwardToWorker(msg.data?.sessionId, 'signal', msg.data?.payload);
+      return;
+    }
+    if (msg.type === 'plugin.session.close') {
+      this.pluginHost.closeSession(msg.data?.sessionId, msg.data?.reason || 'server close');
+      return;
+    }
 
     const handler = this._handlerFor(msg.type);
     if (!handler) {
@@ -536,6 +555,7 @@ export class ProfileAgent extends EventEmitter {
       'app.install': this._appInstall,
       'app.setState': this._appSetState,
       'app.uninstall': this._appUninstall,
+      'plugin.session.open': this._pluginSessionOpen,
     };
     return map[type] || null;
   }
@@ -1093,6 +1113,9 @@ export class ProfileAgent extends EventEmitter {
 
   /** app.setState：启用或停用本机插件 */
   _appSetState(data) {
+    if (!data?.enabled && data?.pluginId) {
+      this.pluginHost.closeByAppId(data.pluginId, 'plugin disabled');
+    }
     const res = this.pluginManager.setEnabled(data?.pluginId, !!data?.enabled);
     this.auditLog(`app.state id=${data?.pluginId} enabled=${!!data?.enabled}`);
     return res;
@@ -1100,9 +1123,41 @@ export class ProfileAgent extends EventEmitter {
 
   /** app.uninstall：干净卸载本机插件 */
   _appUninstall(data) {
+    if (data?.pluginId) {
+      this.pluginHost.closeByAppId(data.pluginId, 'plugin uninstalled');
+    }
     const res = this.pluginManager.uninstall(data?.pluginId);
     this.auditLog(`app.uninstall id=${data?.pluginId}`);
     return res;
+  }
+
+  /** plugin.session.open：拉起独立隔离 Worker 进程建立双向流/信令会话 */
+  async _pluginSessionOpen(data) {
+    if (this.presence !== 'available') {
+      const err = new Error('本机当前为「仅收发」模式，未开启允许执行');
+      err.code = 'E_UNAVAILABLE';
+      throw err;
+    }
+    const appId = String(data?.appId || '');
+    const { apps } = this.pluginManager.scan();
+    const app = apps.find((a) => a.id === appId);
+    if (!app) {
+      const err = new Error(`本机未安装该插件: ${appId}`);
+      err.code = 'E_NOT_FOUND';
+      throw err;
+    }
+    if (app.enabled === false) {
+      const err = new Error(`插件 ${appId} 已被本机停用`);
+      err.code = 'E_DENY';
+      throw err;
+    }
+    const opened = await this.pluginHost.openSession({
+      sessionId: String(data?.sessionId || ''),
+      app,
+      params: data?.params || {},
+    });
+    this.auditLog(`plugin.session.open id=${appId} sid=${opened.sessionId} pid=${opened.pid}`);
+    return opened;
   }
 
   /**

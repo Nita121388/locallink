@@ -22,6 +22,7 @@ import { MessageStore } from './messageStore.js';
 import { LabelHistoryStore } from './labelHistory.js';
 import { AppsStore } from './appsStore.js';
 import { AppsCatalog } from './appsCatalog.js';
+import { PluginSessionBroker } from './pluginSessionBroker.js';
 import { registerAppsMarketplaceRoutes } from './appsRoutes.js';
 import { refreshDeviceApps, checkArtifactPermissions, finalizeRunArtifact } from './appsHelper.js';
 import {
@@ -69,6 +70,8 @@ export function createServerApp(configPathArg) {
     catalogDir: config.storage.pluginsCatalogDir,
     requestsFile: config.storage.pluginRequestsFile,
   });
+  // 插件双向流与信令会话代理（Phase 3 & 4）
+  const pluginSessions = new PluginSessionBroker({ hub, audit });
   const pairing = new PairingManager(config, auth, audit);
   // 设备授权（Grant）：操作别人的设备要申请（docs/design/2026-12-08-设备授权-grant.md）
   const grants = new GrantManager(config, auth, audit);
@@ -3124,13 +3127,15 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
   });
 
-  // 工具市场与设备主权生命周期路由（Phase 2，独立模块）
+  // 工具市场与设备主权生命周期路由（Phase 2 + Phase 3 会话路由，独立模块）
   registerAppsMarketplaceRoutes(app, {
     config,
     auth,
     hub,
     appsStore,
     catalog: appsCatalog,
+    pluginSessions,
+    grants,
     audit,
     broadcastSse,
     assertDeviceAccess,
@@ -3388,13 +3393,15 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
   });
 
-  // 工具市场与设备主权生命周期路由（Phase 2，独立模块）
+  // 工具市场与设备主权生命周期路由（Phase 2 + Phase 3 会话路由，独立模块）
   registerAppsMarketplaceRoutes(app, {
     config,
     auth,
     hub,
     appsStore,
     catalog: appsCatalog,
+    pluginSessions,
+    grants,
     audit,
     broadcastSse,
     assertDeviceAccess,
@@ -4313,17 +4320,18 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       // ignore
     }
   });
-  hub.attachUpgrade(httpsServer);
+  hub.attachUpgrade(httpsServer, (req, socket, head, url) => pluginSessions.handleUpgrade(req, socket, head, url));
 
   const shutdown = () => {
     clearInterval(sseKeepalive);
     clearInterval(setupSweep);
+    pluginSessions.closeAll();
     transfers.stop();
     hub.closeAll();
     httpsServer.close();
   };
 
-  return { config, app, httpsServer, hub, transfers, messageStore, labelHistory, pairing, grants, tokenRequests, appsStore, appsCatalog, auth, audit, shutdown };
+  return { config, app, httpsServer, hub, transfers, messageStore, labelHistory, pairing, grants, tokenRequests, appsStore, appsCatalog, pluginSessions, auth, audit, shutdown };
 }
 
 // 直接作为主模块启动

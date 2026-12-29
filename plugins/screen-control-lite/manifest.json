@@ -1,0 +1,17 @@
+{
+  "id": "screen-control-lite",
+  "name": "轻量看屏与操控",
+  "version": "1.0.0",
+  "kind": "interactive",
+  "runtime": "worker",
+  "category": "remote",
+  "platforms": ["win32", "darwin", "linux"],
+  "capabilities": ["stream.duplex", "desktop.capture", "desktop.input"],
+  "icon": "👁️",
+  "description": "走 443 全网必通的实时看屏与轻操控（默认只读看屏，可一键切换操控模式，支持手机端点击/发字，不依赖 P2P 打洞）",
+  "run": "worker.mjs",
+  "ui": {
+    "entry": "ui/index.html",
+    "mode": "fullscreen"
+  }
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>远程交互终端</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b1120; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .wrap { display: flex; flex-direction: column; height: 100%; }
+  .bar { display: flex; gap: 6px; padding: 8px 10px; background: #111827; border-bottom: 1px solid #1f2937; flex-wrap: wrap; align-items: center; }
+  .bar button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; min-height: 32px; }
+  .bar button:hover { background: #334155; }
+  .bar .status { margin-left: auto; font-size: 11px; color: #94a3b8; }
+  .out { flex: 1; overflow-y: auto; padding: 12px; margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; }
+  .stderr { color: #fca5a5; }
+  .cmd-echo { color: #38bdf8; }
+  .input-row { display: flex; gap: 8px; padding: 10px; background: #111827; border-top: 1px solid #1f2937; }
+  .input-row input { flex: 1; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none; }
+  .input-row input:focus { border-color: #38bdf8; }
+  .input-row button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0 16px; font-size: 13px; font-weight: 600; cursor: pointer; min-height: 40px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <button type="button" id="btn-ctrlc">Ctrl+C</button>
+    <button type="button" id="btn-clear">清屏</button>
+    <button type="button" data-cmd="pwd">pwd</button>
+    <button type="button" data-cmd="ls">ls</button>
+    <button type="button" data-cmd="git status -sb">git status</button>
+    <span class="status" id="st">等待会话就绪…</span>
+  </div>
+  <pre class="out" id="out"></pre>
+  <form class="input-row" id="form">
+    <input id="inp" type="text" autocomplete="off" spellcheck="false" placeholder="输入命令并回车…" />
+    <button type="submit">发送</button>
+  </form>
+</div>
+<script>
+const out = document.getElementById('out');
+const inp = document.getElementById('inp');
+const st = document.getElementById('st');
+const hist = [];
+let histIdx = -1;
+
+function post(msg) { window.parent.postMessage({ __anydoor: 1, ...msg }, '*'); }
+function append(text, cls) {
+  const span = document.createElement('span');
+  if (cls) span.className = cls;
+  span.textContent = text;
+  out.appendChild(span);
+  out.scrollTop = out.scrollHeight;
+}
+function sendCmd(line) {
+  if (!line.trim()) return;
+  hist.unshift(line);
+  if (hist.length > 50) hist.length = 50;
+  histIdx = -1;
+  append('\n$ ' + line + '\n', 'cmd-echo');
+  post({ type: 'stream.data', payload: { kind: 'input', text: line + '\n' } });
+}
+
+document.getElementById('form').onsubmit = (e) => {
+  e.preventDefault();
+  const v = inp.value;
+  inp.value = '';
+  sendCmd(v);
+};
+inp.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp' && hist.length) {
+    e.preventDefault();
+    histIdx = Math.min(histIdx + 1, hist.length - 1);
+    inp.value = hist[histIdx] || '';
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    histIdx = Math.max(histIdx - 1, -1);
+    inp.value = histIdx >= 0 ? hist[histIdx] : '';
+  }
+});
+document.getElementById('btn-ctrlc').onclick = () => post({ type: 'stream.data', payload: { kind: 'interrupt' } });
+document.getElementById('btn-clear').onclick = () => { out.innerHTML = ''; };
+document.querySelectorAll('[data-cmd]').forEach((b) => {
+  b.onclick = () => sendCmd(b.getAttribute('data-cmd'));
+});
+
+window.addEventListener('message', (ev) => {
+  const d = ev.data;
+  if (!d || d.__anydoor !== 1) return;
+  if (d.type === 'session.open') {
+    st.textContent = '已连接 · ' + (d.meta?.shell || 'shell');
+    inp.focus();
+  } else if (d.type === 'stream.data') {
+    const p = d.payload || {};
+    if (p.kind === 'output') append(p.text || '', p.stream === 'stderr' ? 'stderr' : '');
+  } else if (d.type === 'close') {
+    st.textContent = '已断开：' + (d.reason || '');
+    append('\n[会话已结束: ' + (d.reason || '') + ']\n', 'stderr');
+  }
+});
+</script>
+</body>
+</html>

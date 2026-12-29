@@ -23,6 +23,7 @@ import {
 } from './perspective.js';
 import { renderMessageGroup } from './components/messageGroup.js';
 import { initAppsView, mountAppsView, onAppsChangedEvent, renderAppsView, resetAppsView } from './components/appsView.js';
+import { initPluginBridge, openPluginUi } from './pluginBridge.js';
 import {
   $,
   COPY,
@@ -5444,8 +5445,9 @@ function renderAll() {
   renderSettingsMenu();
 }
 
-// 小程序视图（PRD 12-12-device-apps + Phase 1 产物预览与保存）：回调注入，避免组件反向导入
-initAppsView({ api, getPreviewUrl, onSaveArtifact: saveInboundFile });
+// 小程序视图 + 沙箱插件桥接（Phase 1/2/3）：回调注入，避免组件反向导入
+initPluginBridge({ api });
+initAppsView({ api, getPreviewUrl, onSaveArtifact: saveInboundFile, onOpenPluginUi: openPluginUi });
 mountAppsView();
 
 store.on('devices', () => {

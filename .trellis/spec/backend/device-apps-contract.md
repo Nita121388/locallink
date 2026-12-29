@@ -76,3 +76,18 @@
 - 安装流程：证书固定流式拉包（上限 10MB）→ 强制校验 `SHA-256 === expectedSha256`（不匹配抛 `E_SHA` 且不动原目录）→ 路径穿越与 `manifest.json` 校验 → 解包 `.staging-*` → 备份原目录 `.bak-*` 并原子 rename，失败自动恢复原目录。
 - 停用态：`app.run` 在服务端与设备侧双重拦截 `enabled === false`（`403 E_DENY`）。
 
+---
+
+## Scenario: Out-of-Process PluginHost, Duplex Stream & Sandboxed UI (Phase 3 & 4)
+
+### 1. Signatures & Isolation Guarantees
+- `POST /api/devices/:deviceId/apps/:appId/sessions` (`auth: exec` + Grant + `presence === 'available'` + `runtime === 'worker'` + `enabled !== false`) → `201 { sessionId, wsPath, meta }`
+- `DELETE /api/devices/:deviceId/apps/:appId/sessions/:sessionId` (`auth: read`)
+- Browser WS: `wss://<host>/ws/plugin-session/:sessionId?token=<one-time-ws-token>`（一次性消费，重放返 401，单设备上限 4 路并发，单帧 <= 1.5MB）
+- Agent WSS（遵循 ADR-002 纯 UTF-8 JSON 帧）：
+  - `server -> agent`: `plugin.session.open` (RPC), `plugin.stream.data` (one-way), `plugin.signal` (one-way), `plugin.session.close` (one-way)
+  - `agent -> server`: `plugin.stream.data`, `plugin.signal`, `plugin.stream.close`
+- Process Isolation：`agent-node/src/pluginHost.js` 以独立子进程运行 `worker.mjs`（NDJSON over stdio），进程崩溃仅发 `E_WORKER_CRASH` 关会话，绝不拖垮 Core Agent。
+- UI Isolation：`web/pluginBridge.js` 宿主代取 HTML 后以 `<iframe sandbox="allow-scripts" srcdoc>`（无 `allow-same-origin`）加载，且服务端下发 `CSP: connect-src 'none'`，物理隔离主站 Cookie / localStorage / DOM。
+
+

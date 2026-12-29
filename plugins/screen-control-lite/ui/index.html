@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>轻量看屏与操控</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #090d16; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .wrap { display: flex; flex-direction: column; height: 100%; }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #111827; border-bottom: 1px solid #1f2937; flex-wrap: wrap; }
+  .toolbar button, .toolbar select { background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 6px 10px; font-size: 12px; cursor: pointer; min-height: 34px; }
+  .toolbar button.active { background: #0284c7; border-color: #38bdf8; font-weight: 600; }
+  .toolbar button.danger.active { background: #dc2626; border-color: #f87171; }
+  .meta { margin-left: auto; font-size: 11.5px; color: #94a3b8; }
+  .stage { flex: 1; display: grid; place-items: center; overflow: auto; padding: 8px; position: relative; }
+  .screen-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; border: 1px solid #1f2937; user-select: none; -webkit-user-drag: none; }
+  .screen-img.control { cursor: crosshair; border-color: #ef4444; }
+  .empty { color: #94a3b8; font-size: 13px; text-align: center; }
+  .text-bar { display: flex; gap: 8px; padding: 8px 12px; background: #111827; border-top: 1px solid #1f2937; }
+  .text-bar.hidden { display: none; }
+  .text-bar input { flex: 1; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 7px; padding: 8px 10px; font-size: 13px; }
+  .text-bar button { background: #0284c7; color: #fff; border: 0; border-radius: 7px; padding: 0 14px; font-size: 12.5px; cursor: pointer; min-height: 36px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="toolbar">
+    <button type="button" id="btn-mode" class="active">👁️ 仅查看模式</button>
+    <button type="button" id="btn-snap">📸 刷新单帧</button>
+    <select id="sel-fps" title="自动刷新帧率">
+      <option value="0">手动刷新</option>
+      <option value="1" selected>1 fps（省流）</option>
+      <option value="2">2 fps（流畅）</option>
+      <option value="3">3 fps（高刷）</option>
+    </select>
+    <select id="sel-q" title="画质">
+      <option value="40">弱网画质</option>
+      <option value="60" selected>标准画质</option>
+      <option value="80">高清画质</option>
+    </select>
+    <button type="button" id="btn-rclick" disabled>右键点击模式：关</button>
+    <span class="meta" id="meta">连接中…</span>
+  </div>
+  <div class="stage" id="stage">
+    <div class="empty" id="empty">正在拉取目标屏幕画面…</div>
+    <img class="screen-img" id="img" style="display:none" alt="远程桌面画面" />
+  </div>
+  <form class="text-bar hidden" id="text-bar">
+    <input id="txt-in" type="text" placeholder="输入要发送到目标机当前焦点的文字…" autocomplete="off" />
+    <button type="submit">发送文字</button>
+    <button type="button" id="btn-enter">回车</button>
+  </form>
+</div>
+<script>
+const img = document.getElementById('img');
+const empty = document.getElementById('empty');
+const meta = document.getElementById('meta');
+const btnMode = document.getElementById('btn-mode');
+const btnRclick = document.getElementById('btn-rclick');
+const selFps = document.getElementById('sel-fps');
+const selQ = document.getElementById('sel-q');
+const textBar = document.getElementById('text-bar');
+const txtIn = document.getElementById('txt-in');
+
+let controlMode = false;
+let rightClickMode = false;
+
+function post(msg) { window.parent.postMessage({ __anydoor: 1, ...msg }, '*'); }
+function startStream() {
+  post({ type: 'stream.data', payload: { kind: 'stream', fps: Number(selFps.value), quality: Number(selQ.value), maxWidth: 1280 } });
+}
+
+btnMode.onclick = () => {
+  controlMode = !controlMode;
+  btnMode.textContent = controlMode ? '🖱️ 操控模式（点击生效）' : '👁️ 仅查看模式';
+  btnMode.classList.toggle('danger', controlMode);
+  img.classList.toggle('control', controlMode);
+  btnRclick.disabled = !controlMode;
+  textBar.classList.toggle('hidden', !controlMode);
+};
+btnRclick.onclick = () => {
+  rightClickMode = !rightClickMode;
+  btnRclick.textContent = rightClickMode ? '右键点击模式：开' : '右键点击模式：关';
+  btnRclick.classList.toggle('active', rightClickMode);
+};
+document.getElementById('btn-snap').onclick = () => {
+  post({ type: 'stream.data', payload: { kind: 'capture', quality: Number(selQ.value), maxWidth: 1280 } });
+};
+selFps.onchange = startStream;
+selQ.onchange = startStream;
+
+img.onclick = (e) => {
+  if (!controlMode) return;
+  const r = img.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const xNorm = (e.clientX - r.left) / r.width;
+  const yNorm = (e.clientY - r.top) / r.height;
+  post({ type: 'stream.data', payload: { kind: 'input', action: rightClickMode ? 'rclick' : 'click', xNorm, yNorm } });
+};
+img.ondblclick = (e) => {
+  if (!controlMode) return;
+  const r = img.getBoundingClientRect();
+  post({ type: 'stream.data', payload: { kind: 'input', action: 'dblclick', xNorm: (e.clientX - r.left) / r.width, yNorm: (e.clientY - r.top) / r.height } });
+};
+textBar.onsubmit = (e) => {
+  e.preventDefault();
+  if (!controlMode || !txtIn.value) return;
+  post({ type: 'stream.data', payload: { kind: 'input', action: 'text', text: txtIn.value } });
+  txtIn.value = '';
+};
+document.getElementById('btn-enter').onclick = () => {
+  if (!controlMode) return;
+  post({ type: 'stream.data', payload: { kind: 'input', action: 'key', text: '{ENTER}' } });
+};
+
+window.addEventListener('message', (ev) => {
+  const d = ev.data;
+  if (!d || d.__anydoor !== 1) return;
+  if (d.type === 'session.open') {
+    meta.textContent = '已连接（443 WSS 中继）';
+    startStream();
+  } else if (d.type === 'stream.data') {
+    const p = d.payload || {};
+    if (p.kind === 'frame' && p.dataBase64) {
+      img.src = 'data:' + (p.mime || 'image/jpeg') + ';base64,' + p.dataBase64;
+      img.style.display = 'block';
+      empty.style.display = 'none';
+      meta.textContent = `${p.width || '?'}×${p.height || '?'} · 抓帧 ${p.elapsedMs || 0}ms · 443 中继`;
+    } else if (p.kind === 'error') {
+      meta.textContent = '提示：' + (p.msg || '');
+    }
+  } else if (d.type === 'close') {
+    meta.textContent = '已断开：' + (d.reason || '');
+  }
+});
+</script>
+</body>
+</html>

@@ -63,19 +63,35 @@ export class DeviceHub extends EventEmitter {
     this.wss.on('connection', (ws, req) => this._handleConnection(ws, req));
   }
 
-  attachUpgrade(httpsServer) {
+  attachUpgrade(httpsServer, extraUpgrade = null) {
     httpsServer.on('upgrade', (req, socket, head) => {
       // 防止被控端突然强杀/断电导致底层 TLS socket 抛未捕获 ECONNRESET
       socket.on('error', () => {});
       const url = new URL(req.url || '/', 'https://localhost');
-      if (url.pathname !== '/agent') {
-        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-        socket.destroy();
+      if (url.pathname === '/agent') {
+        this.wss.handleUpgrade(req, socket, head, (ws) => {
+          this.wss.emit('connection', ws, req);
+        });
         return;
       }
-      this.wss.handleUpgrade(req, socket, head, (ws) => {
-        this.wss.emit('connection', ws, req);
-      });
+      if (typeof extraUpgrade === 'function' && extraUpgrade(req, socket, head, url) === true) {
+        return;
+      }
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+    });
+  }
+
+  /** 向在线设备发送单向 JSON 事件（不占 pendingRpcs，供 plugin.stream / plugin.signal 转发）。 */
+  sendOneWay(deviceId, type, data = {}) {
+    const conn = this.connections.get(deviceId);
+    if (!conn || conn.ws.readyState !== 1) return false;
+    return this._sendJson(conn.ws, {
+      v: 1,
+      id: `evt-${crypto.randomBytes(5).toString('hex')}`,
+      type,
+      ts: Date.now(),
+      data,
     });
   }
 
@@ -422,7 +438,10 @@ export class DeviceHub extends EventEmitter {
         msg.type === 'file.result' ||
         msg.type === 'exec.done' ||
         msg.type === 'inbox.inbound' ||
-        msg.type === 'apps.list'
+        msg.type === 'apps.list' ||
+        msg.type === 'plugin.stream.data' ||
+        msg.type === 'plugin.stream.close' ||
+        msg.type === 'plugin.signal'
       ) {
         this.emit(msg.type, { deviceId: authedDeviceId, connId, data: msg.data || {} });
       }

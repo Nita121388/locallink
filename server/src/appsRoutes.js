@@ -34,6 +34,8 @@ export function registerAppsMarketplaceRoutes(
     hub,
     appsStore,
     catalog,
+    pluginSessions,
+    grants,
     audit,
     broadcastSse,
     assertDeviceAccess,
@@ -383,4 +385,75 @@ export function registerAppsMarketplaceRoutes(
       res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
     }
   });
+
+  // 10) 建立交互式插件会话（Phase 3 plugin.stream + Phase 4 plugin.signal）
+  if (pluginSessions) {
+    app.post('/api/devices/:deviceId/apps/:appId/sessions', auth.middleware('exec'), async (req, res) => {
+      const { deviceId } = req.params;
+      const appId = String(req.params.appId || '').trim();
+      if (req.auth.guestId) {
+        return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能启动插件会话' });
+      }
+      if (!APP_ID_RE.test(appId)) {
+        return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: 'appId 非法' });
+      }
+      const targetEntry = (config.devices || []).find((d) => d.deviceId === deviceId);
+      if (
+        targetEntry?.deviceKind === 'mobile' ||
+        (targetEntry?.deviceKind !== 'mobile' &&
+          Array.isArray(targetEntry?.capabilities) &&
+          targetEntry.capabilities.length > 0 &&
+          !targetEntry.capabilities.includes('exec'))
+      ) {
+        return res.status(403).json({ ok: false, code: 'E_UNSUPPORTED_MOBILE', msg: '手机端不支持交互式插件会话' });
+      }
+      const cached = appsStore.get(deviceId);
+      const target = (cached?.apps || []).find((a) => a.id === appId);
+      if (!target) {
+        return res.status(404).json({ ok: false, code: 'E_NOT_FOUND', msg: '该设备未安装此插件' });
+      }
+      if (target.enabled === false) {
+        return res.status(403).json({ ok: false, code: 'E_DENY', msg: '该插件已被停用，请先在目标设备本机启用' });
+      }
+      if (target.runtime !== 'worker') {
+        return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '该插件不是交互式 worker 插件' });
+      }
+      if (grants && (grants.enforceMode() === 'always' || grants.policy.execRequiresGrant)) {
+        const bound = req.auth?.deviceId;
+        if (bound && bound !== deviceId && !(req.auth.scopes || []).includes('admin')) {
+          const grant = grants.hasGrant(bound, deviceId, 'exec');
+          if (!grant) {
+            const deny = grants.explainDenied(bound, deviceId, 'exec');
+            return res.status(403).json({ ok: false, code: deny.code, msg: deny.msg });
+          }
+          grants.noteUsage(grant, { actor: req.auth.actor, deviceId, need: 'exec' });
+        }
+      }
+      const presence = hub.getPresence(deviceId);
+      if (presence !== 'available') {
+        return res.status(403).json({
+          ok: false,
+          code: 'E_UNAVAILABLE',
+          msg: presence === 'offline' ? '目标设备离线' : '目标设备当前为「仅收件」模式，未开启允许执行',
+        });
+      }
+      try {
+        const opened = await pluginSessions.openSession({
+          deviceId,
+          appId,
+          actor: req.auth.actor,
+          params: req.body?.params && typeof req.body.params === 'object' ? req.body.params : {},
+        });
+        res.status(201).json({ ok: true, data: opened });
+      } catch (err) {
+        const status = err.status || (err.code === 'E_LIMIT' ? 429 : err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 500);
+        res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+      }
+    });
+
+    app.delete('/api/devices/:deviceId/apps/:appId/sessions/:sessionId', auth.middleware('read'), (req, res) => {
+      const closed = pluginSessions.closeSession(req.params.sessionId, 'client api delete');
+      res.json({ ok: true, closed });
+    });
+  }
 }
