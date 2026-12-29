@@ -19,7 +19,7 @@ namespace AnyDoorAgent
 {
     public class AgentCore
     {
-        public const string AgentVersion = "0.2.0";
+        public const string AgentVersion = "0.2.1";
         private const int BufferSize = 65536; // 64KB，低于 .NET 85KB LOH 阈值
 
         private readonly AgentConfig _config;

@@ -1060,6 +1060,16 @@ namespace AnyDoorAgent
                 }
             };
 
+            // 规避 .NET Framework 4.x 在 CP65001 下 Process.Start() 自动向 StandardInput 写入 UTF-8 BOM 的已知缺陷
+            try
+            {
+                if (Console.InputEncoding is UTF8Encoding && Console.InputEncoding.GetPreamble().Length > 0)
+                {
+                    Console.InputEncoding = new UTF8Encoding(false);
+                }
+            }
+            catch { }
+
             proc.Start();
             sess.Stdin = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
             lock (_sessionLock) { _sessions[sessionId] = sess; }

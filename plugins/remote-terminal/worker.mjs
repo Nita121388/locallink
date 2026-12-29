@@ -50,7 +50,7 @@ function cleanup() {
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   let msg;
-  try { msg = JSON.parse(line); } catch { return; }
+  try { msg = JSON.parse(line.replace(/^\uFEFF/, '')); } catch { return; }
   if (msg.type === 'init') {
     sessionId = msg.sessionId || '';
     startShell();

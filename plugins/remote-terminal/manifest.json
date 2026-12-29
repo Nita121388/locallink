@@ -1,7 +1,7 @@
 {
   "id": "remote-terminal",
   "name": "远程交互终端",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "interactive",
   "runtime": "worker",
   "category": "remote",
