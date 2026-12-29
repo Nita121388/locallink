@@ -90,4 +90,14 @@
 - Process Isolation：`agent-node/src/pluginHost.js` 以独立子进程运行 `worker.mjs`（NDJSON over stdio），进程崩溃仅发 `E_WORKER_CRASH` 关会话，绝不拖垮 Core Agent。
 - UI Isolation：`web/pluginBridge.js` 宿主代取 HTML 后以 `<iframe sandbox="allow-scripts" srcdoc>`（无 `allow-same-origin`）加载，且服务端下发 `CSP: connect-src 'none'`，物理隔离主站 Cookie / localStorage / DOM。
 
+### 2. Official Built-in Plugins (`plugins/`)
+| Plugin ID | Runtime | Capabilities | Purpose |
+|---|---|---|---|
+| `quick-screenshot` | `script` | `artifacts.upload`, `desktop.capture` | 一键截图并自动发回聊天流（适配 Win Session 0 / 桌面 / Mac / Linux） |
+| `system-pulse` | `script` | `system.inspect` | 跨平台系统概览、磁盘、内存 Top 进程与监听端口观测 |
+| `remote-terminal` | `worker` | `stream.duplex`, `pty` | 浏览器内持久交互终端（支持手机快捷按键） |
+| `screen-control-lite` | `worker` | `stream.duplex`, `desktop.capture`, `desktop.input` | 443 全网必通的轻量看屏与键鼠轻操控（默认只读） |
+| `remote-desktop-webrtc` | `worker` | `webrtc.signal`, `stream.duplex`, `desktop.capture`, `desktop.input` | 支持 `plugin.signal` WebRTC 协商 + Windows 常驻高速采集引擎 + 手机悬浮触控板 UI |
+
+
 

@@ -19,10 +19,10 @@ AnyDoor 当前核心链路（文本、文件、受控执行、设备配对、权
 
 | 阶段 | 子任务目录 | 核心交付 | 依赖顺序 | 状态 |
 |---|---|---|---|---|
-| **Phase 1** | `12-29-plugin-p1-screenshot` | 产物回传通道（`artifactUploadUrl` → 聊天流图片气泡）+ `apps.refresh` 免重连刷新 + 首个标杆插件「一键截图并发送（`quick-screenshot`）」 | 无（基线 `v0.1.1`） | `planning` |
-| **Phase 2** | `plugin-p2-marketplace`（待创建） | 工具市场 Catalog（本地缓存优先 + SHA-256）+ 设备侧 `PluginHost` & `plugins.json` + 设备主权安装/更新/卸载 + Web「已安装 / 工具市场」视图 | 依赖 Phase 1 | 待规划 |
-| **Phase 3** | `plugin-p3-stream-ui`（待创建） | 通用双向流通道 `plugin.stream`（443 全网必通）+ 沙箱 iframe UI 槽位与 Bridge SDK + 首批交互插件（远程终端 PTY、轻量看屏操控） | 依赖 Phase 2 | 待规划 |
-| **Phase 4** | `plugin-p4-webrtc-remote`（待创建） | 通用信令通道 `plugin.signal`（WebRTC SDP/ICE 中继）+ 高帧率 P2P 远控桌面插件（移动端触控与虚拟屏适配） | 依赖 Phase 3 | 待规划 |
+| **Phase 1** | `12-29-plugin-p1-screenshot` | 产物回传通道（`artifactUploadUrl` → 聊天流图片气泡）+ `apps.refresh` 免重连刷新 + 首个标杆插件「一键截图并发送（`quick-screenshot`）」 | 无（基线 `v0.1.1`） | `completed` (`plugin-p1`) |
+| **Phase 2** | `12-29-plugin-p2-marketplace` | 工具市场 Catalog（本地缓存优先 + SHA-256）+ 设备侧 `PluginManager` & `plugins.json` + 设备主权安装/审批/更新/卸载 + Web「已安装 / 工具市场」视图 + `system-pulse` | 依赖 Phase 1 | `completed` (`plugin-p2`) |
+| **Phase 3** | `12-29-plugin-p3-stream-ui` | 独立进程 `PluginHost` + 通用双向流 `plugin.stream`（443 全网必通）+ 沙箱 iframe UI 槽位与 Bridge SDK + `remote-terminal` & `screen-control-lite` | 依赖 Phase 2 | `completed` (`plugin-p3`) |
+| **Phase 4** | `12-29-plugin-p4-webrtc-remote` | 通用信令通道 `plugin.signal`（WebRTC SDP/ICE 中继）+ `remote-desktop-webrtc`（常驻高速采集/输入引擎 + 手机悬浮触控板 UI）+ 全量回归验收 | 依赖 Phase 3 | `completed` (`plugin-p4`) |
 
 ## 4. 跨子任务总验收标准
 

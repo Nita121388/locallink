@@ -1,0 +1,17 @@
+{
+  "id": "remote-desktop-webrtc",
+  "name": "高阶远程桌面",
+  "version": "1.0.0",
+  "kind": "interactive",
+  "runtime": "worker",
+  "category": "remote",
+  "platforms": ["win32", "darwin", "linux"],
+  "capabilities": ["webrtc.signal", "stream.duplex", "desktop.capture", "desktop.input"],
+  "icon": "🖥️",
+  "description": "支持 WebRTC 信令协商与持久化高速桌面推流的高阶远控插件，内置手机端悬浮触控板、滚轮与快捷功能键（独立进程隔离）",
+  "run": "worker.mjs",
+  "ui": {
+    "entry": "ui/index.html",
+    "mode": "fullscreen"
+  }
+}

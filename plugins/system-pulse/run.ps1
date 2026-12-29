@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'SilentlyContinue'
+﻿# system-pulse
+$ErrorActionPreference = 'SilentlyContinue'
 $filter = ($env:LL_APP_FILTER + '').Trim()
 
 $os = Get-CimInstance Win32_OperatingSystem

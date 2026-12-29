@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>高阶远程桌面</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #070b14; color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow: hidden; }
+  .root { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; }
+  .pill-bar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: rgba(15, 23, 42, 0.84); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.25); max-width: calc(100% - 16px); overflow-x: auto; }
+  .pill-bar button, .pill-bar select { background: rgba(30, 41, 59, 0.9); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 999px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 30px; }
+  .pill-bar button.active { background: #0284c7; border-color: #38bdf8; }
+  .pill-bar button.danger.active { background: #dc2626; border-color: #f87171; }
+  .badge { font-size: 11px; color: #94a3b8; white-space: nowrap; padding: 0 4px; }
+  .stage { flex: 1; display: grid; place-items: center; overflow: hidden; touch-action: none; }
+  .canvas-img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+  .canvas-img.fill { width: 100%; height: 100%; object-fit: cover; }
+  .canvas-img.control { cursor: crosshair; }
+  .placeholder { color: #94a3b8; font-size: 13px; text-align: center; padding: 20px; }
+  .dock { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100% - 20px)); background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 16px; padding: 10px; }
+  .dock.hidden { display: none; }
+  .pad-row { display: flex; gap: 8px; align-items: stretch; }
+  .trackpad { flex: 1; min-height: 82px; border-radius: 10px; background: rgba(30, 41, 59, 0.72); border: 1px dashed rgba(148, 163, 184, 0.35); display: flex; align-items: center; justify-content: center; font-size: 12px; color: #94a3b8; user-select: none; touch-action: none; }
+  .mouse-btns { display: flex; flex-direction: column; gap: 6px; width: 92px; }
+  .mouse-btns button { flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; font-size: 12px; cursor: pointer; min-height: 36px; }
+  .keys-row { display: flex; gap: 6px; overflow-x: auto; }
+  .keys-row button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 32px; }
+  .txt-row { display: flex; gap: 6px; }
+  .txt-row input { flex: 1; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+  .txt-row button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0 12px; font-size: 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="root">
+  <div class="pill-bar">
+    <button type="button" id="btn-mode" class="active">👁️ 仅查看</button>
+    <button type="button" id="btn-fit">适配</button>
+    <select id="sel-fps">
+      <option value="2">2 fps</option>
+      <option value="5" selected>5 fps</option>
+      <option value="10">10 fps</option>
+    </select>
+    <select id="sel-q">
+      <option value="45">流畅</option>
+      <option value="65" selected>清晰</option>
+      <option value="85">原画</option>
+    </select>
+    <button type="button" id="btn-dock">🎮 触控板</button>
+    <span class="badge" id="badge">协商连接中…</span>
+  </div>
+
+  <div class="stage">
+    <div class="placeholder" id="empty">正在通过 plugin.signal 协商传输通道并预热常驻采集引擎…</div>
+    <img class="canvas-img" id="img" style="display:none" alt="远程桌面" />
+  </div>
+
+  <div class="dock hidden" id="dock">
+    <div class="pad-row">
+      <div class="trackpad" id="pad">滑动移动光标 · 轻点左键</div>
+      <div class="mouse-btns">
+        <button type="button" id="btn-lclick">左键</button>
+        <button type="button" id="btn-rclick">右键</button>
+        <button type="button" id="btn-scroll">滚轮 ↓</button>
+      </div>
+    </div>
+    <div class="keys-row">
+      <button type="button" data-key="{ESC}">Esc</button>
+      <button type="button" data-key="{TAB}">Tab</button>
+      <button type="button" data-key="^c">Ctrl+C</button>
+      <button type="button" data-key="^v">Ctrl+V</button>
+      <button type="button" data-key="{ENTER}">Enter</button>
+      <button type="button" data-key="{BACKSPACE}">退格</button>
+    </div>
+    <form class="txt-row" id="txt-form">
+      <input id="txt-in" type="text" placeholder="发送文字到远程焦点…" autocomplete="off" />
+      <button type="submit">发送</button>
+    </form>
+  </div>
+</div>
+<script>
+const img = document.getElementById('img');
+const empty = document.getElementById('empty');
+const badge = document.getElementById('badge');
+const btnMode = document.getElementById('btn-mode');
+const btnFit = document.getElementById('btn-fit');
+const btnDock = document.getElementById('btn-dock');
+const dock = document.getElementById('dock');
+const selFps = document.getElementById('sel-fps');
+const selQ = document.getElementById('sel-q');
+const pad = document.getElementById('pad');
+const txtIn = document.getElementById('txt-in');
+
+let controlMode = false;
+let cursorX = 0.5;
+let cursorY = 0.5;
+let transportLabel = '常驻低延迟';
+
+function post(msg) { window.parent.postMessage({ __anydoor: 1, ...msg }, '*'); }
+function startStream() {
+  post({ type: 'stream.data', payload: { kind: 'stream', fps: Number(selFps.value), quality: Number(selQ.value), maxWidth: 1280 } });
+}
+function sendInput(payload) {
+  if (!controlMode) {
+    post({ type: 'toast', message: '当前为只读查看模式，请先切到「操控中」', level: 'info' });
+    return;
+  }
+  post({ type: 'stream.data', payload: { kind: 'input', ...payload } });
+}
+
+btnMode.onclick = () => {
+  controlMode = !controlMode;
+  btnMode.textContent = controlMode ? '🖱️ 操控中' : '👁️ 仅查看';
+  btnMode.classList.toggle('danger', controlMode);
+  img.classList.toggle('control', controlMode);
+};
+btnFit.onclick = () => {
+  const fill = img.classList.toggle('fill');
+  btnFit.textContent = fill ? '拉满' : '适配';
+  btnFit.classList.toggle('active', fill);
+};
+btnDock.onclick = () => {
+  const open = !dock.classList.toggle('hidden');
+  btnDock.classList.toggle('active', open);
+};
+selFps.onchange = startStream;
+selQ.onchange = startStream;
+
+img.onclick = (e) => {
+  const r = img.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  cursorX = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
+  cursorY = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+  sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
+};
+img.ondblclick = (e) => {
+  const r = img.getBoundingClientRect();
+  cursorX = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
+  cursorY = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+  sendInput({ action: 'dblclick', xNorm: cursorX, yNorm: cursorY });
+};
+
+let lastTouch = null;
+pad.addEventListener('pointerdown', (e) => { lastTouch = { x: e.clientX, y: e.clientY, moved: false }; pad.setPointerCapture(e.pointerId); });
+pad.addEventListener('pointermove', (e) => {
+  if (!lastTouch) return;
+  const dx = e.clientX - lastTouch.x;
+  const dy = e.clientY - lastTouch.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) lastTouch.moved = true;
+  lastTouch.x = e.clientX;
+  lastTouch.y = e.clientY;
+  cursorX = Math.min(Math.max(cursorX + dx / 360, 0), 1);
+  cursorY = Math.min(Math.max(cursorY + dy / 220, 0), 1);
+  if (controlMode) sendInput({ action: 'move', xNorm: cursorX, yNorm: cursorY });
+});
+pad.addEventListener('pointerup', () => {
+  if (lastTouch && !lastTouch.moved) sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
+  lastTouch = null;
+});
+document.getElementById('btn-lclick').onclick = () => sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
+document.getElementById('btn-rclick').onclick = () => sendInput({ action: 'rclick', xNorm: cursorX, yNorm: cursorY });
+document.getElementById('btn-scroll').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: -240 });
+document.querySelectorAll('[data-key]').forEach((b) => {
+  b.onclick = () => sendInput({ action: 'key', key: b.getAttribute('data-key'), xNorm: cursorX, yNorm: cursorY });
+});
+document.getElementById('txt-form').onsubmit = (e) => {
+  e.preventDefault();
+  if (!txtIn.value) return;
+  sendInput({ action: 'text', text: txtIn.value, xNorm: cursorX, yNorm: cursorY });
+  txtIn.value = '';
+};
+
+window.addEventListener('message', (ev) => {
+  const d = ev.data;
+  if (!d || d.__anydoor !== 1) return;
+  if (d.type === 'session.open') {
+    post({ type: 'signal', payload: { kind: 'negotiate', caps: ['webrtc', 'persistent-stream'] } });
+    startStream();
+  } else if (d.type === 'signal') {
+    const p = d.payload || {};
+    if (p.kind === 'capabilities') {
+      transportLabel = p.recommendedTransport === 'webrtc-p2p' ? 'WebRTC P2P' : (p.tailscaleIp ? '常驻流 · Tailnet 可达' : '常驻低延迟流');
+      badge.textContent = transportLabel;
+    }
+  } else if (d.type === 'stream.data') {
+    const p = d.payload || {};
+    if (p.kind === 'frame' && p.dataBase64) {
+      img.src = 'data:' + (p.mime || 'image/jpeg') + ';base64,' + p.dataBase64;
+      img.style.display = 'block';
+      empty.style.display = 'none';
+      badge.textContent = `${transportLabel} · ${p.width || '?'}×${p.height || '?'} · ${p.elapsedMs || 0}ms`;
+    } else if (p.kind === 'error') {
+      badge.textContent = '提示：' + (p.msg || '');
+    }
+  } else if (d.type === 'close') {
+    badge.textContent = '已断开';
+  }
+});
+</script>
+</body>
+</html>
