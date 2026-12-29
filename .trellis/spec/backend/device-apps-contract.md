@@ -99,5 +99,24 @@
 | `screen-control-lite` | `worker` | `stream.duplex`, `desktop.capture`, `desktop.input` | 443 全网必通的轻量看屏与键鼠轻操控（默认只读） |
 | `remote-desktop-webrtc` | `worker` | `webrtc.signal`, `stream.duplex`, `desktop.capture`, `desktop.input` | 支持 `plugin.signal` WebRTC 协商 + Windows 常驻高速采集引擎 + 手机悬浮触控板 UI |
 
+---
+
+## Scenario: C# Agent (`AnyDoorAgent.exe`) Dual-Agent Parity & Pre-Deploy Gate (Phase 5)
+
+### 1. C# Runtime Parity (`agent/src/PluginRuntime.cs` + `AgentCore.cs`)
+- `AgentConfig.AppsDir` 默认落于 `<profileRoot>/apps`（与 `inbox`/`logs` 同级，多网模式天然隔离）。
+- `AgentCore` 版本升级为 `0.2.0`（`AssemblyInfo.cs` 同步 `0.2.0.0`，经 `agent/build.ps1` 输出无 BOM UTF-8 `agent/bin/agent-manifest.json` 供 `SelfUpdate.cs` 自动滚动升级 Windows 服务机）。
+- 上线握手 `hello.ok` 后立即异步上报 `apps.list`；断连/退出自动 `CloseAll()` 清理所有 Worker 子进程。
+- 全量对齐 `agent-node` 信令：`apps.refresh`、`app.install`、`app.setState`、`app.uninstall`、`app.run`（`LL_APP_*` + 独占 `LL_ARTIFACT_DIR` + `ReparsePoint` 符号链接拦截 + `X-File-Sha256` 上传）、`plugin.session.open`、`plugin.stream.data`、`plugin.signal`、`plugin.session.close`。
+- **零 NuGet 约束**：全部基于 .NET Framework 4.x 内置库；`JavaScriptSerializer` 反序列化数组同时兼容 `IList`（`ArrayList` / `object[]`），`MaxJsonLength` 提高至 8MB。
+
+### 2. Pre-Deploy Fleet Availability & First-Screen Verification Gate
+> 根因教训（2026-12-29 CloudCone 上线复盘）：禁止在「只跑完 `agent-node` 单测 + 看到 `/api/apps/catalog` 返回 200」后就宣布上线完成。
+
+- **上线前必须核对目标线上车队构成**：确认在线机器跑的是 C# `AnyDoorAgent.exe` 还是 `agent-node`，版本是否支持新协议；如涉及 Windows C# 机，必须同步构建并上传 `agent/bin/AnyDoorAgent.exe` + `agent/bin/agent-manifest.json` 触发自更新。
+- **前端首次进入零安装态体验**：`web/components/appsView.js` 在设备首次加载且 `installed === 0 && marketCount > 0` 时自动落焦到「工具市场」页签（不展示空白的 `已安装 (0)` 页），并在设备尚未上报插件能力时给出诚实的升级提示横幅。
+- **验证测试**：`tests/csharp-plugin-test.mjs` 真实拉起编译产物 `agent/bin/AnyDoorAgent.exe` 完成全链路 7 项端到端验证。
+
+
 
 

@@ -36,6 +36,7 @@ export function initAppsView({ api, getPreviewUrl, onSaveArtifact, onOpenPluginU
 const state = {
   deviceId: null,
   tab: 'installed', // 'installed' | 'market'
+  userPickedTab: false,
   data: null, // { apps, invalid, reportedAt, cached, online }
   catalog: null, // { items, isOwnDevice, pendingRequests }
   loading: false,
@@ -47,6 +48,7 @@ const state = {
 
 export function resetAppsView() {
   state.deviceId = null;
+  state.userPickedTab = false;
   state.data = null;
   state.catalog = null;
   state.busyIds.clear();
@@ -88,6 +90,12 @@ async function load(container, { silent = false, refresh = false } = {}) {
     state.deviceId = dev.deviceId;
     state.data = appsRes.data;
     if (catRes?.ok) state.catalog = catRes.data;
+    // 体验纠偏：切到新设备首次加载时，若已安装为 0 且工具市场有插件，自动打开「工具市场」页签，不给用户看空白页
+    if (!refresh && !state.userPickedTab) {
+      const installedCount = (appsRes.data?.apps || []).length;
+      const marketCount = (state.catalog?.items || []).length;
+      state.tab = installedCount === 0 && marketCount > 0 ? 'market' : 'installed';
+    }
     render(container);
     if (refresh && !silent && appsRes.data?.online) {
       toast(appsRes.data.refreshed ? COPY.appRefreshDone : COPY.appRefreshFallback, 'info');
@@ -621,6 +629,7 @@ function render(container) {
         state.tab,
         (next) => {
           state.tab = next;
+          state.userPickedTab = true;
           render(container);
         }
       )
@@ -638,6 +647,7 @@ function render(container) {
   const apps = data?.apps || [];
   const isOwn = !!state.catalog?.isOwnDevice;
   const pendingReqs = state.catalog?.pendingRequests || [];
+  const supportsApps = data?.reportedAt > 0 || data?.refreshed === true || apps.length > 0;
 
   // 本机待审批的安装申请横幅（设备主权）
   if (reqHost) {
@@ -683,9 +693,13 @@ function render(container) {
   if (state.tab === 'market') {
     const items = state.catalog?.items || [];
     meta.textContent = isOwn ? '本机模式 · 可直接安装' : '远端视角 · 需由目标设备本机确认安装';
-    hint.textContent = items.length
-      ? '每个设备独立决定是否安装插件；插件在设备独立沙箱中运行，不影响核心收发功能。'
-      : '工具市场暂无可用插件。';
+    if (online && !supportsApps) {
+      hint.textContent = '⚠️ 该设备当前运行旧版组件，尚未上报插件能力；待其自动更新或升级至新版 Agent（>= 0.2.0）后即可直接安装与运行。';
+    } else {
+      hint.textContent = items.length
+        ? '每个设备独立决定是否安装插件；插件在设备独立沙箱中运行，不影响核心收发功能。'
+        : '工具市场暂无可用插件。';
+    }
     for (const item of items) list.appendChild(marketCard(container, item, online, isOwn));
     if (runsWrap) runsWrap.classList.add('hidden');
     return;
@@ -699,7 +713,34 @@ function render(container) {
   if (data?.cached && !online && apps.length) {
     hint.textContent = '设备当前离线，显示的是它上次上报的清单；点运行会被拒绝。';
   } else if (!apps.length) {
-    hint.textContent = '这台设备还没有安装插件：切到「工具市场」挑选安装，或把自定义目录放进本机 apps 目录。';
+    hint.textContent = online && !supportsApps
+      ? '⚠️ 该设备当前运行旧版组件（尚未升级插件运行时），请先升级该设备 Agent 后再到「工具市场」安装插件。'
+      : '这台设备还没有安装插件：切到「工具市场」挑选安装，或把自定义目录放进本机 apps 目录。';
+    if ((state.catalog?.items || []).length > 0) {
+      list.appendChild(
+        el('div', { class: 'app-card' }, [
+          el('div', { class: 'app-card-head' }, [
+            el('span', { class: 'app-card-icon', text: '🏪' }),
+            el('div', { class: 'app-card-titles' }, [
+              el('div', { class: 'app-card-name', text: `工具市场有 ${state.catalog.items.length} 个官方插件可用` }),
+              el('div', { class: 'app-card-desc', text: '含一键截图、设备脉搏、远程终端、轻量看屏与高阶远程桌面，可按需安装到本机。' }),
+            ]),
+          ]),
+          el('div', { class: 'app-card-foot' }, [
+            el('button', {
+              class: 'btn btn-primary small',
+              type: 'button',
+              text: `去工具市场 (${state.catalog.items.length})`,
+              onclick: () => {
+                state.tab = 'market';
+                state.userPickedTab = true;
+                render(container);
+              },
+            }),
+          ]),
+        ])
+      );
+    }
   } else if (data?.invalid?.length) {
     hint.textContent = `${data.invalid.length} 个目录未能识别（${data.invalid.map((i) => `${i.dir}: ${i.reason}`).join('；')}）`;
   } else {
@@ -730,6 +771,7 @@ export async function renderAppsView() {
   if (state.deviceId !== dev.deviceId) {
     state.data = null;
     state.catalog = null;
+    state.userPickedTab = false;
     state.formOpen.clear();
     state.runs = [];
     await load(container);

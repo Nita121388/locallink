@@ -13,6 +13,8 @@ namespace AnyDoorAgent
         public string DeviceToken { get; set; }
         public List<string> PinnedCertSha256 { get; set; }
         public string InboxDir { get; set; }
+        /// <summary>设备小程序/插件目录（Phase 5 C# 双端一致：默认与 inbox 同级）。</summary>
+        public string AppsDir { get; set; }
         /// <summary>数据根目录（inbox/logs/cache 的上一级）。安装器写入；用户只需要关心这一个目录。</summary>
         public string DataDir { get; set; }
         /// <summary>不限目录：allowedRoots 里含 "*" 时为 true（个人自用，不逐个加白名单）。</summary>
@@ -143,9 +145,13 @@ namespace AnyDoorAgent
             string fallbackLogs = string.IsNullOrWhiteSpace(profileRoot)
                 ? Path.Combine(configDir, multi ? profileSeg : "", "logs")
                 : Path.Combine(profileRoot, "logs");
+            string fallbackApps = string.IsNullOrWhiteSpace(profileRoot)
+                ? Path.Combine(configDir, multi ? profileSeg : "", "apps")
+                : Path.Combine(profileRoot, "apps");
             cfg.DataDir = dataDirRaw;
             cfg.InboxDir = GetString(raw, "inboxDir", fallbackInbox);
             cfg.LogsDir = GetString(raw, "logsDir", fallbackLogs);
+            cfg.AppsDir = GetString(raw, "appsDir", fallbackApps);
             cfg.MaxConcurrentTransfers = GetInt(raw, "maxConcurrentTransfers", 3);
             cfg.AutoUpdate = GetBool(raw, "autoUpdate", true);
             cfg.UpdateManifestUrl = GetString(raw, "updateManifestUrl", "");

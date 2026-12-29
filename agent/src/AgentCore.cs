@@ -19,13 +19,14 @@ namespace AnyDoorAgent
 {
     public class AgentCore
     {
-        public const string AgentVersion = "0.1.0";
+        public const string AgentVersion = "0.2.0";
         private const int BufferSize = 65536; // 64KB，低于 .NET 85KB LOH 阈值
 
         private readonly AgentConfig _config;
         private volatile PathGuard _pathGuard;
         private readonly object _configLock = new object();
         private readonly AgentLogger _log;
+        private readonly PluginRuntime _plugins;
         private readonly DateTime _startedAtUtc = DateTime.UtcNow;
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeTransfers =
@@ -74,6 +75,7 @@ namespace AnyDoorAgent
             _log = log;
             _sharedIdentity = sharedIdentity;
             _pathGuard = new PathGuard(config.InboxDir, config.AllowedRoots, config.AllowAnyPath);
+            _plugins = new PluginRuntime(config.AppsDir, log, SendEventBestEffortAsync);
 
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             ServicePointManager.DefaultConnectionLimit = 16;
@@ -208,7 +210,7 @@ namespace AnyDoorAgent
         private static JavaScriptSerializer CreateSerializer()
         {
             var s = new JavaScriptSerializer();
-            s.MaxJsonLength = 4 * 1024 * 1024;
+            s.MaxJsonLength = 8 * 1024 * 1024;
             return s;
         }
 
@@ -251,6 +253,7 @@ namespace AnyDoorAgent
                 backoffSec = Math.Min(backoffSec * 2, 30);
             }
 
+            _plugins.CloseAll();
             try { await cleanupTask; } catch { }
         }
 
@@ -309,6 +312,7 @@ namespace AnyDoorAgent
                 }
                 finally
                 {
+                    _plugins.CloseAll();
                     connCts.Cancel();
                     _ws = null;
                 }
@@ -404,6 +408,19 @@ namespace AnyDoorAgent
                 {
                     _log.Warn("写入身份记失败（不影响本次运行，但重装后会丢身份）: " + _config.IdentityFile);
                 }
+                // 上线立即上报本机插件清单（与 agent-node 双端一致）
+                var reportTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await SendEventBestEffortAsync("apps.list", _plugins.GetPublicList());
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.Warn("上报小程序清单失败: " + ex.Message);
+                    }
+                });
+                if (reportTask == null) { }
                 return;
             }
 
@@ -505,6 +522,51 @@ namespace AnyDoorAgent
                 else if (type == "storage.clean")
                 {
                     okData = HandleStorageClean(data);
+                }
+                else if (type == "plugin.stream.data")
+                {
+                    _plugins.ForwardToWorker(GetStr(data, "sessionId", ""), "stream.data", data.ContainsKey("payload") ? data["payload"] : null);
+                    return;
+                }
+                else if (type == "plugin.signal")
+                {
+                    _plugins.ForwardToWorker(GetStr(data, "sessionId", ""), "signal", data.ContainsKey("payload") ? data["payload"] : null);
+                    return;
+                }
+                else if (type == "plugin.session.close")
+                {
+                    _plugins.CloseSession(GetStr(data, "sessionId", ""), GetStr(data, "reason", "server close"));
+                    return;
+                }
+                else if (type == "apps.refresh")
+                {
+                    okData = _plugins.GetPublicList();
+                }
+                else if (type == "app.setState")
+                {
+                    okData = _plugins.SetEnabled(GetStr(data, "pluginId", ""), GetBool(data, "enabled", false));
+                }
+                else if (type == "app.uninstall")
+                {
+                    okData = _plugins.Uninstall(GetStr(data, "pluginId", ""));
+                }
+                else if (type == "app.install")
+                {
+                    DispatchAsyncRpc(ws, id, ct, () => _plugins.InstallFromBundleAsync(
+                        GetStr(data, "pluginId", ""),
+                        GetStr(data, "expectedSha256", ""),
+                        GetStr(data, "bundleUrl", "")));
+                    return;
+                }
+                else if (type == "app.run")
+                {
+                    DispatchAsyncRpc(ws, id, ct, () => _plugins.RunAppAsync(data, _presence));
+                    return;
+                }
+                else if (type == "plugin.session.open")
+                {
+                    DispatchAsyncRpc(ws, id, ct, () => _plugins.OpenSessionAsync(data, _presence));
+                    return;
                 }
                 else if (type.StartsWith("exec.", StringComparison.Ordinal))
                 {
@@ -1383,6 +1445,66 @@ namespace AnyDoorAgent
                 catch (Exception sendEx)
                 {
                     _log.Warn("回传 exec 结果失败: " + sendEx.Message);
+                }
+            });
+        }
+
+        private void DispatchAsyncRpc(ClientWebSocket ws, string id, CancellationToken ct, Func<Task<Dictionary<string, object>>> work)
+        {
+            Task.Run(async () =>
+            {
+                var sw = Stopwatch.StartNew();
+                string errCode = null;
+                string errMsg = null;
+                Dictionary<string, object> okData = null;
+                try
+                {
+                    okData = await work();
+                }
+                catch (PathDeniedException pex)
+                {
+                    errCode = "E_DENY";
+                    errMsg = pex.Message;
+                }
+                catch (AgentCodedException cex)
+                {
+                    errCode = cex.Code;
+                    errMsg = cex.Message;
+                }
+                catch (FileNotFoundException fex)
+                {
+                    errCode = "E_NOFILE";
+                    errMsg = fex.Message;
+                }
+                catch (DirectoryNotFoundException dex)
+                {
+                    errCode = "E_NOFILE";
+                    errMsg = dex.Message;
+                }
+                catch (Exception ex)
+                {
+                    _log.Error("插件异步 RPC 异常: " + FormatExceptionChain(ex));
+                    errCode = "E_INTERNAL";
+                    errMsg = ex.Message;
+                }
+
+                sw.Stop();
+                try
+                {
+                    if (errCode != null)
+                    {
+                        await SendErrorAsync(ws, id, errCode, errMsg, ct);
+                    }
+                    else
+                    {
+                        if (okData == null) okData = new Dictionary<string, object>();
+                        okData["elapsedMs"] = sw.ElapsedMilliseconds;
+                        await SendEnvelopeAsync(ws, id, "ok", okData, ct);
+                    }
+                }
+                catch (Exception sendEx)
+                {
+                    _log.Warn("回传插件 RPC 结果失败: " + sendEx.Message);
                 }
             });
         }
