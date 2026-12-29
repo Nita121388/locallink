@@ -231,7 +231,7 @@ try {
   check('「关闭执行」对非管理员不渲染（隐藏）', offNonAdmin.hidden === true, JSON.stringify(offNonAdmin));
 
   const trustNonAdmin = await btnState('#trust-switch');
-  check('「执行信任开关」对非管理员（非访客）仍渲染', trustNonAdmin.hidden === false, JSON.stringify(trustNonAdmin));
+  check('「安全/全信任」对非管理员看别人设备时隐藏（仅本机可见）', trustNonAdmin.hidden === true, JSON.stringify(trustNonAdmin));
 
   // ---------- 场景 B：管理员看离线设备 ----------
   console.log('\n[场景 B] 管理员 · 选中 OFFLINE-PC（离线）');
@@ -262,7 +262,22 @@ try {
   check('「关闭执行」title 说明当前无需关闭', /不是「允许远程」/.test(offOnline.title), offOnline.title);
 
   const trustOnline = await btnState('#trust-switch');
-  check('仅收件时「执行信任开关」渲染但禁用', trustOnline.hidden === false && (await evaluate(`document.querySelectorAll('#trust-switch button')[0].disabled`)) === true, JSON.stringify(trustOnline));
+  check('管理员看他人设备时「安全/全信任」也隐藏（仅本机可见）', trustOnline.hidden === true, JSON.stringify(trustOnline));
+
+  // 设备名称点击复制验证（拦截 clipboard.writeText 断言复制内容）
+  const copiedName = await evaluate(`(async () => {
+    let captured = '';
+    const orig = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (t) => { captured = t; } },
+    });
+    document.getElementById('cur-device-name').click();
+    await new Promise((r) => setTimeout(r, 80));
+    if (orig) Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: orig } });
+    return captured;
+  })()`);
+  check('点击设备名称可复制当前设备名（ONLINE-PC）', copiedName === 'ONLINE-PC', JSON.stringify(copiedName));
 
   check('全程零 JS 异常', errors.length === 0, errors.join(' | '));
 } finally {

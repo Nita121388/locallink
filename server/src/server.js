@@ -3,9 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import express from 'express';
 import { loadConfig, SERVER_ROOT } from './config.js';
 import { readCaCert, readScript } from './caDistributor.js';
+import { streamRuntimeFile } from './runtimeDistributor.js';
+import { InstallDiagStore } from './diagStore.js';
+import { FeedbackStore } from './feedbackStore.js';
 import { AuditLogger } from './audit.js';
 import { AuthManager, parseCookies, sha256Hex, timingSafeEqualHex } from './auth.js';
 import { DeviceHub, normalizeIp } from './deviceHub.js';
@@ -62,6 +66,119 @@ export function createServerApp(configPathArg) {
   const grants = new GrantManager(config, auth, audit);
   // CLI/AI 凭证申请：任何设备可申请，人审批后自动签发绑定该设备的凭证
   const tokenRequests = new TokenRequestManager(config, auth, audit);
+  // 安装/连接失败诊断报告：目标机出错时自动回传，运维/AI 用 ad.mjs diags 远程拉取
+  const diagStore = new InstallDiagStore(config.storage.diagFile);
+  const diagRateWindow = new Map(); // ip -> number[] (LAN 匿名诊断上报限流：每分钟 10 次)
+  // 用户/CLI 手动提交的建议与反馈（支持图片/文件附件）
+  const feedbackStore = new FeedbackStore(config.storage.feedbackFile, config.storage.feedbackFilesDir);
+  const feedbackRateWindow = new Map(); // ip -> number[] (每 10 分钟最多 30 条)
+
+  const readDiagPayload = (req) =>
+    new Promise((resolve, reject) => {
+      if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+        return resolve({
+          source: req.body.source || req.query?.source || '',
+          hostname: req.body.hostname || req.query?.hostname || '',
+          platform: req.body.platform || req.query?.platform || '',
+          stage: req.body.stage || req.query?.stage || '',
+          reason: req.body.reason || req.query?.reason || '',
+          report: req.body.report != null ? String(req.body.report) : JSON.stringify(req.body, null, 2),
+        });
+      }
+      if (req.readableEnded) {
+        return resolve({
+          source: req.query?.source || '',
+          hostname: req.query?.hostname || '',
+          platform: req.query?.platform || '',
+          stage: req.query?.stage || '',
+          reason: req.query?.reason || '',
+          report: '',
+        });
+      }
+      const chunks = [];
+      let total = 0;
+      const MAX_RAW = 96 * 1024;
+      req.on('data', (c) => {
+        if (total < MAX_RAW) {
+          const take = c.subarray(0, MAX_RAW - total);
+          chunks.push(take);
+          total += take.length;
+        }
+      });
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed = null;
+        if (raw.trim().startsWith('{')) {
+          try { parsed = JSON.parse(raw); } catch {}
+        }
+        if (parsed && typeof parsed === 'object') {
+          resolve({
+            source: parsed.source || req.query?.source || '',
+            hostname: parsed.hostname || req.query?.hostname || '',
+            platform: parsed.platform || req.query?.platform || '',
+            stage: parsed.stage || req.query?.stage || '',
+            reason: parsed.reason || req.query?.reason || '',
+            report: parsed.report != null ? String(parsed.report) : raw,
+          });
+        } else {
+          resolve({
+            source: req.query?.source || req.headers['x-anydoor-source'] || '',
+            hostname: req.query?.hostname || req.headers['x-anydoor-host'] || '',
+            platform: req.query?.platform || req.headers['x-anydoor-platform'] || '',
+            stage: req.query?.stage || req.headers['x-anydoor-stage'] || '',
+            reason: req.query?.reason || req.headers['x-anydoor-reason'] || '',
+            report: raw,
+          });
+        }
+      });
+      req.on('error', reject);
+    });
+
+  const handleDiagUpload = async (req, res, defaults = {}) => {
+    try {
+      const payload = await readDiagPayload(req);
+      const reportText = String(payload.report || '').trim();
+      const reasonText = String(payload.reason || '').trim();
+      if (!reportText && !reasonText) {
+        return res.status(400).json({ ok: false, code: 'E_BAD_REQ', msg: '诊断内容不能为空' });
+      }
+      const remoteIp = normalizeIp(req.socket?.remoteAddress);
+      const rec = diagStore.save({
+        source: payload.source || defaults.source || 'unknown',
+        deviceId: defaults.deviceId || '',
+        label: defaults.label || '',
+        hostname: payload.hostname || '',
+        platform: payload.platform || defaults.platform || '',
+        stage: payload.stage || 'unknown',
+        reason: reasonText || reportText.split(/\r?\n/).find((l) => l.trim()) || '安装失败',
+        remoteIp,
+        report: reportText || reasonText,
+      });
+      audit.write({
+        action: 'install.diag_uploaded',
+        diagId: rec.id,
+        source: rec.source,
+        deviceId: rec.deviceId,
+        hostname: rec.hostname,
+        stage: rec.stage,
+        remoteIp,
+      });
+      broadcastSse('install.diag', {
+        id: rec.id,
+        ts: rec.ts,
+        source: rec.source,
+        deviceId: rec.deviceId,
+        label: rec.label,
+        hostname: rec.hostname,
+        stage: rec.stage,
+        reason: rec.reason,
+      });
+      noStore(res, 'application/json; charset=utf-8');
+      return res.json({ ok: true, id: rec.id, ts: rec.ts });
+    } catch (err) {
+      return res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '保存诊断报告失败' });
+    }
+  };
 
   /**
    * 设备视图（统一出口）：± 持久化的随机 Emoji 头像与友好名。
@@ -73,6 +190,8 @@ export function createServerApp(configPathArg) {
       ...d,
       avatar: entry.avatar || avatarFor(`device:${d.deviceId}`),
       name: d.label || nameFromSeed(`device:${d.deviceId}`),
+      // 本机脚本安全策略：默认 safe（拦截破坏性命令），仅本机自己可切到 trust（全信任）
+      execPolicy: entry.execPolicy === 'trust' ? 'trust' : 'safe',
     };
   };
   const deviceViewList = () => hub.listDevices().map(withAvatar);
@@ -1038,8 +1157,8 @@ export function createServerApp(configPathArg) {
     if (!sess) return res.status(410).type('text/html; charset=utf-8').send(pairExpiredHtml('安装链接已过期。'));
     const isWin = /win/i.test(sess.platform || '');
     const cmd = isWin
-      ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr ${config.publicBaseUrl}/pair/${token}/install.ps1 -UseB | iex"`
-      : `curl -fsSL ${config.publicBaseUrl}/pair/${token}/install.sh | sh`;
+      ? `curl.exe -fsSk ${config.publicBaseUrl}/pair/${token}/install.ps1 -o "$env:TEMP\\anydoor-install.ps1"; if (Test-Path "$env:TEMP\\anydoor-install.ps1") { powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\anydoor-install.ps1" }`
+      : `curl -fsSk ${config.publicBaseUrl}/pair/${token}/install.sh | sh`;
     noStore(res, 'text/html; charset=utf-8');
     res.send(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>接入 LocalLink</title>
 <style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#fbfbfa;margin:0;padding:32px;color:#1f1f1f}.card{max-width:640px;margin:0 auto;background:#fff;border:1px solid #ebebea;border-radius:14px;padding:26px}h1{font-size:19px;margin:0 0 6px}p{color:#5c5b57;font-size:13.5px;line-height:1.6}pre{background:#18181b;color:#e4e4e7;padding:12px 14px;border-radius:9px;overflow:auto;font-size:12.5px;white-space:pre-wrap;word-break:break-all}.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:#e6f6ec;color:#157a3f}</style></head>
@@ -1050,10 +1169,31 @@ export function createServerApp(configPathArg) {
 </div></body></html>`);
   };
 
+  // 运行时安装包下载（绑定一次性配对安装令牌，防公网被刷流量；未缓存返回 404 供脚本自动回退镜像）
+  const pairRuntimeHandler = (req, res) => {
+    const sess = pairing.getInstallToken(req.params.token);
+    if (!sess) return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '安装链接已过期或已被使用' });
+    return streamRuntimeFile(req, res, config, req.params.file);
+  };
+
+  const pairDiagHandler = (req, res) => {
+    const sess = pairing.getInstallToken(req.params.token);
+    if (!sess) return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '安装链接已过期或已被使用' });
+    return handleDiagUpload(req, res, {
+      source: 'pair',
+      deviceId: sess.deviceId,
+      label: sess.label || '',
+      platform: sess.platform || '',
+    });
+  };
+
   app.get('/pair/:token/install.sh', installShHandler);
   app.get('/pair/:token/install.ps1', installPs1Handler);
   app.get('/pair/:token/install.cmd', installCmdHandler);
   app.get('/pair/:token/bundle.json', bundleHandler);
+  app.get('/pair/:token/runtime/:file', pairRuntimeHandler);
+  app.head('/pair/:token/runtime/:file', pairRuntimeHandler);
+  app.post('/pair/:token/diag', pairDiagHandler);
 
   // ⑧ 已认证浏览器登记为手机（无 Agent 的纯 Web/PWA 设备）
   app.post('/api/devices/register-mobile', ownerGuard, (req, res) => {
@@ -2236,16 +2376,16 @@ export function createServerApp(configPathArg) {
     const scopes = (sess.scopes || []).join(',');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.send(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8" /><title>安装 LocalLink Skill</title>
+    res.send(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8" /><title>安装 AnyDoor Skill</title>
 <style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f4f6f9;margin:0;padding:32px;color:#1b2430}
 .card{max-width:720px;margin:0 auto;background:#fff;border:1px solid #dfe4ec;border-radius:14px;padding:26px}
 pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all}
 code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;font-size:13px}</style></head><body>
-<div class="card"><h1>安装 LocalLink Skill</h1>
+<div class="card"><h1>安装 AnyDoor Skill</h1>
 <p class="muted">Token <code>${escapeForHtml(sess.name)}</code> · scopes <code>${escapeForHtml(scopes)}</code> · 本链接 15 分钟内有效</p>
 <h3>Windows（PowerShell）</h3><pre>${escapeForHtml(one.psCommandLine)}</pre>
 <h3>macOS / Linux</h3><pre>${escapeForHtml(one.shCommandLine)}</pre>
-<p class="muted">安装后自检：<code>node ~/.agents/skills/locallink/scripts/ll.mjs doctor</code></p>
+<p class="muted">安装后自检：<code>node ~/.agents/skills/anydoor/scripts/ad.mjs doctor</code>（旧入口 <code>~/.agents/skills/anydoor/scripts/ll.mjs</code> 等价可用）</p>
 <p><a href="/skill-setup/${req.params.token}/package.zip">或下载离线 ZIP 包</a></p>
 </div></body></html>`);
   });
@@ -2357,6 +2497,269 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(script);
+  });
+
+  // 服务端本地缓存的运行时安装包（绑定 15 分钟一次性 setupToken，供缺 Node/缺 .NET 的目标机优先内网下载）
+  const setupRuntimeHandler = (req, res) => {
+    const sess = getValidSetupSession(req.params.setupToken);
+    if (!sess) return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '安装链接已失效，请在网页上重新生成' });
+    return streamRuntimeFile(req, res, config, req.params.file);
+  };
+  app.get('/setup/:setupToken/runtime/:file', setupRuntimeHandler);
+  app.head('/setup/:setupToken/runtime/:file', setupRuntimeHandler);
+
+  // 安装失败自动回传诊断报告（绑定一次性 setupToken）
+  app.post('/setup/:setupToken/diag', (req, res) => {
+    const sess = getValidSetupSession(req.params.setupToken);
+    if (!sess) return res.status(410).json({ ok: false, code: 'E_EXPIRED', msg: '安装链接已失效，请在网页上重新生成' });
+    recordSetupStep(req, sess, 'diag_uploaded');
+    return handleDiagUpload(req, res, {
+      source: 'setup',
+      deviceId: sess.deviceId,
+      label: sess.label || '',
+    });
+  });
+
+  // 离线 ZIP / CA 信任脚本的诊断上报（仅 LAN 模式允许，按 IP 限流 10 次/分钟；personal 模式关闭防匿名滥用）
+  app.post('/api/diag/report', (req, res) => {
+    if (isPersonal) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '个人模式需通过安装链接令牌上报诊断' });
+    }
+    const ip = normalizeIp(req.socket?.remoteAddress) || 'unknown';
+    const now = Date.now();
+    const recent = (diagRateWindow.get(ip) || []).filter((t) => now - t < 60_000);
+    if (recent.length >= 10) {
+      return res.status(429).json({ ok: false, code: 'E_LIMIT', msg: '诊断上报过于频繁，请 1 分钟后再试', retryAfterSec: 60 });
+    }
+    recent.push(now);
+    diagRateWindow.set(ip, recent);
+    return handleDiagUpload(req, res, { source: 'lan-report' });
+  });
+
+  // 远程查看已上传的安装/连接诊断报告（禁止匿名访客；支持 API Token / 已认证设备 / 主人）
+  app.get('/api/install-diags', auth.middleware('read'), (req, res) => {
+    if (req.auth?.guestId) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权查看安装诊断报告' });
+    }
+    const limit = Number(req.query?.limit || 20);
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, items: diagStore.list({ limit }) });
+  });
+
+  app.get('/api/install-diags/:id', auth.middleware('read'), (req, res) => {
+    if (req.auth?.guestId) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客无权查看安装诊断报告' });
+    }
+    const item = diagStore.get(req.params.id);
+    if (!item) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '未找到该诊断报告' });
+    }
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, diag: item });
+  });
+
+  // ========== 建议与反馈（Web 拖拽/粘贴图片与文件 + CLI 提交/查看/拉附件） ==========
+  const actorDisplayLabel = (authInfo) => {
+    if (!authInfo) return '';
+    if (authInfo.deviceId) {
+      const dev = (config.devices || []).find((d) => d.deviceId === authInfo.deviceId);
+      if (dev?.label) return dev.label;
+    }
+    if (authInfo.guestId) {
+      const g = auth.getGuest(authInfo.guestId);
+      return g?.name || authInfo.displayName || authInfo.guestId || '访客';
+    }
+    if (authInfo.isMaster) return '主人';
+    if (authInfo.tokenName) return `CLI:${authInfo.tokenName}`;
+    return authInfo.actor || '';
+  };
+
+  const canManageFeedback = (authInfo, fb) => {
+    if (!authInfo || !fb) return false;
+    if (isOwnerSession(authInfo)) return true;
+    if ((authInfo.scopes || []).includes('admin')) return true;
+    return Boolean(authInfo.actor && fb.actor && authInfo.actor === fb.actor);
+  };
+
+  app.post('/api/feedbacks', auth.middleware('read'), (req, res) => {
+    const ip = normalizeIp(req.socket?.remoteAddress) || 'unknown';
+    const now = Date.now();
+    const recent = (feedbackRateWindow.get(ip) || []).filter((t) => now - t < 10 * 60_000);
+    if (recent.length >= 30) {
+      return res.status(429).json({ ok: false, code: 'E_LIMIT', msg: '提交建议过于频繁，请稍后再试', retryAfterSec: 60 });
+    }
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const fb = feedbackStore.create({
+        category: body.category === undefined ? 'suggestion' : body.category,
+        title: body.title === undefined ? '' : body.title,
+        content: body.content === undefined ? '' : body.content,
+        source: body.source === 'cli' ? 'cli' : 'web',
+        actor: req.auth.actor || '',
+        actorLabel: actorDisplayLabel(req.auth),
+        deviceId: req.auth.deviceId || '',
+        remoteIp: ip,
+        expectAttachments: body.expectAttachments === true,
+      });
+      recent.push(now);
+      feedbackRateWindow.set(ip, recent);
+      audit.write({
+        action: 'feedback.created',
+        feedbackId: fb.id,
+        category: fb.category,
+        source: fb.source,
+        actor: req.auth.actor,
+        remoteIp: ip,
+      });
+      broadcastSse('feedback.created', {
+        id: fb.id,
+        ts: fb.ts,
+        category: fb.category,
+        title: fb.title,
+        actorLabel: fb.actorLabel,
+      });
+      noStore(res, 'application/json; charset=utf-8');
+      return res.status(201).json({ ok: true, feedback: fb });
+    } catch (err) {
+      return res.status(err.status || 500).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  app.post('/api/feedbacks/:id/attachments', auth.middleware('read'), async (req, res) => {
+    const existing = feedbackStore.get(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '未找到该条建议' });
+    }
+    if (!canManageFeedback(req.auth, existing)) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只能给本人提交的建议上传附件' });
+    }
+    let rawName = '';
+    const hdr = req.headers['x-filename'];
+    if (typeof hdr === 'string' && hdr.trim()) {
+      try { rawName = decodeURIComponent(hdr.trim()); } catch { rawName = hdr.trim(); }
+    } else if (typeof req.query?.filename === 'string') {
+      rawName = req.query.filename;
+    }
+    const mimeType = String(req.headers['x-content-type'] || req.headers['content-type'] || '');
+    // 若客户端直接传 Content-Type: application/json，全局 express.json 可能已消费流，这里兜底转回流
+    const bodyStream = req.readableEnded && req.body !== undefined
+      ? Readable.from([Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body, null, 2), 'utf8')])
+      : req;
+    try {
+      const { attachment, feedback } = await feedbackStore.addAttachmentFromStream(existing.id, {
+        rawName,
+        mimeType,
+        stream: bodyStream,
+      });
+      audit.write({
+        action: 'feedback.attachment_added',
+        feedbackId: existing.id,
+        attachmentId: attachment.id,
+        filename: attachment.filename,
+        size: attachment.size,
+        actor: req.auth.actor,
+      });
+      noStore(res, 'application/json; charset=utf-8');
+      return res.status(201).json({ ok: true, attachment, feedback });
+    } catch (err) {
+      return res.status(err.status || 500).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  app.get('/api/feedbacks', auth.middleware('read'), (req, res) => {
+    const limit = Number(req.query?.limit || 50);
+    const status = String(req.query?.status || '').trim();
+    const category = String(req.query?.category || '').trim();
+    // 访客仅查看自己提交的建议；设备/Token/主人可查看全部
+    const actorFilter = req.auth?.guestId ? req.auth.actor : '';
+    const items = feedbackStore.list({ limit, status, category, actor: actorFilter });
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, items });
+  });
+
+  app.get('/api/feedbacks/:id', auth.middleware('read'), (req, res) => {
+    const item = feedbackStore.get(req.params.id);
+    if (!item) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '未找到该条建议' });
+    }
+    if (req.auth?.guestId && item.actor !== req.auth.actor) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客只能查看自己提交的建议' });
+    }
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, feedback: item });
+  });
+
+  app.get('/api/feedbacks/:id/attachments/:attId', auth.middleware('read'), (req, res) => {
+    const resolved = feedbackStore.resolveAttachmentPath(req.params.id, req.params.attId);
+    if (!resolved) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '附件不存在或已被清理' });
+    }
+    const { feedback, attachment, filePath } = resolved;
+    if (req.auth?.guestId && feedback.actor !== req.auth.actor) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '无权访问他人建议的附件' });
+    }
+    const wantInline = req.query?.inline === '1' && attachment.safeInline;
+    const encoded = encodeURIComponent(attachment.filename);
+    res.setHeader('Content-Type', wantInline ? attachment.mimeType : 'application/octet-stream');
+    res.setHeader('Content-Length', String(attachment.size));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'");
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader(
+      'Content-Disposition',
+      `${wantInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encoded}`
+    );
+    const rs = fs.createReadStream(filePath);
+    rs.on('error', () => {
+      if (!res.headersSent) res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '读取附件失败' });
+      else res.destroy();
+    });
+    rs.pipe(res);
+  });
+
+  app.patch('/api/feedbacks/:id', auth.middleware('read'), (req, res) => {
+    const existing = feedbackStore.get(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '未找到该条建议' });
+    }
+    if (!canManageFeedback(req.auth, existing)) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '仅提交者或管理员可更新建议状态' });
+    }
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const updated = feedbackStore.update(existing.id, {
+        status: body.status,
+        replyNote: body.replyNote,
+      });
+      audit.write({
+        action: 'feedback.updated',
+        feedbackId: updated.id,
+        status: updated.status,
+        actor: req.auth.actor,
+      });
+      noStore(res, 'application/json; charset=utf-8');
+      res.json({ ok: true, feedback: updated });
+    } catch (err) {
+      return res.status(err.status || 500).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+    }
+  });
+
+  app.delete('/api/feedbacks/:id', auth.middleware('read'), (req, res) => {
+    const existing = feedbackStore.get(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '未找到该条建议' });
+    }
+    if (!canManageFeedback(req.auth, existing)) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '仅提交者或管理员可删除建议' });
+    }
+    feedbackStore.remove(existing.id);
+    audit.write({
+      action: 'feedback.deleted',
+      feedbackId: existing.id,
+      actor: req.auth.actor,
+    });
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, id: existing.id });
   });
 
   // ========== 被控端自更新（2026-12-09）==========
@@ -2607,6 +3010,26 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
           presence === 'offline'
             ? '设备离线，无法执行命令（可先发文本/文件，等它上线）'
             : '该机器当前为「仅收件」模式：请在它自己的网页上打开「允许远程执行」，或稍等自动回退后再试',
+      });
+    }
+
+    // 铁律 3 延伸：目标设备本机脚本安全策略（safe / trust），对 Web / CLI / AI 统一强制生效
+    // safe（默认）：拦截高危破坏性命令；trust（全信任）：放行全部脚本，仅目标机本机自己能开启
+    const execPolicy = targetEntry?.execPolicy === 'trust' ? 'trust' : 'safe';
+    const DESTRUCTIVE_EXEC_RE =
+      /(^|[\s;&|(`])(rm|del|erase|format|shutdown|reboot|kill|taskkill|mkfs|dd|diskpart|bcdedit|reg\s+(add|delete)|remove-item|stop-computer|restart-computer|rd\s+\/s|rmdir\s+\/s)\b/i;
+    if (execPolicy !== 'trust' && DESTRUCTIVE_EXEC_RE.test(script)) {
+      audit.write({
+        action: 'exec.blocked',
+        actor: req.auth.actor,
+        deviceId,
+        reason: 'E_EXEC_POLICY_SAFE',
+        execPolicy,
+      });
+      return res.status(403).json({
+        ok: false,
+        code: 'E_DENY',
+        msg: '目标设备当前为「🛡️ 安全模式」，已拦截高危破坏性命令；如需执行，请在该设备本机网页上切到「⚡ 全信任」',
       });
     }
 
@@ -3068,6 +3491,53 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       const status = err.code === 'E_OFFLINE' ? 503 : err.code === 'E_DENY' ? 403 : 400;
       res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
     }
+  });
+
+  // 本机脚本执行安全策略（铁律 3 延伸）：
+  //   safe  = 🛡️ 安全（默认：放行常规脚本，服务端拦截删除/关机/杀进程等破坏性命令）
+  //   trust = ⚡ 全信任（本机明确放行全部脚本；仅本机自己可开，管理员最多只能替别人降级回 safe）
+  app.post('/api/devices/:deviceId/exec-policy', auth.middleware('read'), (req, res) => {
+    const { deviceId } = req.params;
+    if (!assertDeviceAccess(req, res, deviceId)) return;
+    const isOwnDevice = isOwnDeviceAuth(req.auth, deviceId);
+    const isAdmin = (req.auth.scopes || []).includes('admin');
+    const policy = String(req.body?.policy || '').trim();
+    if (!['safe', 'trust'].includes(policy)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'E_BAD_REQ',
+        msg: `policy 只能是 safe 或 trust（收到「${policy.slice(0, 30)}」）`,
+      });
+    }
+    if (!isOwnDevice && !isAdmin) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有本机可以设置脚本执行安全模式' });
+    }
+    if (policy === 'trust' && !isOwnDevice) {
+      return res.status(403).json({
+        ok: false,
+        code: 'E_DENY',
+        msg: '「⚡ 全信任」只能在这台机器本机上自己开启（管理员只能降级回安全模式）',
+      });
+    }
+    const entry = (config.devices || []).find((d) => d.deviceId === deviceId);
+    if (!entry) {
+      return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '设备不存在' });
+    }
+    entry.execPolicy = policy;
+    try {
+      auth._persistConfig();
+    } catch (err) {
+      return res.status(500).json({ ok: false, code: 'E_INTERNAL', msg: '保存脚本安全策略失败' });
+    }
+    audit.write({
+      action: 'device.exec_policy',
+      actor: req.auth.actor,
+      deviceId,
+      policy,
+    });
+    broadcastSse('device.execPolicy', { deviceId, execPolicy: policy });
+    noStore(res, 'application/json; charset=utf-8');
+    res.json({ ok: true, deviceId, execPolicy: policy });
   });
 
   app.get('/api/devices/:deviceId/files', auth.middleware('read'), async (req, res) => {

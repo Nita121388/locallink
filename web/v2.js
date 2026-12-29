@@ -106,7 +106,7 @@ async function copyToClipboard(text) {
 export function agentJoinCommand(kind, { label } = {}) {
   const base = String(location.origin || '').replace(/\/+$/, '');
   const name = String(label || '').trim().replace(/"/g, '');
-  const cli = '~/.agents/skills/locallink/scripts/ll.mjs';
+  const cli = '~/.agents/skills/anydoor/scripts/ad.mjs';
   if (kind === 'status') return `node ${cli} pair status --wait`;
   return `node ${cli} pair request --server ${base}${name ? ` --label "${name}"` : ''} --wait`;
 }

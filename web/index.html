@@ -27,6 +27,7 @@
       <button id="v2-approval-bell" class="btn-icon-text hidden" title="待审批的新设备"><span class="btn-ico">🔔</span><span class="btn-label">审批</span><span id="v2-approval-badge" class="red-badge hidden">0</span></button>
       <!-- v2-personal:end -->
       <button id="btn-toggle-guide" class="btn-icon-text hidden" title="AI / CLI 工具（申请凭证或审批）">🤖 AI / CLI 工具</button>
+      <button id="btn-feedback" class="btn-icon-text" type="button" title="提建议与反馈（支持拖拽或粘贴图片/文件）" aria-label="提建议与反馈"><span class="btn-ico">💡</span><span class="btn-label">提建议</span></button>
       <div id="version-badge" class="ver-badge"></div>
       <div class="settings-wrap">
         <button id="btn-settings" class="btn-icon-text" title="设置与信息" aria-label="设置与信息">⚙️</button>
@@ -63,6 +64,10 @@
             <button id="btn-ca-trust" class="settings-item" type="button">
               <span class="settings-item-title">🔐 让本机信任证书</span>
               <span class="settings-item-sub">浏览器报警告时用 · 可整段复制交给 AI</span>
+            </button>
+            <button id="btn-feedback-menu" class="settings-item" type="button">
+              <span class="settings-item-title">💡 提建议与反馈</span>
+              <span class="settings-item-sub">支持拖拽或粘贴截图与文件 · CLI 同源查看</span>
             </button>
             <button id="btn-remove-self" class="settings-item hidden" type="button">🧹 移除本机组件</button>
             <button id="btn-device-storage-menu" class="settings-item hidden" type="button">
@@ -173,7 +178,7 @@
             <span id="cur-device-avatar" class="avatar lg"></span>
             <div class="main-title-wrap">
               <div class="main-title-row">
-                <span id="cur-device-name" class="main-title">—</span>
+                <span id="cur-device-name" class="main-title copyable-title" role="button" tabindex="0" title="点击复制设备名称" aria-label="点击复制设备名称">—</span>
                 <span id="badge-local" class="tag tag-self hidden">本机</span>
                 <span id="cur-device-badge" class="tag tag-offline">离线</span>
                 <span id="cur-presence-badge" class="tag tag-safe">可收发</span>
@@ -188,7 +193,7 @@
             <!-- 设备授权胶囊：无授权(申请按钮) / 待审批 / 已授权（设计 2026-12-08-设备授权-grant.md §8.1） -->
             <div id="grant-capsule" class="grant-capsule hidden"></div>
             <div id="view-switch"></div>
-            <div id="trust-switch" class="hidden" title="全信任：在这台设备上执行命令不再确认（仅影响你这边，不会越过对方的接单状态）"></div>
+            <div id="trust-switch" class="hidden" title="本机脚本安全模式（仅本机可设置）：安全=拦截破坏性命令，全信任=放行全部脚本"></div>
             <div id="presence-switch" class="hidden"></div>
             <button id="btn-presence-off" class="btn btn-secondary small hidden" title="替它切回「可收发」（安全阀，不能替对方开启执行）">关闭执行</button>
             <button id="btn-remove-device" class="btn btn-danger small hidden">移除设备</button>
@@ -764,6 +769,20 @@
     <div class="modal-foot">
       <button id="btn-grant-rej-cancel" class="btn btn-secondary small" type="button">取消</button>
       <button id="btn-grant-rej-ok" class="btn btn-danger-solid small" type="button">拒绝</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 12：提建议与反馈（支持拖拽与粘贴图片/文件，内容由 web/feedback.js 动态构建） -->
+<div id="feedback-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
+  <div class="modal modal-card fb-modal">
+    <div class="modal-head">
+      <span id="feedback-title" class="modal-title">💡 提建议与反馈</span>
+      <button id="btn-feedback-x" class="btn btn-ghost small" type="button" aria-label="关闭" data-fb-close="1">✕</button>
+    </div>
+    <div id="feedback-body" class="modal-body"></div>
+    <div class="modal-foot">
+      <button id="btn-feedback-close" class="btn btn-secondary small" type="button" data-fb-close="1">关闭</button>
     </div>
   </div>
 </div>

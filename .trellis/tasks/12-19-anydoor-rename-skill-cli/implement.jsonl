@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "server/src/skillPackager.js 与 pairPackager.js 属后端层，改动需符合后端质量规范"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "CLI E_NOCONFIG 回落链与安装脚本迁移段的错误处理"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "skills/anydoor 目录改名涉及结构约定"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "web/v2.js 引导文案改动属前端层"}

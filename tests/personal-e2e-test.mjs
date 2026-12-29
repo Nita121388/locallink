@@ -263,7 +263,7 @@ async function main() {
     assert.equal(sh.status, 200);
     assert.ok(sh.body.toString('utf8').includes(certFingerprint), 'install.sh 必须内嵌证书指纹校验');
     assert.ok(/npm install/.test(sh.body.toString('utf8')), 'install.sh 应安装 agent-node 依赖');
-    assert.ok(/skills\/locallink/.test(sh.body.toString('utf8')), 'install.sh 应同时安装 Skill');
+    assert.ok(/skills\/anydoor/.test(sh.body.toString('utf8')), 'install.sh 应同时安装 Skill（anydoor）');
     const ps1 = await preq('GET', `/pair/${token}/install.ps1`);
     assert.equal(ps1.status, 200);
     assert.ok(!/EncodedCommand/i.test(ps1.body.toString('utf8')), 'install.ps1 禁止 EncodedCommand');
@@ -271,7 +271,7 @@ async function main() {
     assert.equal(bundle.status, 200);
     const bundleJson = bundle.json || {};
     assert.ok(bundleJson.files?.some((f) => f.path === 'agent-node/src/index.js'), 'bundle 应包含 agent-node 源码');
-    assert.ok(bundleJson.files?.some((f) => f.path === 'skills/locallink/scripts/ll.mjs'), 'bundle 应包含 Skill CLI');
+    assert.ok(bundleJson.files?.some((f) => f.path === 'skills/anydoor/scripts/ad.mjs'), 'bundle 应包含 Skill CLI');
     assert.equal(bundleJson.agentConfig?.deviceId, newDeviceId);
     assert.equal(bundleJson.certSha256, certFingerprint);
   }
@@ -586,7 +586,7 @@ async function main() {
     const workPort = work.httpsServer.address().port;
     work.config.publicBaseUrl = `https://127.0.0.1:${workPort}`;
 
-    const ll = path.join(projectRoot, 'skills', 'locallink', 'scripts', 'll.mjs');
+    const ll = path.join(projectRoot, 'skills', 'anydoor', 'scripts', 'ad.mjs');
     const llCfg = path.join(tmpDir, 'll-config.json');
     const cacheDir = path.join(tmpDir, 'll-cache');
     fs.writeFileSync(

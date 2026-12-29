@@ -27,8 +27,23 @@ need_cmd() { have_cmd "$1" || die "缺少命令：$1${2:+（$2）}"; }
 node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
 
 require_node() {
-  need_cmd node "请先安装 Node.js 22 或更新版本：https://nodejs.org"
+  # 优先检测系统 node；若缺失或版本偏低，自动探测已安装的私有运行时（~/.anydoor/runtime/node 或 ~/.locallink/runtime/node）
   local major; major="$(node_major)"
+  if ! have_cmd node || [[ "${major:-0}" -lt 22 ]]; then
+    local cand
+    for cand in "${HOME}/.anydoor/runtime/node/bin" "${HOME}/.locallink/runtime/node/bin"; do
+      if [[ -x "${cand}/node" ]]; then
+        local pm; pm="$("${cand}/node" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+        if [[ "${pm:-0}" -ge 22 ]]; then
+          export PATH="${cand}:${PATH}"
+          ok "Node.js $(node -v)（私有运行时：${cand}/node）"
+          return 0
+        fi
+      fi
+    done
+  fi
+  need_cmd node "请先安装 Node.js 22 或更新版本：https://nodejs.org（或使用网页一键安装自动拉取私有运行时）"
+  major="$(node_major)"
   if [[ "${major:-0}" -lt 22 ]]; then
     die "Node.js 版本过低（当前 v$(node -v 2>/dev/null | tr -d v)），本项目要求 >= 22"
   fi

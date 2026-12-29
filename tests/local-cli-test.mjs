@@ -19,7 +19,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.resolve(__dirname, '..', 'skills', 'locallink', 'scripts', 'll.mjs');
+const CLI = path.resolve(__dirname, '..', 'skills', 'anydoor', 'scripts', 'ad.mjs');
 
 let pass = 0;
 let fail = 0;

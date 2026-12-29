@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SERVER_ROOT } from './config.js';
+import { buildPsBootPinStatements, buildPsDotNetPrecheckBlock, buildPsTlsHelpersBlock } from './installerCommon.js';
+import { getRuntimePackages } from './runtimeDistributor.js';
 
 // 纯 Node 零依赖无压缩 ZIP 打包器（Standard Store method 0，100% 兼容 Windows 原生资源管理器）
 const CRC_TABLE = (() => {
@@ -281,8 +283,17 @@ export function buildOnlineInstallPs1({
 
   const agentExeUrl = `${config.publicBaseUrl}/setup/${setupToken}/agent.exe`;
   const healthUrl = `${config.publicBaseUrl}/api/health`;
+  const runtimeBaseUrl = `${config.publicBaseUrl}/setup/${setupToken}/runtime`;
+  const diagUploadUrl = `${config.publicBaseUrl}/setup/${setupToken}/diag`;
+  const packages = getRuntimePackages(config);
   const cfgB64 = Buffer.from(JSON.stringify(agentConfig, null, 2) + '\n', 'utf8').toString('base64');
   const safeLabel = String(label || 'Lab-PC').replace(/[`"$]/g, '');
+  const tlsHelpers = buildPsTlsHelpersBlock();
+  const dotnetPrecheck = buildPsDotNetPrecheckBlock({
+    runtimeBaseUrlExpr: '$RuntimeBaseUrl',
+    expectedFpExpr: '$ExpectedFp',
+    dotnetFilename: packages.dotnet48.filename,
+  });
 
   const script = `# LocalLink 网页在线一键安装脚本（设备: ${safeLabel}）
 # 安装目录默认 ${normalizedBase}；任何机器上想换目录：
@@ -347,13 +358,27 @@ function Export-Diagnostic([string]$logsDir, [string]$reason) {
     if (Test-Path $logsDir) {
         try { [IO.File]::WriteAllText((Join-Path $logsDir "install-last-diag.txt"), $report, (New-Object System.Text.UTF8Encoding($false))) } catch {}
     }
+    $uploadedId = $null
+    if (Get-Command Invoke-AnyDoorUploadDiag -ErrorAction SilentlyContinue) {
+        $uploadedId = Invoke-AnyDoorUploadDiag -DiagUrl "${diagUploadUrl}" -DiagFile $diagPath -ExpectedFp "${certSha256}" -Source "setup-win" -Stage "install" -Reason $reason
+    }
+    if ($uploadedId) {
+        Write-Host ""
+        Write-Host "=================================================" -ForegroundColor Green
+        Write-Host "  已自动上传诊断报告到服务端（无需手动拷贝）！" -ForegroundColor Green
+        Write-Host "  诊断编号: $uploadedId" -ForegroundColor Green
+        Write-Host "  排查命令: ad.mjs diags $uploadedId" -ForegroundColor Green
+        Write-Host "=================================================" -ForegroundColor Green
+    }
     try {
         $report | clip.exe
         Write-Host ""
         Write-Host "=================================================" -ForegroundColor Yellow
-        Write-Host "  已自动将完整诊断日志复制到剪贴板！" -ForegroundColor Yellow
+        Write-Host "  已将完整诊断日志复制到剪贴板！" -ForegroundColor Yellow
         Write-Host "  日志文件: $diagPath" -ForegroundColor Yellow
-        Write-Host "  请直接按 Ctrl+V 粘贴发给 Agent 排查。" -ForegroundColor Yellow
+        if (-not $uploadedId) {
+            Write-Host "  （未能自动上传到服务端，请按 Ctrl+V 粘贴发给 Agent 排查）" -ForegroundColor Yellow
+        }
         Write-Host "=================================================" -ForegroundColor Yellow
     } catch {
         Write-Host "诊断报告已保存至: $diagPath" -ForegroundColor Yellow
@@ -375,11 +400,14 @@ if ($BaseDir -notmatch '^[A-Za-z]:\\\\') {
 }
 $logsDir = Join-Path $BaseDir "logs"
 
+${tlsHelpers}
+
 try {
     $ServiceName = "AnyDoorAgent"
     $ExpectedFp = "${certSha256}"
     $AgentUrl = "${agentExeUrl}"
     $HealthUrl = "${healthUrl}"
+    $RuntimeBaseUrl = "${runtimeBaseUrl}"
     $ConfigB64 = "${cfgB64}"
 
     $agentDir   = Join-Path $BaseDir "agent"        # 只放程序 + 配置（极简，用户不需要碰）
@@ -397,6 +425,8 @@ try {
     Write-Host "  LocalLink 网页直装（设备: ${safeLabel}）" -ForegroundColor Cyan
     Write-Host "  安装目录: $BaseDir" -ForegroundColor Cyan
     Write-Host "=========================================" -ForegroundColor Cyan
+
+${dotnetPrecheck}
 
     Write-Diag "[1/6] 准备目录（程序 $BaseDir，数据 $DataRoot）..." "White"
     New-Item -ItemType Directory -Force -Path $agentDir, $inboxDir, $scriptsDir, $logsDir, $cacheDir | Out-Null
@@ -435,34 +465,27 @@ try {
     Start-Sleep -Seconds 1
 
     Write-Diag "[3/6] 检测中心服务器连通性并拉取 AnyDoorAgent.exe..." "White"
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    [Net.ServicePointManager]::ServerCertificateValidationCallback = {
-        param($s, $cert, $chain, $errs)
-        if ($errs -eq [Net.Security.SslPolicyErrors]::None) { return $true }
-        if ($null -eq $cert) { return $false }
-        $sha = [Security.Cryptography.SHA256]::Create()
-        $actual = ($sha.ComputeHash($cert.GetRawCertData()) | ForEach-Object { $_.ToString("x2") }) -join ""
-        return $actual -eq $ExpectedFp
-    }
-
-    $wc = New-Object Net.WebClient
-    $healthRaw = $wc.DownloadString($HealthUrl)
+    $healthRaw = Invoke-AnyDoorPinnedText -Url $HealthUrl -ExpectedFp $ExpectedFp -TimeoutSec 30
     Write-Diag "  中心服务器连通正常: $healthRaw" "DarkGray"
 
     $dstExe = Join-Path $agentDir "AnyDoorAgent.exe"
     $dstCfg = Join-Path $agentDir "config.json"
+    $dlStatus = 0
     try {
-        $wc.DownloadFile($AgentUrl, $dstExe)
+        $dlStatus = Invoke-AnyDoorPinnedDownload -Url $AgentUrl -OutFile $dstExe -ExpectedFp $ExpectedFp -TimeoutSec 120
     } catch {
-        $code = 0
-        try { $ex = $_.Exception; if (-not $ex.Response -and $ex.InnerException) { $ex = $ex.InnerException }; if ($ex.Response) { $code = [int]$ex.Response.StatusCode } } catch {}
-        if ($code -eq 404) {
+        Write-Diag "  下载 agent.exe 失败: $($_.Exception.Message)" "Red"
+        Export-Diagnostic $logsDir ("agent.exe 下载失败: " + $_.Exception.Message)
+        Pause-Exit 1
+    }
+    if ($dlStatus -ne 200) {
+        if ($dlStatus -eq 404) {
             Write-Diag "  服务器上找不到 agent 安装包（agent.exe 404）" "Red"
             Write-Diag "  这不是本机网络问题：服务器的 agent/bin/AnyDoorAgent.exe 缺失，需在服务器上放好后再试" "Yellow"
         } else {
-            Write-Diag "  下载 agent.exe 失败（HTTP $code）: $($_.Exception.Message)" "Red"
+            Write-Diag "  下载 agent.exe 失败（HTTP $dlStatus）" "Red"
         }
-        Export-Diagnostic $logsDir "agent.exe 下载失败（HTTP $code）"
+        Export-Diagnostic $logsDir "agent.exe 下载失败（HTTP $dlStatus）"
         Pause-Exit 1
     }
     $exeLen = (Get-Item $dstExe).Length
@@ -594,8 +617,7 @@ function buildBootstrapStatements({ certSha256, ps1Url, publicBaseUrl, pickDir =
     `$tmp=Join-Path $env:TEMP ('locallink-setup-'+(Get-Random)+'.ps1')`,
     `try {`,
     `Write-Host '[1/2] Connecting to ${publicBaseUrl} ...' -ForegroundColor Cyan`,
-    `[Net.ServicePointManager]::SecurityProtocol=3072`,
-    `[Net.ServicePointManager]::ServerCertificateValidationCallback={param($s,$c,$ch,$e) if($e -eq 0){return $true}; if($null -eq $c){return $false}; $sha=[Security.Cryptography.SHA256]::Create(); $h=($sha.ComputeHash($c.GetRawCertData())|ForEach-Object{$_.ToString('x2')})-join''; return $h -eq $fp}`,
+    ...buildPsBootPinStatements(),
     ...pickStatements,
     `(New-Object Net.WebClient).DownloadFile($url,$tmp)`,
     `Write-Host '[2/2] Running installer (UAC may prompt)...' -ForegroundColor Cyan`,

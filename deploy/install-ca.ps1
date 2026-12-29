@@ -439,6 +439,23 @@ function Emit-Handoff([int]$code, [string]$reason) {
         $written = $false
     }
 
+    # 内网便捷上报：若已提供 BaseUrl 且非 -Check 只读模式，尝试把交接包自动回传到服务端
+    $uploadedId = $null
+    if ($written -and $d.BaseUrl -and ($d.BaseUrl -match '^https?://') -and (-not $Check)) {
+        try {
+            $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+            if ($curlCmd) {
+                $qs = "source=ca-win&hostname=" + [Uri]::EscapeDataString($env:COMPUTERNAME) + "&platform=windows&stage=ca&reason=" + [Uri]::EscapeDataString($reason.Substring(0, [Math]::Min(200, $reason.Length)))
+                $diagUrl = ($d.BaseUrl.TrimEnd('/')) + "/api/diag/report?" + $qs
+                $respText = (& curl.exe --silent --show-error --insecure --ssl-no-revoke --max-time 8 -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary ('@' + $ReportPath) $diagUrl 2>$null | Out-String).Trim()
+                if ($respText) {
+                    $j = $respText | ConvertFrom-Json
+                    if ($j -and $j.ok -and $j.id) { $uploadedId = [string]$j.id }
+                }
+            }
+        } catch { }
+    }
+
     $copied = $false
     $copyHow = ""
     try {
@@ -463,6 +480,9 @@ function Emit-Handoff([int]$code, [string]$reason) {
     Write-Host $report
     Write-Host ""
     Write-Host "=========================================" -ForegroundColor Yellow
+    if ($uploadedId) {
+        Write-Host ("已自动上传交接包到服务端（编号: " + $uploadedId + "，可用 ad.mjs diags " + $uploadedId + " 查看）。") -ForegroundColor Green
+    }
     if ($copied) {
         Write-Host ("已把上面的交接包复制到剪贴板（" + $copyHow + "）。") -ForegroundColor Yellow
         Write-Host "请直接 Ctrl+V 粘贴给 AI，并说明「帮我在这台机器上装好内部 CA」。" -ForegroundColor Yellow

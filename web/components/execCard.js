@@ -6,6 +6,7 @@
  * 动作：复制命令、复制输出、重跑（执行中禁用）、折叠切换。
  */
 import { COPY, copyText, el, escapeHtml, fmtTime, toast } from './ui.js';
+import { describeExecPerspective } from '../perspective.js';
 
 // 敏感输出打码（G6：命令输出里常见 token/密码/密钥，默认不可见）
 const SENSITIVE_LINE = /(token|passw|secret|api[_-]?key)/i;
@@ -14,15 +15,9 @@ const maskLine = (line) => {
   return m ? `${m[1]} ***` : '***（敏感内容已隐藏）';
 };
 
-/** 输出区署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
-function actorLabel(msg) {
-  if (msg.direction === 'outbound') return '我';
-  if (msg.sender?.name) return msg.sender.name;
-  const actor = String(msg.actor || '');
-  if (!actor || actor === 'system') return '系统';
-  if (actor.startsWith('device:')) return '对方';
-  if (actor.startsWith('guest:')) return '访客';
-  return actor;
+/** 输出区署名：严格按当前观看者身份区分「我」与外部发起人（绝不再把他人/CLI 标成我） */
+function actorLabel(msg, sender = null, perspectiveCtx = null) {
+  return describeExecPerspective(msg, sender, perspectiveCtx || {}).footActor;
 }
 
 function statusOf(msg) {
@@ -42,7 +37,7 @@ function firstLine(script, max = 96) {
   return line.length > max ? `${line.slice(0, max)}…` : line;
 }
 
-export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {}) {
+export function renderExecCard(msg, { onRerun, onDelete, compact = false, sender = null, perspectiveCtx = null } = {}) {
   const d = msg.data || {};
   const status = statusOf(msg);
   const exit = d.exitCode;
@@ -155,7 +150,7 @@ export function renderExecCard(msg, { onRerun, onDelete, compact = false } = {})
   if (!d.stdout && !d.stderr && !d.errorMsg && status.cls !== 'running') {
     body.appendChild(el('div', { class: 'muted small-text', text: '（无输出）' }));
   }
-  body.appendChild(el('div', { class: 'exec-foot muted small-text', text: `${fmtTime(msg.ts)} · ${actorLabel(msg)}` }));
+  body.appendChild(el('div', { class: 'exec-foot muted small-text', text: `${fmtTime(msg.ts)} · ${actorLabel(msg, sender, perspectiveCtx)}` }));
   card.appendChild(body);
 
   toggle.onclick = (ev) => {

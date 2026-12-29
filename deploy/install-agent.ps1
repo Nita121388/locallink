@@ -61,13 +61,45 @@ function Export-Diagnostic([string]$logsDir, [string]$reason) {
     if (Test-Path $logsDir) {
         try { [IO.File]::WriteAllText((Join-Path $logsDir "install-last-diag.txt"), $report, (New-Object System.Text.UTF8Encoding($false))) } catch {}
     }
+    # 离线包场景：若能从 config.json 读到服务端地址且内网可达，顺手自动回传诊断报告（失败不影响原错误）
+    $uploadedId = $null
+    try {
+        $cfgProbe = Join-Path $PSScriptRoot "config.json"
+        if (-not (Test-Path $cfgProbe)) { $cfgProbe = Join-Path $BaseDir "agent\config.json" }
+        if (Test-Path $cfgProbe) {
+            $cObj = (Get-Content -Path $cfgProbe -Raw -Encoding UTF8) | ConvertFrom-Json
+            $wss = if ($cObj.serverWssUrl) { [string]$cObj.serverWssUrl } elseif ($cObj.baseUrl) { [string]$cObj.baseUrl } else { "" }
+            if ($wss) {
+                $baseHttp = ($wss -replace '^wss://','https://' -replace '^ws://','http://' -replace '/agent/?$','').TrimEnd('/')
+                $qs = "source=offline-win&hostname=" + [Uri]::EscapeDataString($env:COMPUTERNAME) + "&platform=windows&stage=install&reason=" + [Uri]::EscapeDataString($reason.Substring(0, [Math]::Min(200, $reason.Length)))
+                $diagUrl = "$baseHttp/api/diag/report?$qs"
+                $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+                if ($curlCmd) {
+                    $respText = (& curl.exe --silent --show-error --insecure --ssl-no-revoke --max-time 10 -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary ('@' + $diagPath) $diagUrl 2>$null | Out-String).Trim()
+                    if ($respText) {
+                        $j = $respText | ConvertFrom-Json
+                        if ($j -and $j.ok -and $j.id) { $uploadedId = [string]$j.id }
+                    }
+                }
+            }
+        }
+    } catch {}
+    if ($uploadedId) {
+        Write-Host ""
+        Write-Host "-----------------------------------------" -ForegroundColor Green
+        Write-Host "已自动上传诊断报告到服务端（编号: $uploadedId）" -ForegroundColor Green
+        Write-Host "排查命令: ad.mjs diags $uploadedId" -ForegroundColor Green
+        Write-Host "-----------------------------------------" -ForegroundColor Green
+    }
     try {
         $report | clip.exe
         Write-Host ""
         Write-Host "-----------------------------------------" -ForegroundColor Yellow
         Write-Host "已自动将完整诊断日志复制到剪贴板，并保存到:" -ForegroundColor Yellow
         Write-Host "  $diagPath" -ForegroundColor Yellow
-        Write-Host "请直接 Ctrl+V 粘贴发给 Agent 诊断！" -ForegroundColor Yellow
+        if (-not $uploadedId) {
+            Write-Host "请直接 Ctrl+V 粘贴发给 Agent 诊断！" -ForegroundColor Yellow
+        }
         Write-Host "-----------------------------------------" -ForegroundColor Yellow
     } catch {
         Write-Host "诊断报告已保存到: $diagPath" -ForegroundColor Yellow
@@ -101,6 +133,36 @@ try {
     Write-Host "  LocalLink 被控端一键安装" -ForegroundColor Cyan
     Write-Host "  安装目录: $BaseDir" -ForegroundColor Cyan
     Write-Host "=========================================" -ForegroundColor Cyan
+
+    Write-Diag "[0/6] 检查 .NET Framework 运行环境（需要 >= 4.7.2）..." "White"
+    $ndpRelease = 0
+    try {
+        $ndpKey = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release -ErrorAction Stop
+        $ndpRelease = [int]$ndpKey.Release
+    } catch {
+        $ndpRelease = 0
+    }
+    if ($ndpRelease -lt 461808) {
+        $localDotNet = Join-Path $PSScriptRoot "ndp48-x86-x64-allos-enu.exe"
+        if (Test-Path -LiteralPath $localDotNet) {
+            Write-Diag "检测到 .NET Framework 版本不足（Release=$ndpRelease），正在使用同目录离线包安装 .NET 4.8..." "Yellow"
+            $dnProc = Start-Process -FilePath $localDotNet -ArgumentList '/q /norestart' -Wait -PassThru
+            if ($dnProc.ExitCode -eq 3010) {
+                Write-Diag ".NET Framework 4.8 已安装，系统要求重启后生效。请重启电脑后再次运行本安装程序。" "Yellow"
+                Export-Diagnostic $logsDir "已安装 .NET Framework 4.8，需重启电脑后重跑安装（退出码 3010）"
+                Pause-Exit 2
+            } elseif ($dnProc.ExitCode -ne 0) {
+                throw ".NET Framework 4.8 离线包安装失败（退出码 $($dnProc.ExitCode)）"
+            }
+            Write-Diag ".NET Framework 4.8 安装完成！" "Green"
+        } else {
+            Write-Diag "本机 .NET Framework 版本过低（Release=$ndpRelease，需要 >= 4.7.2 / 461808）" "Red"
+            Export-Diagnostic $logsDir "缺少 .NET Framework 4.7.2+（当前 Release=$ndpRelease），请先安装 .NET Framework 4.8 离线包（ndp48-x86-x64-allos-enu.exe）后重跑"
+            Pause-Exit 2
+        }
+    } else {
+        Write-Diag "  .NET Framework 就绪（Release=$ndpRelease）" "DarkGray"
+    }
 
     Write-Diag "[1/6] 准备目录 $BaseDir..." "White"
     New-Item -ItemType Directory -Force -Path $agentDir, $inboxDir, $scriptsDir, $logsDir | Out-Null

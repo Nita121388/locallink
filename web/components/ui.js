@@ -23,6 +23,9 @@ export const COPY = {
   generating: '生成中…',
   copyFailed: '复制失败：请手动选中文本复制',
   copyOk: (what = '') => (what ? `${what}已复制` : '已复制'),
+  feedbackTitle: '💡 提建议与反馈',
+  feedbackDropHint: '拖拽图片/文件到这里，或直接 Ctrl+V 粘贴截图，或点此选择文件',
+  feedbackEmpty: '还没有提交过建议：欢迎随时吐槽、提想法，支持直接粘贴截图或拖入日志/文件',
 };
 
 export function el(tag, props = {}, children = []) {

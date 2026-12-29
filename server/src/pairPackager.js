@@ -2,38 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { X509Certificate } from 'node:crypto';
 import { SERVER_ROOT } from './config.js';
+import { collectAgentNodeBundleFiles, buildShEnsureNodeBlock, buildShUploadDiagBlock } from './installerCommon.js';
+import { getRuntimePackages } from './runtimeDistributor.js';
 
 /**
  * 合体安装包（设计 09 §3.2 场景 C / §6）：
- * 一次装完「本机后台 Agent（agent-node）+ locallink Skill + 多环境 CLI 配置」，
- * 且自动校验服务端证书指纹（certSha256），不依赖 git / 系统包管理器（仅需 Node >= 22）。
+ * 一次装完「本机后台 Agent（agent-node）+ anydoor Skill + 多环境 CLI 配置」，
+ * 自动校验服务端证书指纹（certSha256）、内置 ws 零 npm install、
+ * 缺 Node 22+ 时自动从服务端缓存或公网镜像拉取私有运行时（免 sudo、不污染全局）。
  */
 
 const REPO_ROOT = path.resolve(SERVER_ROOT, '..');
 
-const AGENT_NODE_FILES = [
-  'agent-node/package.json',
-  'agent-node/src/index.js',
-  'agent-node/src/config.js',
-  'agent-node/src/agent.js',
-  'agent-node/src/pathGuard.js',
-  'agent-node/src/power.js',
-  'agent-node/src/wol.js',
-  'agent-node/src/identity.js',
-  // 2026-12-08 修复：config.js 第一行就 import identityStore.js，
-  // 漏了它会导致合体安装后 agent-node 启动即 ERR_MODULE_NOT_FOUND。
-  'agent-node/src/identityStore.js',
-  'agent-node/src/cache.js',
-  'agent-node/src/tls.js',
-];
-
 const SKILL_FILES = [
-  'skills/locallink/SKILL.md',
-  'skills/locallink/scripts/ll.mjs',
-  'skills/locallink/references/api.md',
+  'skills/anydoor/SKILL.md',
+  'skills/anydoor/scripts/ad.mjs',
+  'skills/anydoor/scripts/ll.mjs',
+  'skills/anydoor/references/api.md',
 ];
-
-const INSTALL_MANIFEST = [...AGENT_NODE_FILES, ...SKILL_FILES];
 
 function readRepoFile(relPath) {
   const full = path.join(REPO_ROOT, relPath.replace(/\//g, path.sep));
@@ -46,7 +32,6 @@ function readRepoFile(relPath) {
 function certSha256Of(config) {
   try {
     const pem = fs.readFileSync(config.tls.certPath);
-    // 不引第三方库：直接用 node:crypto 的 X509Certificate（Node >= 15）
     return new X509Certificate(pem).fingerprint256.replace(/:/g, '').toLowerCase();
   } catch {
     return '';
@@ -54,15 +39,16 @@ function certSha256Of(config) {
 }
 
 /**
- * 安装脚本里对 103.x 这类自签证书做「先验指纹、再 -k 下载」：
- * 指纹不符立即中止，绝不把 Token 发给假冒服务器。
+ * 构建合体安装包 JSON（动态含全部 agent-node/src/*.js + 内联 ws + Skill 文件）。
  */
 export function buildPairBundle({ config, sess, installToken }) {
-  const files = INSTALL_MANIFEST.map((rel) => ({
+  const { files: agentFiles, wsBundled } = collectAgentNodeBundleFiles(REPO_ROOT);
+  const skillFiles = SKILL_FILES.map((rel) => ({
     path: rel,
     content: readRepoFile(rel),
-    mode: rel.endsWith('.mjs') || rel.endsWith('.js') ? 0o644 : 0o644,
+    mode: 0o644,
   }));
+  const files = [...agentFiles, ...skillFiles];
 
   const baseUrl = config.publicBaseUrl;
   const certSha256 = certSha256Of(config);
@@ -99,7 +85,7 @@ export function buildPairBundle({ config, sess, installToken }) {
       },
     },
     apiTokenHint:
-      '安装完成后在云端网页「🤖 AI 工具」里一键生成 API Token（会自动写入本机 ~/.locallink/config.json）',
+      '安装完成后在云端网页「🤖 AI 工具」里一键生成 API Token（会自动写入本机 ~/.anydoor/config.json）',
   };
 
   return {
@@ -111,44 +97,55 @@ export function buildPairBundle({ config, sess, installToken }) {
     platform,
     baseUrl,
     certSha256,
+    wsBundled,
     files,
-    npm: { cwd: 'agent-node', packages: ['ws'], registry: 'https://registry.npmmirror.com' },
+    npm: { cwd: 'agent-node', packages: ['ws'], registry: 'https://registry.npmmirror.com', bundled: wsBundled },
     agentConfig,
     cliConfig,
   };
 }
 
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 export function buildPairInstallSh({ config, sess, installToken }) {
   const bundleUrl = `${config.publicBaseUrl}/pair/${installToken}/bundle.json`;
+  const runtimeBaseUrl = `${config.publicBaseUrl}/pair/${installToken}/runtime`;
+  const diagUrl = `${config.publicBaseUrl}/pair/${installToken}/diag`;
   const baseUrl = config.publicBaseUrl;
   const url = new URL(baseUrl);
   const host = url.hostname;
   const port = url.port || '443';
   const certSha256 = certSha256Of(config);
+  const packages = getRuntimePackages(config);
+  const ensureNodeBlock = buildShEnsureNodeBlock({ runtimeBaseUrlExpr: '$RUNTIME_BASE_URL', packages });
+  const uploadDiagBlock = buildShUploadDiagBlock({ source: 'pair-unix' });
 
   return `#!/bin/sh
-# LocalLink 合体安装（macOS / Linux）：后台 Agent + locallink Skill + 多环境 CLI，一次装完
-# 只依赖：node >= 22 / npm / curl / openssl（macOS 与主流 Linux 自带）
+# LocalLink 合体安装（macOS / Linux）：后台 Agent + anydoor Skill + 多环境 CLI，一次装完
+# 只依赖：curl（缺 Node 22+ 时自动拉私有运行时；ws 已内置，无需 npm install）
 set -eu
 
 BASE_URL=${shq(baseUrl)}
 BUNDLE_URL=${shq(bundleUrl)}
+RUNTIME_BASE_URL=${shq(runtimeBaseUrl)}
+DIAG_URL=${shq(diagUrl)}
 INSTALL_TOKEN=${shq(installToken)}
 EXPECTED_CERT_SHA256=${shq(certSha256)}
 SERVER_HOST=${shq(host)}
 SERVER_PORT=${shq(port)}
 INSTALL_ROOT="\${LOCALLINK_HOME:-$HOME/.locallink}"
+NODE_BIN=""
 
-say() { printf '\\033[1;34m[LocalLink]\\033[0m %s\\n' "$1"; }
-die() { printf '\\033[1;31m[LocalLink]\\033[0m %s\\n' "$1" >&2; exit 1; }
+${uploadDiagBlock}
 
-say "1/5 校验我的云端安全指纹"
-command -v node >/dev/null 2>&1 || die "未找到 node，请先安装 Node.js 22+（https://nodejs.org）"
-NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
-[ "$NODE_MAJOR" -ge 22 ] || die "Node 版本过低（当前 $(node -v)），请升级到 22+"
+say() { diag_add "$1"; printf '\\033[1;34m[LocalLink]\\033[0m %s\\n' "$1"; }
+ok()  { diag_add "OK: $1"; printf '\\033[1;32m  ✓\\033[0m %s\\n' "$1"; }
+die() { diag_add "FAIL: $1"; printf '\\033[1;31m[LocalLink]\\033[0m %s\\n' "$1" >&2; upload_diag_on_fail "$1"; exit 1; }
+
+${ensureNodeBlock}
+
+say "1/5 校验我的云端安全指纹与运行环境"
+command -v curl >/dev/null 2>&1 || die "缺少 curl 命令，无法下载安装包"
 if [ -n "$EXPECTED_CERT_SHA256" ]; then
   if command -v openssl >/dev/null 2>&1; then
     ACTUAL=$(echo | openssl s_client -connect "$SERVER_HOST:$SERVER_PORT" -servername "$SERVER_HOST" 2>/dev/null \\
@@ -156,16 +153,18 @@ if [ -n "$EXPECTED_CERT_SHA256" ]; then
     if [ -n "$ACTUAL" ] && [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
       die "服务端证书指纹不匹配，已中止（可能存在中间人）"
     fi
+    ok "证书指纹校验通过"
   else
     say "  未安装 openssl，跳过指纹预检（Node 侧仍会固定校验）"
   fi
 fi
+ensure_node22
 
 say "2/5 下载安装包"
 mkdir -p "$INSTALL_ROOT/logs" "$INSTALL_ROOT/setup"
 BUNDLE_FILE="$INSTALL_ROOT/setup/bundle.json"
-curl -fsSL --insecure "$BUNDLE_URL" -o "$BUNDLE_FILE" || die "下载安装包失败"
-BUNDLE_FILE="$BUNDLE_FILE" INSTALL_ROOT="$INSTALL_ROOT" node --input-type=module -e '
+curl -fsSk "$BUNDLE_URL" -o "$BUNDLE_FILE" || die "下载安装包失败"
+BUNDLE_FILE="$BUNDLE_FILE" INSTALL_ROOT="$INSTALL_ROOT" "$NODE_BIN" --input-type=module -e '
 import fs from "node:fs";
 import path from "node:path";
 const bundle = JSON.parse(fs.readFileSync(process.env.BUNDLE_FILE, "utf8"));
@@ -185,27 +184,43 @@ fs.mkdirSync(path.join(root, "cache", "personal"), { recursive: true });
 process.stdout.write("written " + bundle.files.length + " files\\n");
 '
 
-say "3/5 安装依赖（ws）"
-(cd "$INSTALL_ROOT/agent-node" && npm install --omit=dev --no-audit --no-fund --registry=https://registry.npmmirror.com >/dev/null 2>&1) \\
-  || die "npm install 失败（可手工在 $INSTALL_ROOT/agent-node 执行 npm install ws）"
+say "3/5 检查依赖（ws）"
+if [ -f "$INSTALL_ROOT/agent-node/node_modules/ws/package.json" ]; then
+  ok "依赖已内置（免 npm install，离线可用）"
+else
+  (cd "$INSTALL_ROOT/agent-node" && npm install --omit=dev --no-audit --no-fund --registry=https://registry.npmmirror.com >/dev/null 2>&1) \\
+    || die "npm install 失败（可手工在 $INSTALL_ROOT/agent-node 执行 npm install ws）"
+  ok "依赖安装完成"
+fi
 
-say "4/5 安装 locallink Skill（AI 工具立即可跨机调用）"
-SKILL_DIR="$HOME/.agents/skills/locallink"
+say "4/5 安装 anydoor Skill（AI 工具立即可跨机调用）"
+SKILL_DIR="$HOME/.agents/skills/anydoor"
 mkdir -p "$(dirname "$SKILL_DIR")"
-rm -rf "$SKILL_DIR"
+rm -rf "$SKILL_DIR" "$HOME/.agents/skills/locallink"
 mkdir -p "$SKILL_DIR"
-cp -R "$INSTALL_ROOT/skills/locallink/." "$SKILL_DIR/"
+cp -R "$INSTALL_ROOT/skills/anydoor/." "$SKILL_DIR/"
 for d in "$HOME/.codex/skills" "$HOME/.claude/skills"; do
   mkdir -p "$d"
-  ln -sfn "$SKILL_DIR" "$d/locallink" 2>/dev/null || true
+  rm -rf "$d/locallink" 2>/dev/null || true
+  ln -sfn "$SKILL_DIR" "$d/anydoor" 2>/dev/null || true
 done
-mkdir -p "$HOME/.locallink"
-if [ ! -f "$HOME/.locallink/config.json" ]; then
-  BUNDLE_FILE="$BUNDLE_FILE" node --input-type=module -e '
+mkdir -p "$HOME/.anydoor/bin"
+cat > "$HOME/.anydoor/bin/ad" <<EOF
+#!/bin/sh
+exec "$NODE_BIN" "$SKILL_DIR/scripts/ad.mjs" "\\$@"
+EOF
+chmod +x "$HOME/.anydoor/bin/ad"
+if [ ! -f "$HOME/.anydoor/config.json" ]; then
+  if [ -f "$HOME/.locallink/config.json" ]; then
+    cp "$HOME/.locallink/config.json" "$HOME/.anydoor/config.json"
+    chmod 600 "$HOME/.anydoor/config.json"
+  else
+    BUNDLE_FILE="$BUNDLE_FILE" "$NODE_BIN" --input-type=module -e '
 import fs from "node:fs";
 const b = JSON.parse(fs.readFileSync(process.env.BUNDLE_FILE, "utf8"));
-fs.writeFileSync(process.env.HOME + "/.locallink/config.json", JSON.stringify(b.cliConfig, null, 2), { mode: 0o600 });
+fs.writeFileSync(process.env.HOME + "/.anydoor/config.json", JSON.stringify(b.cliConfig, null, 2), { mode: 0o600 });
 '
+  fi
 fi
 
 say "5/5 安装开机自启（默认仅收发，不自动开执行权限）"
@@ -221,7 +236,7 @@ if [ "$UNAME" = "Darwin" ]; then
   <key>Label</key><string>com.locallink.agent</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/node</string>
+    <string>$NODE_BIN</string>
     <string>$INSTALL_ROOT/agent-node/src/index.js</string>
     <string>--config</string>
     <string>$INSTALL_ROOT/agent-node/config.json</string>
@@ -246,7 +261,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env node $INSTALL_ROOT/agent-node/src/index.js --config $INSTALL_ROOT/agent-node/config.json
+ExecStart=$NODE_BIN $INSTALL_ROOT/agent-node/src/index.js --config $INSTALL_ROOT/agent-node/config.json
 Restart=always
 RestartSec=5
 Nice=10
@@ -258,12 +273,13 @@ EOF
   systemctl --user enable --now locallink-agent || die "systemd --user 启动失败"
   loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 else
-  say "未知系统，跳过自启；可手工运行: node $INSTALL_ROOT/agent-node/src/index.js"
+  say "未知系统，跳过自启；可手工运行: $NODE_BIN $INSTALL_ROOT/agent-node/src/index.js"
 fi
 
 say "✅ 安装完成并上线！本机默认「仅收发」，需要远程执行时请在本机网页上自己打开。"
+say "   运行时:     $NODE_BIN"
 say "   Agent 日志: $INSTALL_ROOT/logs/"
-say "   CLI 自检:   node \\$HOME/.agents/skills/locallink/scripts/ll.mjs doctor"
+say "   CLI 自检:   $HOME/.anydoor/bin/ad doctor"
 `;
 }
 export { buildPairInstallCmd } from './pairInstallCmd.js';

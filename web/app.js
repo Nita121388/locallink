@@ -12,6 +12,15 @@ import { createInstallGuide } from './components/installGuide.js';
 import * as v2 from './v2.js';
 import { mountVersionBadge } from './components/versionBadge.js';
 import { GROUP_GAP_MS, groupTimeline } from './grouping.js';
+import {
+  describeExecPerspective,
+  describeGroupSender,
+  isCliSender,
+  isMineSender,
+  messageSide,
+  senderDisplayLabel,
+  senderRoleTag,
+} from './perspective.js';
 import { renderMessageGroup } from './components/messageGroup.js';
 import { initAppsView, mountAppsView, renderAppsView, resetAppsView } from './components/appsView.js';
 import {
@@ -1587,6 +1596,14 @@ function connectSse() {
     }
     renderDevices();
   });
+  es.addEventListener('device.execPolicy', (ev) => {
+    const data = JSON.parse(ev.data);
+    const dev = store.deviceById(data.deviceId);
+    if (dev) store.upsertDevice({ ...dev, execPolicy: data.execPolicy === 'trust' ? 'trust' : 'safe' });
+    if (data.deviceId === store.state.selectedDeviceId) {
+      renderWorkspaceHead();
+    }
+  });
   es.addEventListener('device.label', (ev) => {
     const { deviceId, label } = JSON.parse(ev.data);
     applyDeviceLabel(deviceId, label);
@@ -1987,27 +2004,19 @@ let modeSwitchGuest = null;
 let presenceSwitchEl = null;
 let trustSwitchEl = null;
 
-// ---------------------------------------------------------------- 全信任模式（按设备记忆）
+// ---------------------------------------------------------------- 本机脚本安全模式（服务端持久化，仅本机可切）
 //
-// 目的：设备网内执行本来就是默认能力，不应每次弹窗。给「安全 / 全信任」一键开关：
-//   安全：普通命令直接执行，仅破坏性命令弹一次确认（默认）
-//   全信任：完全不弹，任何命令直接执行
-// 只影响「发起方浏览器这边」，**不会绕过目标设备的接单状态**（允许远程仍只能它本机开）。
-const TRUST_KEY = (deviceId) => `locallink.trust.${deviceId}`;
-function isTrusted(deviceId) {
-  try {
-    return localStorage.getItem(TRUST_KEY(deviceId)) === '1';
-  } catch {
-    return false;
-  }
+// 目的：由「被控机自己」决定允许远程执行什么程度的脚本（铁律 3 延伸）：
+//   safe （默认）：放行常规脚本，服务端拦截删除/关机/杀进程等破坏性命令（Web/CLI/AI 统一生效）
+//   trust（全信任）：放行全部脚本，只能在本机页面自己开启；他人看这台设备时不显示此开关，只看只读徽标
+function getDeviceExecPolicy(dev) {
+  return dev && dev.execPolicy === 'trust' ? 'trust' : 'safe';
 }
-function setTrusted(deviceId, on) {
-  try {
-    if (on) localStorage.setItem(TRUST_KEY(deviceId), '1');
-    else localStorage.removeItem(TRUST_KEY(deviceId));
-  } catch {
-    /* 隐私模式等不可用：仅本次会话不生效，不影响主流程 */
-  }
+function isTrusted(devOrId) {
+  const dev = typeof devOrId === 'string'
+    ? store.deviceById(devOrId)
+    : devOrId;
+  return getDeviceExecPolicy(dev) === 'trust';
 }
 
 /** 输入模式：访客只有文本；设备主人/管理员可选文本 / PowerShell / CMD */
@@ -2067,7 +2076,11 @@ function renderWorkspaceHead() {
   $('device-view').classList.toggle('hidden', !dev);
   if (!dev) return;
 
-  $('cur-device-name').textContent = dev.label || dev.name || dev.deviceId;
+  const nameEl = $('cur-device-name');
+  const displayName = dev.label || dev.name || dev.deviceId;
+  nameEl.textContent = displayName;
+  nameEl.title = `点击复制设备名称「${displayName}」`;
+  nameEl.setAttribute('aria-label', `点击复制设备名称 ${displayName}`);
   const headAvatar = $('cur-device-avatar');
   if (headAvatar) {
     const a = dev.avatar || { emoji: '💻', bg: '#e2e8f0' };
@@ -2141,7 +2154,8 @@ function renderWorkspaceHead() {
     // 缓存快照环境：不显示实时接单状态，避免与「本机」标签自相矛盾（G8）
     presenceBadge.classList.add('hidden');
   } else if (presence === 'available') {
-    presenceBadge.textContent = presenceLabel('available');
+    const policyTag = getDeviceExecPolicy(dev) === 'trust' ? ' · ⚡ 全信任' : ' · 🛡️ 安全';
+    presenceBadge.textContent = `${presenceLabel('available')}${policyTag}`;
     presenceBadge.className = 'tag tag-exec';
   } else if (presence === 'paused') {
     presenceBadge.textContent = presenceLabel('paused');
@@ -2193,9 +2207,11 @@ function renderWorkspaceHead() {
     dev.online ? '设备在线，不能移除。请先停止它的被控端。' : '删除这台设备的登记记录（不影响本机文件）'
   );
 
-  // 全信任开关（按设备记忆）：只在「这台设备允许执行 + 在线 + 非缓存」时显示
-  // 设备自己没开「允许远程」时执行根本不可用，也就没必要展示信任开关
+  // 本机脚本安全模式开关（🛡️ 安全 / ⚡ 全信任）：
+  // 铁律 3 延伸——这是「本机允许被如何执行脚本」的策略，**只能在本机自己页面显示并切换**；
+  // 看他人设备时（哪怕是管理员）一律隐藏，只通过上方只读状态徽标展示对方的安全模式。
   const trustWrap = $('trust-switch');
+  const canToggleOwnTrust = dev.online && !dev.cached && isLocal && isOwnDeviceSession;
   const canExecNow = dev.online && !dev.cached && (dev.presence || '') === 'available' && (dev.capabilities || []).includes('exec');
   if (!trustSwitchEl) {
     trustSwitchEl = segmentedTabs(
@@ -2207,31 +2223,26 @@ function renderWorkspaceHead() {
       (v) => setTrust(v),
       'segmented small trust-toggle'
     );
-    trustSwitchEl.children[0].title = '安全：普通命令直接执行，只有删除/关机类破坏性命令弹一次确认';
-    trustSwitchEl.children[1].title = '全信任：在这台设备上执行任何命令都不再确认（只影响你这边，不会越过对方的接单状态）';
+    trustSwitchEl.children[0].title = '安全（默认）：放行常规脚本，服务端拦截删除/关机/杀进程等破坏性命令（Web/CLI/AI 统一生效）';
+    trustSwitchEl.children[1].title = '全信任：本机放行全部远程脚本（含清理/重启等高危命令，仅本机可开启）';
     trustWrap.appendChild(trustSwitchEl);
   }
   if (trustWrap) {
-    // 权限：访客永远没有执行能力 → 不渲染
-    const isGuestNow = store.state.me?.actorKind === 'guest';
-    gateRender(trustWrap, !isGuestNow);
-    if (!isGuestNow) {
-      // 状态：这台设备现在能不能执行，决定开关可用与否，不决定是否展示
+    gateRender(trustWrap, canToggleOwnTrust);
+    if (canToggleOwnTrust) {
       gateStateGroup(
         trustWrap,
         canExecNow,
         canExecNow
-          ? '执行确认方式（只影响你这边，不会越过对方的接单状态）'
-          : dev.online
-            ? '这台设备当前不是「允许远程」，执行不可用'
-            : '设备离线，执行不可用'
+          ? '选择本机允许远程执行的脚本安全级别（Web / CLI / AI 统一生效）'
+          : '请先切到「⚡ 允许远程」再设置本机脚本安全级别'
       );
+      const trusted = isTrusted(dev);
+      for (const btn of trustSwitchEl.children) {
+        btn.classList.toggle('active', (btn.dataset.value === 'trust') === trusted);
+      }
+      trustWrap.classList.toggle('is-trusted', trusted);
     }
-    const trusted = isTrusted(dev.deviceId);
-    for (const btn of trustSwitchEl.children) {
-      btn.classList.toggle('active', (btn.dataset.value === 'trust') === trusted);
-    }
-    trustWrap.classList.toggle('is-trusted', trusted);
   }
 
   // 视图切换：访客只保留聊天 Tab（文件列表对访客隐藏）
@@ -2263,19 +2274,29 @@ const PRESENCE_DETAIL = {
 };
 const presenceDoneText = (mode) => `已切换为「${PRESENCE_NAMES[mode] || mode}」：${PRESENCE_DETAIL[mode] || ''}`;
 
-/** 全信任开关：切换后立即生效（localStorage 按设备记忆），并刷新头部与下次执行的确认行为 */
-function setTrust(value) {
+/** 本机脚本安全策略切换：写回服务端并由 SSE 同步给所有页面（仅本机自己可切） */
+async function setTrust(value) {
   const dev = store.selectedDevice();
   if (!dev) return;
-  const on = value === 'trust';
-  setTrusted(dev.deviceId, on);
-  renderWorkspaceHead();
-  toast(
-    on
-      ? `已对「${dev.label || dev.name || dev.deviceId}」开启全信任：执行命令不再确认`
-      : '已切回安全模式：破坏性命令仍会确认一次',
-    'info'
-  );
+  const policy = value === 'trust' ? 'trust' : 'safe';
+  if (getDeviceExecPolicy(dev) === policy) return;
+  try {
+    const data = await api(`/api/devices/${encodeURIComponent(dev.deviceId)}/exec-policy`, {
+      method: 'POST',
+      body: JSON.stringify({ policy }),
+    });
+    const finalPolicy = data.execPolicy === 'trust' ? 'trust' : 'safe';
+    store.upsertDevice({ ...dev, execPolicy: finalPolicy });
+    renderWorkspaceHead();
+    toast(
+      finalPolicy === 'trust'
+        ? '本机已切为「⚡ 全信任」：放行全部远程脚本（Web/CLI/AI 均生效）'
+        : '本机已切回「🛡️ 安全模式」：将拦截破坏性命令（Web/CLI/AI 均生效）',
+      'info'
+    );
+  } catch (err) {
+    toast(friendlyError('切换本机脚本安全模式', err), 'error');
+  }
 }
 
 async function setPresence(mode) {
@@ -2631,18 +2652,25 @@ function renderParticipants(dev, messages) {
   for (const s of list.slice(0, 12)) {
     const isMe = s.id === my;
     const active = s.id === activeId;
+    const roleTag = !isMe ? senderRoleTag(s) : '';
+    const showRole = !isMe && (isCliSender(s) || roleTag === '访客' || (s.id === `device:${dev.deviceId}` && !isSelf(dev)));
+    const roleText = isCliSender(s) ? 'CLI' : roleTag === '访客' ? '访客' : '设备';
     const name = isMe ? '我' : s.name || s.id;
+    const titleRole = isMe ? '当前网页身份' : isCliSender(s) ? 'CLI / AI 工具' : roleTag;
     const chip = el('button', {
       class: `participant-chip${isMe ? ' me' : ''}${active ? ' active' : ''}`,
       type: 'button',
-      title: active ? `取消筛选，看全部消息` : `只看 ${name} 的消息`,
+      title: active ? `取消筛选，看全部消息` : `只看 ${name}（${titleRole}）的消息`,
       'aria-pressed': active ? 'true' : 'false',
     });
     // 头像仍可点开名片（stopPropagation，不触发筛选）
     chip.append(avatarNode(s.avatar, { clickable: true, sender: s }));
-    // 我的 chip：只标「我」，不再重复显示自己的设备名
+    // 我的 chip：只标「我」，不再重复显示自己的设备名；他人按需带短角色微标（CLI / 访客 / 设备）
     if (isMe) chip.append(el('span', { class: 'me-tag', text: '我' }));
-    else chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
+    else {
+      chip.append(el('span', { class: 'muted small-text', text: s.name || s.id }));
+      if (showRole) chip.append(el('span', { class: 'participant-role', text: roleText }));
+    }
     chip.onclick = () => {
       timelineFilter = active ? null : { deviceId: dev.deviceId, senderId: s.id };
       renderTimeline();
@@ -2756,19 +2784,25 @@ async function deleteMessageRecord(msg, { deleteStaging = true, deleteLocal = fa
   }
 }
 
-/** 统一的「我发的」判定：单卡渲染与分组渲染共用，避免两处逻辑漂移 */
-function isOutboundMsg(msg, sender) {
-  if (msg.kind === 'exec') return sender.id === mySenderId();
-  // 文本/文件：发件人就是当前身份，或方向是 outward 且不是设备自己上报的
-  return (
-    sender.id === mySenderId() ||
-    (msg.direction === 'outbound' && sender.kind !== 'device') ||
-    (msg.direction === 'outbound' && sender.trust === 'system')
-  );
+/** 当前聊天室的观看者视角上下文（与 perspective.js 共享唯一真源） */
+function viewerContext(dev = store.selectedDevice()) {
+  const target = dev || store.selectedDevice();
+  return {
+    myId: mySenderId(),
+    deviceId: target?.deviceId || '',
+    deviceName: target ? target.label || target.name || target.deviceId : '',
+    isSelfRoom: Boolean(target && isSelf(target)),
+    isGuest: store.state.me?.actorKind === 'guest',
+  };
+}
+
+/** 统一的左右排布判定：单卡渲染与分组渲染共用，避免两处逻辑漂移（规则 1A + 2A） */
+function isOutboundMsg(msg, sender, dev = store.selectedDevice()) {
+  return messageSide(msg, sender, viewerContext(dev)) === 'right';
 }
 
 /** exec 单卡的回调选项（renderMessage 与分组展开区共用同一套） */
-function execCardOptions(msg) {
+function execCardOptions(msg, dev = store.selectedDevice()) {
   const deletable = canDeleteMessage(msg);
   return {
     onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir),
@@ -2777,80 +2811,74 @@ function execCardOptions(msg) {
           if (window.confirm('删除这条命令记录？')) deleteMessageRecord(m);
         }
       : null,
+    sender: senderOf(msg),
+    perspectiveCtx: viewerContext(dev),
   };
 }
 
 /** file 单卡的回调选项（同上，与单条渲染共用） */
-function fileCardOptions(msg) {
+function fileCardOptions(msg, dev = store.selectedDevice()) {
   const deletable = canDeleteMessage(msg);
   return {
-    onSave: (d) => saveInboundFile(d),
+    onSave: (d, m, action) => handleFileSave(d, m || msg, action),
     onDelete: deletable ? (m) => openFileDeleteModal(m) : null,
     getPreviewUrl,
     myId: mySenderId(),
+    sender: senderOf(msg),
+    perspectiveCtx: viewerContext(dev),
   };
 }
 
 function renderMessage(msg) {
   const dev = store.selectedDevice();
+  const ctx = viewerContext(dev);
   const deletable = canDeleteMessage(msg);
   if (msg.kind === 'exec') {
-    // 发起人视角：我发起的命令居右，他人/CLI 发起的居左。
-    // 执行方＝当前会话设备，头部不重复写设备名。
+    // 发起人视角（1A）：仅我发起的命令居右，他人/CLI 发起的居左，头部与脚注称谓完全一致。
     const sender = senderOf(msg);
-    const outbound = isOutboundMsg(msg, sender);
-    const wrap = el('div', { class: `tl-row exec-row ${outbound ? 'right' : 'left'}` });
+    const ev = describeExecPerspective(msg, sender, ctx);
+    const wrap = el('div', { class: `tl-row exec-row ${ev.side}` });
     const head = el('div', { class: 'exec-owner' });
     head.append(
       avatarNode(sender.avatar, { size: 'sm', clickable: true, sender }),
-      el('span', { class: 'muted small-text', text: outbound ? `我 · ${sender.name || '匿名'}` : `${sender.name || '匿名'} 发起` })
+      el('span', { class: 'muted small-text', text: ev.ownerText })
     );
+    if (!ev.mine && isCliSender(sender)) {
+      head.append(el('span', { class: 'exec-role-pill', text: 'CLI' }));
+    }
     wrap.appendChild(head);
-    wrap.appendChild(renderExecCard(msg, execCardOptions(msg)));
+    wrap.appendChild(renderExecCard(msg, execCardOptions(msg, dev)));
     return wrap;
   }
   if (msg.kind === 'file') {
     const sender = senderOf(msg);
-    const outbound = isOutboundMsg(msg, sender);
-    const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
+    const side = messageSide(msg, sender, ctx);
+    const wrap = el('div', { class: `tl-row ${side}` });
     const holder = el('div', { class: 'bubble-wrap' });
     holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
-    holder.appendChild(renderFileCard(msg, fileCardOptions(msg)));
+    holder.appendChild(renderFileCard(msg, fileCardOptions(msg, dev)));
     wrap.appendChild(holder);
     return wrap;
   }
-  // text：右侧＝我发的，左侧＝别人/设备发来的（不能用 direction，那是相对设备而言的）
+  // text（1A）：严格按发送者身份决定左右——右侧＝我发的，左侧＝他人/CLI/访客/设备发来的
   const sender = senderOf(msg);
-  // 「我发的」判定：发件人就是当前身份，或者这条记录的方向是 outward（我方 → 该设备）。
-  // 注意设备自己上报的 inbound 文件不算我方，必须留在左边。
-  const outbound = isOutboundMsg(msg, sender);
-  const wrap = el('div', { class: `tl-row ${outbound ? 'right' : 'left'}` });
+  const mine = isMineSender(sender, ctx.myId);
+  const side = messageSide(msg, sender, ctx);
+  const outbound = side === 'right';
+  const actorName = senderDisplayLabel(sender, ctx);
+  const wrap = el('div', { class: `tl-row ${side}` });
   const holder = el('div', { class: 'bubble-wrap' });
   holder.appendChild(avatarNode(sender.avatar, { clickable: true, sender }));
   const bubble = el('div', { class: `bubble ${outbound ? 'out' : 'in'}` });
   const sname = el('div', { class: 'bubble-sender' });
-  sname.append(
-    el('span', { class: 'name', text: sender.name || '匿名' }),
-    // 身份标签：设备/访客/已验证/CLI Token（不再出现「账号」这类去账号化前的旧词）
-    el('span', {
-      text:
-        sender.trust === 'guest'
-          ? '访客'
-          : sender.trust === 'device'
-            ? '设备'
-            : sender.trust === 'verified'
-              ? '已验证'
-              : sender.trust === 'token'
-                ? 'CLI Token'
-                : '系统',
-    })
-  );
+  sname.append(el('span', { class: 'name', text: actorName }));
+  if (!mine) {
+    sname.append(el('span', { text: senderRoleTag(sender) }));
+  }
   bubble.appendChild(sname);
   bubble.appendChild(el('div', { class: 'bubble-text', text: msg.data?.text || '' }));
   const foot = el('div', { class: 'bubble-foot muted small-text' });
-  // 脚注注释人：真正是「我」（sender id 对得上）才写「我」，
-  // 否则用真实名字——CLI/其他身份发到这台设备的消息方向也是 outbound，不能都说成我。
-  const who = sender.id === mySenderId() ? '我' : displaySenderName(sender, dev);
+  const who = mine ? '我' : isCliSender(sender) ? `${actorName} (CLI)` : actorName;
   foot.append(el('span', { text: fmtTime(msg.ts) }), el('span', { text: who, title: msg.actor || '' }));
   // 离线手机的文本会先暂存：诚实标注「已暂存」，不伪装成已送达
   if (msg.data?.mobileStaged) foot.append(el('span', { class: 'delivery-queued', text: '🕘 已暂存，待手机查看' }));
@@ -2886,11 +2914,13 @@ function renderGroupChildCard(msg) {
   return renderMessage(msg); // 防御：分组算法只会产出 exec/file/image
 }
 
-/** 组的整行包装：对齐单卡的左右布局（我发起居右，他人/CLI 发起居左） */
+/** 组的整行包装：对齐单卡的左右布局与发件人视角（规则 1A + 2A） */
 function renderGroupRow(item) {
+  const dev = store.selectedDevice();
+  const ctx = viewerContext(dev);
   const sender = senderOf(item.msgs[0]);
-  const outbound = isOutboundMsg(item.msgs[0], sender);
-  const wrap = el('div', { class: `tl-row exec-row ${outbound ? 'right' : 'left'}` });
+  const side = messageSide(item.msgs[0], sender, ctx);
+  const wrap = el('div', { class: `tl-row exec-row ${side}` });
   const key = groupItemKey(item);
   const collapsed = !(store.state.groupAlwaysExpand || groupCollapseMemory.get(key));
   wrap.appendChild(
@@ -2902,7 +2932,7 @@ function renderGroupRow(item) {
         else groupCollapseMemory.delete(key);
         renderTimeline();
       },
-      senderLabel: outbound ? '我' : `${sender.name || '匿名'} 发起`,
+      senderLabel: describeGroupSender(item, sender, ctx),
       getPreviewUrl,
     })
   );
@@ -3094,18 +3124,8 @@ function execConfirmOpen(dev, script) {
 }
 
 async function runExec(script, shell = 'cmd', timeoutMs = 30000, workDir = '') {
-  // 设备网内执行是默认能力：默认直接执行；
-  //   安全模式：仅破坏性命令弹一次确认；全信任：不确认。
-  const dev = store.selectedDevice();
-  const trusted = dev ? isTrusted(dev.deviceId) : false;
-  if (CONFIRM_RISKY_ONLY && !trusted && dev && EXEC_RISK_RE.test(script || '')) {
-    const key = `${dev.deviceId}\n${script}`;
-    const memoUntil = execConfirmMemory.get(key);
-    if (!(memoUntil && memoUntil > Date.now())) {
-      const ok = await execConfirmOpen(dev, script);
-      if (!ok) return false;
-    }
-  }
+  // 目标设备处于「安全模式」时，高危破坏性命令会由服务端统一拦截（Web/CLI/AI 一致）；
+  // 目标设备处于「全信任」时，直接执行，不弹多余确认框。
   return runExecDirect(script, shell, timeoutMs, workDir);
 }
 
@@ -3202,20 +3222,75 @@ function joinRemote(dir, name) {
   return dir.endsWith('\\') || dir.endsWith('/') ? `${dir}${name}` : `${dir}${sep}${name}`;
 }
 
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { href: url, download: filename || 'download.bin' });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 async function saveInboundFile(d) {
   try {
     const res = await fetch(`/api/transfers/${encodeURIComponent(d.transferId)}/file`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = el('a', { href: url, download: d.filename || 'download.bin' });
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    triggerBlobDownload(blob, d.filename || 'download.bin');
   } catch (err) {
     toast(friendlyError('保存文件', err), 'error');
   }
+}
+
+/** 统一文件保存入口：兼容 transfer 暂存、手机暂存（mobileStaged）、设备 inbox 远端拉取（inbound-local） */
+async function handleFileSave(d, msg, action) {
+  const type = action?.type || (d?.mobileStaged && !d?.transferId ? 'mobile' : 'transfer');
+  if (type === 'mobile') {
+    try {
+      const devId = msg?.deviceId || store.state.selectedDeviceId;
+      const res = await fetch(
+        `/api/devices/${encodeURIComponent(devId)}/messages/${encodeURIComponent(msg.msgId)}/file`,
+        { credentials: 'same-origin' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      triggerBlobDownload(blob, d?.filename || 'download.bin');
+    } catch (err) {
+      toast(friendlyError('保存暂存文件', err), 'error');
+    }
+    return;
+  }
+  if (type === 'pull-remote') {
+    const devId = msg?.deviceId || store.state.selectedDeviceId;
+    const srcPath = d?.filename || d?.finalPath || '';
+    if (!devId || !srcPath) return;
+    try {
+      toast(`正在从对方设备拉取「${d.filename || srcPath}」…`, 'info');
+      const res = await api(`/api/devices/${encodeURIComponent(devId)}/download`, {
+        method: 'POST',
+        body: JSON.stringify({ srcPath }),
+      });
+      const transferId = res?.transfer?.transferId;
+      if (!transferId) return;
+      // 最多等 20 秒自动触发浏览器下载；大文件若尚未就绪则提示到时间线/传输记录点击保存
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const probe = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/file`, { credentials: 'same-origin' });
+        if (probe.ok) {
+          const blob = await probe.blob();
+          triggerBlobDownload(blob, d.filename || 'download.bin');
+          return;
+        }
+        if (probe.status !== 404) break;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+      toast('文件较大仍在拉取中，就绪后可在新出现的下载卡片里点「保存到本机」', 'info');
+    } catch (err) {
+      toast(friendlyError('拉取文件', err), 'error');
+    }
+    return;
+  }
+  await saveInboundFile(d);
 }
 
 async function saveTransfer(t) {
@@ -3494,7 +3569,14 @@ function renderExecHistory(dev) {
     return;
   }
   for (const msg of [...messages].reverse()) {
-    box.appendChild(renderExecCard(msg, { onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir), compact: true }));
+    box.appendChild(
+      renderExecCard(msg, {
+        onRerun: (p) => runExec(p.script, p.shell, p.timeoutMs, p.workDir),
+        compact: true,
+        sender: senderOf(msg),
+        perspectiveCtx: viewerContext(dev),
+      })
+    );
   }
 }
 
@@ -5023,6 +5105,24 @@ $('btn-ca-trust')?.addEventListener('click', async () => {
   }
 });
 
+// 建议与反馈弹窗（懒加载 web/feedback.js：支持拖拽与 Ctrl+V 粘贴图片/文件）
+async function triggerFeedbackModal() {
+  closeSettingsMenu();
+  try {
+    const mod = await import('./feedback.js');
+    await mod.openFeedbackDialog({
+      apiFetch: api,
+      me: store.state.me,
+      onOpen: openOverlay,
+      onClose: closeOverlay,
+    });
+  } catch (err) {
+    toast(friendlyError('打开建议反馈', err), 'error');
+  }
+}
+$('btn-feedback')?.addEventListener('click', triggerFeedbackModal);
+$('btn-feedback-menu')?.addEventListener('click', triggerFeedbackModal);
+
 $('btn-remove-self').onclick = async () => {
   const deviceId = store.state.loopbackDeviceId || store.state.me?.deviceId;
   if (!deviceId) return;
@@ -5170,7 +5270,7 @@ $('btn-rename-history').onclick = async () => {
 };
 
 // 弹窗点遮罩关闭（与原型 backdropClose 一致）
-for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-delete-overlay', 'ca-trust-overlay']) {
+for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-delete-overlay', 'ca-trust-overlay', 'feedback-overlay']) {
   $(id).addEventListener('click', (ev) => {
     // 点遮罩关闭也走统一助手：保证 Esc 监听被移除、焦点归还
     if (ev.target.id === id) closeOverlay(id);
@@ -5178,6 +5278,34 @@ for (const id of ['device-storage-overlay', 'server-storage-overlay', 'file-dele
 }
 
 $('btn-composer-send').onclick = sendComposer;
+
+// 点击工作区顶部设备名称直接复制（支持键盘 Enter / Space）
+(() => {
+  const nameEl = $('cur-device-name');
+  if (!nameEl) return;
+  let copiedTimer = null;
+  const doCopy = async () => {
+    const dev = store.selectedDevice();
+    const name = dev ? (dev.label || dev.name || dev.deviceId || '').trim() : '';
+    if (!name) return;
+    const ok = await copyText(name);
+    if (ok) {
+      nameEl.classList.add('copied');
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => nameEl.classList.remove('copied'), 1000);
+      toast(COPY.copyOk(`设备名称「${name}」`), 'info');
+    } else {
+      toast(COPY.copyFailed, 'error');
+    }
+  };
+  nameEl.addEventListener('click', doCopy);
+  nameEl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      doCopy();
+    }
+  });
+})();
 
 $('composer-text').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {

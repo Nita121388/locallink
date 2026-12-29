@@ -41,6 +41,13 @@ export function loadConfig(configPathArg) {
       labelHistoryFile: resolveRel(raw.storage?.labelHistoryFile, './data/label-history.jsonl'),
       // 设备小程序清单快照（PRD 12-12-device-apps）：每设备一份，整文件覆盖写
       appsFile: resolveRel(raw.storage?.appsFile, './data/apps.json'),
+      // 服务端本地缓存的运行时安装包（Node 22 便携包 / .NET 4.8 离线包），目标机缺环境时优先从本机下
+      runtimeDir: resolveRel(raw.storage?.runtimeDir, './data/runtime'),
+      // 安装/连接失败时目标机自动回传的诊断报告（脱敏落盘，按条数自动轮转）
+      diagFile: resolveRel(raw.storage?.diagFile, './data/install-diags.jsonl'),
+      // 用户/CLI 手动提交的建议与附件（图片/文件）
+      feedbackFile: resolveRel(raw.storage?.feedbackFile, './data/feedbacks.jsonl'),
+      feedbackFilesDir: resolveRel(raw.storage?.feedbackFilesDir, './data/feedback-files'),
       maxFileSizeBytes: Number(raw.storage?.maxFileSizeBytes || 2 * 1024 * 1024 * 1024),
       stagingRetentionHours: Number(raw.storage?.stagingRetentionHours || 24),
     },
@@ -95,5 +102,7 @@ export function loadConfig(configPathArg) {
     },
     // mobile 设备（纯 Web/PWA，无 WS 连接）接收内容的服务端暂存目录
     mobileStagingDir: resolveRel(raw.mobileStagingDir || raw.storage?.mobileStagingDir, './data/mobile-staging'),
+    // 可选运行时覆盖（如运维替换 Node 版本或测试注入轻量运行时包）
+    runtime: raw.runtime && typeof raw.runtime === 'object' ? raw.runtime : {},
   };
 }

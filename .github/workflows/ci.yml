@@ -18,10 +18,13 @@ jobs:
       - name: node --check 全量 JS
         run: |
           set -e
-          for f in server/src/*.js server/scripts/*.js agent-node/src/*.js web/*.js web/components/*.js skills/locallink/scripts/*.mjs skills/locallink/scripts/*.js tests/*.mjs; do
+          for f in server/src/*.js server/scripts/*.js agent-node/src/*.js web/*.js web/components/*.js skills/anydoor/scripts/*.mjs skills/anydoor/scripts/*.js tests/*.mjs; do
             [ -f "$f" ] || continue
+            # 目录改名防护：glob 不匹配时上面的 continue 会静默跳过，这里确保 anydoor CLI 真被扫到
+            case "$f" in skills/anydoor/scripts/*) matched_anydoor=1;; esac
             node --check "$f"
           done
+          [ "${matched_anydoor:-0}" = 1 ] || { echo "no anydoor cli files matched"; exit 1; }
           echo "all js ok"
       - name: web/*.js ESM 语法（node --check 对无就近 package.json 的 ESM 是空转）
         run: |

@@ -26,7 +26,7 @@ import { LabelHistoryStore } from '../server/src/labelHistory.js';
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
-const CLI = path.join(projectRoot, 'skills', 'locallink', 'scripts', 'll.mjs');
+const CLI = path.join(projectRoot, 'skills', 'anydoor', 'scripts', 'ad.mjs');
 const root = path.resolve(projectRoot, 'tmp', 'label-history');
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(root, { recursive: true });

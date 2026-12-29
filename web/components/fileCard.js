@@ -2,22 +2,7 @@
  * 文件气泡 / 传输记录卡片（聊天视图与列表视图复用）
  */
 import { el, fmtBytes, fmtTime, toast } from './ui.js';
-
-/** 脚注署名：不再把 device:<uuid> / guest:xxx 原样给用户看 */
-function fileFootActor(msg, myId = '') {
-  // 有发送者身份就按身份判定：CLI / 他人发到这台设备的文件方向也是 outbound，不能都说成「我」
-  if (msg.sender?.id && myId) {
-    if (msg.sender.id === myId) return '我';
-    return msg.sender.name || '对方';
-  }
-  if (msg.direction === 'outbound') return '我';
-  if (msg.sender?.name) return msg.sender.name;
-  const actor = String(msg.actor || '');
-  if (!actor || actor === 'system') return '系统';
-  if (actor.startsWith('device:')) return '对方';
-  if (actor.startsWith('guest:')) return '访客';
-  return actor;
-}
+import { describeFilePerspective } from '../perspective.js';
 
 const transferStatusText = {
   staging: '暂存中',
@@ -27,27 +12,6 @@ const transferStatusText = {
   failed: '失败',
   canceled: '已取消',
 };
-
-/**
- * 文件卡四态（R03 内联状态机）：pending / uploading / done / failed。
- * 符号全库统一：进行中 ⏳、完成 ✓、异常 ⚠、手机暂存 🕘。
- */
-function fileState(d, msg) {
-  const status = d.transferStatus || msg.status;
-  const inbound = d.transferDirection === 'download';
-  if (d.mobileStaged) return { cls: 'done', sym: '🕘', label: '已暂存 · 待手机查看' };
-  if (status === 'pending') return { cls: 'pending', sym: '⏳', label: '待发送' };
-  if (['staging', 'transferring', 'running'].includes(status)) return { cls: 'uploading', sym: '⏳', label: '传输中' };
-  if (status === 'failed' || status === 'error') return { cls: 'failed', sym: '⚠', label: '传输失败' };
-  if (status === 'canceled') return { cls: 'failed', sym: '⚠', label: '已取消' };
-  if (status === 'completed') return { cls: 'done', sym: '✓', label: inbound ? '已完成' : '对方已接收' };
-  if (status === 'ready' || status === 'done') {
-    return inbound
-      ? { cls: 'done', sym: '', label: '待下载' }
-      : { cls: 'done', sym: '⬆', label: '已发送' };
-  }
-  return { cls: 'uploading', sym: '⏳', label: transferStatusText[status] || status };
-}
 
 function progressOf(d) {
   const total = Number(d.bytesTotal || d.size || 0);
@@ -126,8 +90,8 @@ function openLightbox(url) {
 }
 
 
-/** 微信式图片气泡：图为主，文件名/大小做脚注；未加载完显示占位，点击放大 */
-function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
+/** 微信式图片气泡：图为主，文件名/大小/署名/送达状态做脚注；未加载完显示占位，点击放大 */
+function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl, view }) {
   const d = msg.data || {};
   const status = d.transferStatus || msg.status;
   // 手机/服务端暂存的消息只有 msg.status（done），没有 transferStatus
@@ -139,16 +103,18 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
   fig.appendChild(slot);
 
   const cap = el('figcaption', { class: 'img-bubble-cap' });
-  cap.append(
+  const topRow = el('div', { class: 'img-bubble-row' });
+  topRow.append(
     el('span', { class: 'img-bubble-name', text: d.filename || '图片', title: d.finalPath || d.destPath || '' }),
     el('span', { class: 'img-bubble-size muted', text: fmtBytes(d.size) })
   );
   const actions = el('div', { class: 'img-bubble-actions' });
-  if (onSave) {
-    const save = el('button', { class: 'img-bubble-btn', type: 'button', title: '保存到本机', text: '⬇' });
+  const saveAction = view?.saveAction || (d.mobileStaged ? { type: 'mobile', label: '保存到本机' } : d.transferId ? { type: 'transfer', label: '保存到本机' } : null);
+  if (onSave && saveAction) {
+    const save = el('button', { class: 'img-bubble-btn', type: 'button', title: saveAction.label || '保存到本机', text: '⬇' });
     save.onclick = (ev) => {
       ev.stopPropagation();
-      onSave(d);
+      onSave(d, msg, saveAction);
     };
     actions.appendChild(save);
   }
@@ -160,7 +126,14 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
     };
     actions.appendChild(del);
   }
-  cap.appendChild(actions);
+  topRow.appendChild(actions);
+  cap.appendChild(topRow);
+
+  if (view) {
+    const stText = `${view.state?.sym ? `${view.state.sym} ` : ''}${view.state?.label || ''}`.trim();
+    const metaParts = [fmtTime(msg.ts), view.footActor, stText].filter(Boolean);
+    cap.appendChild(el('div', { class: 'img-bubble-meta muted', text: metaParts.join(' · ') }));
+  }
   fig.appendChild(cap);
 
   if (d.isDemo) {
@@ -205,33 +178,35 @@ function renderImageBubble(msg, { onSave, onDelete, getPreviewUrl }) {
   return fig;
 }
 
-export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRemove, getPreviewUrl, myId = '' } = {}) {
+export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRemove, getPreviewUrl, myId = '', sender = null, perspectiveCtx = null } = {}) {
   const d = msg.data || {};
+  const ctx = perspectiveCtx || { myId };
+  const view = describeFilePerspective(msg, sender, ctx);
   // 预览来源：手机暂存直取 / transfer 暂存 / 演示数据。
   // 没有来源（如被控端 inbox 主动上行、只有 finalPath）时不渲染图片气泡，
   // 否则微信式图片框会永远停在「加载预览…」的空框上。
   const hasPreviewSource = !!(d.transferId || d.mobileStaged || d.isDemo);
   // 图片：像微信那样直接显示图片本身，而不是"文件行"
   if (IMAGE_RE.test(d.filename || '') && typeof getPreviewUrl === 'function' && hasPreviewSource) {
-    return renderImageBubble(msg, { onSave, onDelete, getPreviewUrl });
+    return renderImageBubble(msg, { onSave, onDelete, getPreviewUrl, view });
   }
-  const inbound = d.transferDirection === 'download';
-  const status = d.transferStatus || msg.status;
   const pct = progressOf(d);
-  const st = fileState(d, msg);
-  const done = st.cls === 'done';
+  const st = view.state;
 
   const card = el('div', { class: `file-card ${st.cls}` });
   const head = el('div', { class: 'file-head' });
   head.append(
-    el('span', { class: 'file-icon', text: inbound ? '⬇' : '⬆' }),
+    el('span', { class: 'file-icon', text: view.icon }),
     el('span', { class: 'file-name', text: d.filename || '(未命名)', title: d.finalPath || d.destPath || d.srcPath || '' }),
     el('span', { class: 'file-size muted small-text', text: fmtBytes(d.size) })
   );
   const actions = el('div', { class: 'file-actions' });
-  if (inbound && status === 'ready') {
-    const save = el('button', { class: 'btn-ghost small', type: 'button', text: '保存到本机' });
-    save.onclick = () => onSave?.(d);
+  if (view.saveAction && onSave) {
+    const save = el('button', { class: 'btn-ghost small', type: 'button', text: view.saveAction.label || '保存到本机' });
+    save.onclick = (ev) => {
+      ev.stopPropagation();
+      onSave(d, msg, view.saveAction);
+    };
     actions.appendChild(save);
   }
   if (st.cls === 'uploading' && onCancel) {
@@ -287,7 +262,7 @@ export function renderFileCard(msg, { onSave, onDelete, onCancel, onRetry, onRem
   if (d.errorMsg) metaBits.push(`${d.errorCode || 'E_ERROR'}: ${d.errorMsg}`);
   if (d.finalPath) metaBits.push(d.finalPath);
   card.appendChild(el('div', { class: 'file-meta muted small-text', text: metaBits.filter(Boolean).join(' · ') }));
-  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${fileFootActor(msg, myId)}` }));
+  card.appendChild(el('div', { class: 'file-foot muted small-text', text: `${fmtTime(msg.ts)} · ${view.footActor}` }));
   return card;
 }
 

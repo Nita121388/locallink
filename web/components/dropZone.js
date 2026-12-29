@@ -47,6 +47,7 @@ export function bindDropAndPaste(target, onFiles, { pasteTarget = document } = {
     if (files.length) onFiles(files);
   };
   const onPaste = (ev) => {
+    if (ev.defaultPrevented) return;
     const items = Array.from(ev.clipboardData?.items || []);
     const files = items
       .filter((i) => i.kind === 'file')

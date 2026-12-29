@@ -733,10 +733,10 @@ try {
   }
   assert.ok(bashBin, '未找到可用的 bash（Git Bash）用于 install.sh 语法检查');
 
-  for (const rel of ['SKILL.md', 'scripts/ll.mjs', 'references/api.md']) {
+  for (const rel of ['SKILL.md', 'scripts/ad.mjs', 'scripts/ll.mjs', 'references/api.md']) {
     const r = await httpsReq('GET', `${skillBase}/raw/${rel}`);
     assert.equal(r.status, 200, `raw/${rel} 应可下载`);
-    assert.ok(r.body.length > 100, `raw/${rel} 内容过短`);
+    assert.ok(r.body.length > 30, `raw/${rel} 内容过短`);
   }
   const traversalRes = await httpsReq('GET', `${skillBase}/raw/..%2f..%2fserver%2fsrc%2fserver.js`);
   assert.equal(traversalRes.status, 404, 'raw 路径穿越必须被拒');
@@ -752,16 +752,16 @@ try {
     `Add-Type -AssemblyName System.IO.Compression.FileSystem; ` +
       `[IO.Compression.ZipFile]::ExtractToDirectory('${skillZipPath}', '${skillExtract}')`,
   ], { stdio: 'pipe' });
-  for (const rel of ['locallink/SKILL.md', 'locallink/scripts/ll.mjs', 'locallink/references/api.md', 'locallink/config.json', 'install.ps1', 'install.sh']) {
+  for (const rel of ['anydoor/SKILL.md', 'anydoor/scripts/ad.mjs', 'anydoor/scripts/ll.mjs', 'anydoor/references/api.md', 'anydoor/config.json', 'install.ps1', 'install.sh']) {
     assert.ok(fs.existsSync(path.join(skillExtract, rel)), `Skill 包缺少 ${rel}`);
   }
-  const skillCfg = JSON.parse(fs.readFileSync(path.join(skillExtract, 'locallink/config.json'), 'utf8'));
+  const skillCfg = JSON.parse(fs.readFileSync(path.join(skillExtract, 'anydoor/config.json'), 'utf8'));
   assert.equal(skillCfg.token, cliToken);
   assert.equal(skillCfg.certSha256, certFingerprint);
   console.log('[PASS 12/26] Token CRUD + Skill 分发包（ps1/sh 语法、raw 白名单、ZIP 结构、无 EncodedCommand）通过');
 
-  // ========== 测试 13：零依赖 CLI ll.mjs 全子命令 ==========
-  const llPath = path.join(projectRoot, 'skills', 'locallink', 'scripts', 'll.mjs');
+  // ========== 测试 13：零依赖 CLI ad.mjs（旧名 ll.mjs shim 等价）全子命令 ==========
+  const llPath = path.join(projectRoot, 'skills', 'anydoor', 'scripts', 'ad.mjs');
   assert.ok(fs.existsSync(llPath), `缺少 CLI: ${llPath}`);
   const llCfgPath = path.join(tmpDir, 'll-config.json');
   fs.writeFileSync(
