@@ -31,9 +31,11 @@
   .mouse-btns button:active { background: #0284c7; }
   .scroll-pair { display: flex; gap: 4px; }
   .scroll-pair button { flex: 1; padding: 0 4px; }
-  .keys-row { display: flex; gap: 6px; overflow-x: auto; }
-  .keys-row button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 30px; }
+  .keys-row { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+  .keys-row::-webkit-scrollbar { display: none; }
+  .keys-row button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 7px; padding: 4px 9px; font-size: 12px; cursor: pointer; white-space: nowrap; min-height: 29px; flex-shrink: 0; }
   .keys-row button:active { background: #0284c7; }
+  .keys-row button.warn { border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }
   .txt-row { display: flex; gap: 6px; }
   .txt-row input { flex: 1; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
   .txt-row button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font-size: 12px; cursor: pointer; white-space: nowrap; }
@@ -79,14 +81,37 @@
     </div>
     <div class="keys-row">
       <button type="button" data-key="{ESC}">Esc</button>
+      <button type="button" data-key="{BACKSPACE}" data-repeat="1" title="退格（支持长按连删）">⌫ 退格</button>
+      <button type="button" data-key="{DELETE}" data-repeat="1" class="warn" title="删除键 Delete（支持长按连删）">🗑 删除</button>
+      <button type="button" data-key="{ENTER}">↵ Enter</button>
+      <button type="button" data-key="{SPACE}">空格</button>
       <button type="button" data-key="{TAB}">Tab</button>
-      <button type="button" data-key="{WIN}">Win</button>
-      <button type="button" data-key="%{TAB}">Alt+Tab</button>
+      <button type="button" data-key="{LEFT}" data-repeat="1">←</button>
+      <button type="button" data-key="{UP}" data-repeat="1">↑</button>
+      <button type="button" data-key="{DOWN}" data-repeat="1">↓</button>
+      <button type="button" data-key="{RIGHT}" data-repeat="1">→</button>
+    </div>
+    <div class="keys-row">
       <button type="button" data-key="^a">Ctrl+A</button>
       <button type="button" data-key="^c">Ctrl+C</button>
       <button type="button" data-key="^v">Ctrl+V</button>
-      <button type="button" data-key="{ENTER}">Enter</button>
-      <button type="button" data-key="{BACKSPACE}">退格</button>
+      <button type="button" data-key="^x">Ctrl+X</button>
+      <button type="button" data-key="^z">撤销</button>
+      <button type="button" data-key="^y">重做</button>
+      <button type="button" data-key="^s">保存</button>
+      <button type="button" data-key="^w">关标签</button>
+      <button type="button" data-key="^f">查找</button>
+      <button type="button" data-key="%{TAB}">Alt+Tab</button>
+      <button type="button" data-key="%{F4}" class="warn">Alt+F4</button>
+      <button type="button" data-key="{WIN}">Win</button>
+      <button type="button" data-key="#{D}">桌面</button>
+      <button type="button" data-key="#{E}">文件</button>
+      <button type="button" data-key="{F5}">刷新 F5</button>
+      <button type="button" data-key="{F2}">重命名 F2</button>
+      <button type="button" data-key="{HOME}">Home</button>
+      <button type="button" data-key="{END}">End</button>
+      <button type="button" data-key="{PGUP}">PgUp</button>
+      <button type="button" data-key="{PGDN}">PgDn</button>
     </div>
     <form class="txt-row" id="txt-form">
       <input id="txt-in" type="text" placeholder="发送文字到远程焦点（支持中英文）…" autocomplete="off" />
@@ -340,7 +365,24 @@ document.getElementById('btn-rclick').onclick = () => sendInput({ action: 'rclic
 document.getElementById('btn-scroll-up').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: 240 });
 document.getElementById('btn-scroll-down').onclick = () => sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: -240 });
 document.querySelectorAll('[data-key]').forEach((b) => {
-  b.onclick = () => sendInput({ action: 'key', key: b.getAttribute('data-key'), xNorm: cursorX, yNorm: cursorY });
+  const key = b.getAttribute('data-key');
+  const fire = () => sendInput({ action: 'key', key, xNorm: cursorX, yNorm: cursorY });
+  if (b.getAttribute('data-repeat') === '1') {
+    let holdTimer = null;
+    let repTimer = null;
+    const stop = () => { clearTimeout(holdTimer); clearInterval(repTimer); holdTimer = null; repTimer = null; };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      fire();
+      stop();
+      holdTimer = setTimeout(() => { repTimer = setInterval(fire, 110); }, 380);
+    });
+    b.addEventListener('pointerup', stop);
+    b.addEventListener('pointerleave', stop);
+    b.addEventListener('pointercancel', stop);
+  } else {
+    b.onclick = fire;
+  }
 });
 document.getElementById('txt-form').onsubmit = (e) => {
   e.preventDefault();

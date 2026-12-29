@@ -130,12 +130,21 @@ namespace AnyDoorDesktopHelper
         public const ushort VK_CONTROL = 0x11;
         public const ushort VK_MENU = 0x12;
         public const ushort VK_ESCAPE = 0x1B;
+        public const ushort VK_SPACE = 0x20;
+        public const ushort VK_PRIOR = 0x21; // PageUp
+        public const ushort VK_NEXT = 0x22;  // PageDown
+        public const ushort VK_END = 0x23;
+        public const ushort VK_HOME = 0x24;
         public const ushort VK_LEFT = 0x25;
         public const ushort VK_UP = 0x26;
         public const ushort VK_RIGHT = 0x27;
         public const ushort VK_DOWN = 0x28;
         public const ushort VK_DELETE = 0x2E;
         public const ushort VK_LWIN = 0x5B;
+        public const ushort VK_F2 = 0x71;
+        public const ushort VK_F4 = 0x73;
+        public const ushort VK_F5 = 0x74;
+        public const ushort VK_F11 = 0x7A;
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -874,6 +883,22 @@ namespace AnyDoorDesktopHelper
                 case "{DELETE}":
                 case "{DEL}":
                 case "DELETE": Native.SendVk(Native.VK_DELETE, true); return;
+                case "{SPACE}":
+                case "SPACE": Native.SendVk(Native.VK_SPACE); return;
+                case "{HOME}":
+                case "HOME": Native.SendVk(Native.VK_HOME, true); return;
+                case "{END}":
+                case "END": Native.SendVk(Native.VK_END, true); return;
+                case "{PGUP}":
+                case "PGUP": Native.SendVk(Native.VK_PRIOR, true); return;
+                case "{PGDN}":
+                case "PGDN": Native.SendVk(Native.VK_NEXT, true); return;
+                case "{F2}":
+                case "F2": Native.SendVk(Native.VK_F2); return;
+                case "{F5}":
+                case "F5": Native.SendVk(Native.VK_F5); return;
+                case "{F11}":
+                case "F11": Native.SendVk(Native.VK_F11); return;
                 case "{UP}":
                 case "UP": Native.SendVk(Native.VK_UP, true); return;
                 case "{DOWN}":
@@ -892,10 +917,24 @@ namespace AnyDoorDesktopHelper
                 case "CTRL+A": Native.SendCombo(Native.VK_CONTROL, (ushort)'A'); return;
                 case "^Z":
                 case "CTRL+Z": Native.SendCombo(Native.VK_CONTROL, (ushort)'Z'); return;
+                case "^Y":
+                case "CTRL+Y": Native.SendCombo(Native.VK_CONTROL, (ushort)'Y'); return;
                 case "^X":
                 case "CTRL+X": Native.SendCombo(Native.VK_CONTROL, (ushort)'X'); return;
+                case "^S":
+                case "CTRL+S": Native.SendCombo(Native.VK_CONTROL, (ushort)'S'); return;
+                case "^W":
+                case "CTRL+W": Native.SendCombo(Native.VK_CONTROL, (ushort)'W'); return;
+                case "^F":
+                case "CTRL+F": Native.SendCombo(Native.VK_CONTROL, (ushort)'F'); return;
                 case "%{TAB}":
                 case "ALT+TAB": Native.SendCombo(Native.VK_MENU, Native.VK_TAB); return;
+                case "%{F4}":
+                case "ALT+F4": Native.SendCombo(Native.VK_MENU, Native.VK_F4); return;
+                case "#{D}":
+                case "WIN+D": Native.SendCombo(Native.VK_LWIN, (ushort)'D'); return;
+                case "#{E}":
+                case "WIN+E": Native.SendCombo(Native.VK_LWIN, (ushort)'E'); return;
                 default: Native.SendUnicodeText(k); return;
             }
         }
