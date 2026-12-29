@@ -1,33 +1,46 @@
 import * as store from '../store.js';
-import { COPY, el, fmtBytes, fmtTime, toast } from './ui.js';
+import { COPY, el, fmtBytes, fmtTime, segmentedTabs, toast } from './ui.js';
 import { renderExecCard } from './execCard.js';
 
 const ARTIFACT_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 
+const CAP_LABELS = {
+  'artifacts.upload': '回传文件',
+  'desktop.capture': '屏幕采集',
+  'desktop.input': '键鼠输入',
+  'stream.duplex': '实时流',
+  'webrtc.signal': 'WebRTC 直连',
+  pty: '交互终端',
+  'system.inspect': '系统观测',
+};
+
 /**
- * 设备小程序视图（PRD 12-12-device-apps + Phase 1 产物回传与免重连刷新）
+ * 设备小程序与工具市场视图（PRD 12-12-device-apps + Phase 1/2/3）
  *
- * 数据来源：GET /api/devices/:id/apps[?refresh=1]（设备上线自报或主动重扫清单）
- * 运行：POST /api/devices/:id/apps/:appId/run（只发 appId + 参数，脚本正文不出设备）
- *
- * 参数表单从 manifest 声明渲染，前端不含任何业务字段的硬编码。
+ * - 「已安装」：设备已注册/已安装的插件，含参数运行、产物预览、交互式控制台入口及停用/启用/卸载
+ * - 「工具市场」：服务端内置插件目录，本机可直接一键安装/更新，跨设备可发起安装申请由目标设备本机审批
  */
 
-// 依赖注入：由 app.js 传入，避免组件反向导入（循环依赖）
 let apiRequest = null;
 let previewUrlProvider = null;
 let saveArtifactHandler = null;
-export function initAppsView({ api, getPreviewUrl, onSaveArtifact } = {}) {
+let openPluginUiHandler = null;
+
+export function initAppsView({ api, getPreviewUrl, onSaveArtifact, onOpenPluginUi } = {}) {
   apiRequest = api;
   previewUrlProvider = getPreviewUrl || null;
   saveArtifactHandler = onSaveArtifact || null;
+  openPluginUiHandler = onOpenPluginUi || null;
 }
 
 const state = {
   deviceId: null,
+  tab: 'installed', // 'installed' | 'market'
   data: null, // { apps, invalid, reportedAt, cached, online }
+  catalog: null, // { items, isOwnDevice, pendingRequests }
   loading: false,
-  formOpen: new Map(), // appId -> { params: {...}, confirm: false }
+  busyIds: new Set(),
+  formOpen: new Map(), // appId -> { params: {...} }
   running: new Set(), // appId
   runs: [], // 最近运行（内存，最多 6 条）
 };
@@ -35,6 +48,8 @@ const state = {
 export function resetAppsView() {
   state.deviceId = null;
   state.data = null;
+  state.catalog = null;
+  state.busyIds.clear();
   state.formOpen.clear();
   state.running.clear();
   state.runs = [];
@@ -48,12 +63,15 @@ function defaultsOf(app) {
   return bag;
 }
 
-/** 按 showIf 过滤当前应显示的参数 */
 function visibleParams(app, bag) {
   return (app.params || []).filter((p) => {
     if (!p.showIf) return true;
     return String(bag[p.showIf.id] ?? '') === String(p.showIf.equals);
   });
+}
+
+function escapeText(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 async function load(container, { silent = false, refresh = false } = {}) {
@@ -63,12 +81,16 @@ async function load(container, { silent = false, refresh = false } = {}) {
   state.loading = true;
   try {
     const qs = refresh ? '?refresh=1' : '';
-    const res = await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps${qs}`);
+    const [appsRes, catRes] = await Promise.all([
+      apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps${qs}`),
+      apiRequest(`/api/apps/catalog?deviceId=${encodeURIComponent(dev.deviceId)}`).catch(() => null),
+    ]);
     state.deviceId = dev.deviceId;
-    state.data = res.data;
+    state.data = appsRes.data;
+    if (catRes?.ok) state.catalog = catRes.data;
     render(container);
-    if (refresh && !silent && res.data?.online) {
-      toast(res.data.refreshed ? COPY.appRefreshDone : COPY.appRefreshFallback, 'info');
+    if (refresh && !silent && appsRes.data?.online) {
+      toast(appsRes.data.refreshed ? COPY.appRefreshDone : COPY.appRefreshFallback, 'info');
     }
   } catch (err) {
     if (!silent) toast(`读取小程序清单失败：${err.message}`, 'error');
@@ -114,10 +136,6 @@ function fieldNode(param, bag, onChange) {
   return wrap;
 }
 
-function escapeText(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 function validate(app, bag, host) {
   const missing = visibleParams(app, bag).filter((p) => p.required && !String(bag[p.id] ?? '').trim());
   host.querySelectorAll('.app-input').forEach((n) => n.classList.remove('invalid'));
@@ -133,7 +151,6 @@ function validate(app, bag, host) {
 async function run(container, app, bag) {
   const dev = store.selectedDevice();
   if (!dev) return;
-  // 只发送当前可见的参数：条件隐藏的项不传，空值不传
   const payload = {};
   for (const p of visibleParams(app, bag)) {
     const v = bag[p.id];
@@ -142,7 +159,7 @@ async function run(container, app, bag) {
   state.running.add(app.id);
   render(container);
   try {
-    const res = await apiRequest(`/api/devices/${dev.deviceId}/apps/${encodeURIComponent(app.id)}/run`, {
+    const res = await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps/${encodeURIComponent(app.id)}/run`, {
       method: 'POST',
       body: JSON.stringify({ params: payload }),
     });
@@ -154,7 +171,10 @@ async function run(container, app, bag) {
       at: Date.now(),
     });
     state.runs = state.runs.slice(0, 6);
-    toast(`「${app.name}」运行完成${res.data?.exitCode === 0 ? '' : `（退出码 ${res.data?.exitCode}）`}`, res.data?.exitCode === 0 ? 'info' : 'error');
+    toast(
+      `「${app.name}」运行完成${res.data?.exitCode === 0 ? '' : `（退出码 ${res.data?.exitCode}）`}`,
+      res.data?.exitCode === 0 ? 'info' : 'error'
+    );
   } catch (err) {
     state.runs.unshift({
       id: `${app.id}-${Date.now()}`,
@@ -171,15 +191,112 @@ async function run(container, app, bag) {
   }
 }
 
+async function withBusy(container, key, fn) {
+  if (state.busyIds.has(key)) return;
+  state.busyIds.add(key);
+  render(container);
+  try {
+    await fn();
+  } finally {
+    state.busyIds.delete(key);
+    await load(container, { silent: true });
+  }
+}
+
+async function installPlugin(container, pluginId, name) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  await withBusy(container, `install:${pluginId}`, async () => {
+    try {
+      await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps/install`, {
+        method: 'POST',
+        body: JSON.stringify({ pluginId }),
+      });
+      toast(`「${name}」已安装到本机`, 'info');
+    } catch (err) {
+      toast(`安装失败：${err.message}`, 'error');
+    }
+  });
+}
+
+async function requestInstallPlugin(container, pluginId, name) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  await withBusy(container, `req:${pluginId}`, async () => {
+    try {
+      await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps/install-requests`, {
+        method: 'POST',
+        body: JSON.stringify({ pluginId }),
+      });
+      toast(`已向设备发起「${name}」安装申请，等待该设备本机确认`, 'info');
+    } catch (err) {
+      toast(`发起申请失败：${err.message}`, 'error');
+    }
+  });
+}
+
+async function resolveInstallRequest(container, requestId, action, name) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  await withBusy(container, `req:${requestId}`, async () => {
+    try {
+      await apiRequest(
+        `/api/devices/${encodeURIComponent(dev.deviceId)}/apps/install-requests/${encodeURIComponent(requestId)}/${action}`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      toast(action === 'approve' ? `已同意并安装「${name}」` : `已拒绝「${name}」的安装申请`, 'info');
+    } catch (err) {
+      toast(`处理申请失败：${err.message}`, 'error');
+    }
+  });
+}
+
+async function togglePluginState(container, app, enabled) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  await withBusy(container, `state:${app.id}`, async () => {
+    try {
+      await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps/${encodeURIComponent(app.id)}/state`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      toast(`「${app.name}」已${enabled ? '启用' : '停用'}`, 'info');
+    } catch (err) {
+      toast(`操作失败：${err.message}`, 'error');
+    }
+  });
+}
+
+async function uninstallPlugin(container, app) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  if (!window.confirm(`确认从该设备卸载插件「${app.name}」？\n\n插件目录与配置将被清理，随时可从工具市场重新安装。`)) return;
+  await withBusy(container, `rm:${app.id}`, async () => {
+    try {
+      await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps/${encodeURIComponent(app.id)}`, {
+        method: 'DELETE',
+      });
+      toast(`「${app.name}」已卸载`, 'info');
+    } catch (err) {
+      toast(`卸载失败：${err.message}`, 'error');
+    }
+  });
+}
+
 function appCard(container, app, devOnline) {
-  const card = el('div', { class: `app-card${devOnline ? '' : ' offline'}` });
+  const disabled = app.enabled === false;
+  const isOwn = !!state.catalog?.isOwnDevice;
+  const canTighten = isOwn || !!store.state.isAdmin;
+  const card = el('div', { class: `app-card${devOnline ? '' : ' offline'}${disabled ? ' disabled-app' : ''}` });
   const head = el('div', { class: 'app-card-head' }, [
     el('span', { class: 'app-card-icon', text: app.icon || '🧩' }),
     el('div', { class: 'app-card-titles' }, [
       el('div', { class: 'app-card-name' }, [
         document.createTextNode(app.name),
         app.version ? el('span', { class: 'tag', text: `v${app.version}` }) : '',
+        disabled ? el('span', { class: 'tag tag-offline', text: COPY.appStatusDisabled }) : '',
         app.artifacts?.enabled ? el('span', { class: 'tag tag-artifact', text: COPY.appArtifactBadge }) : '',
+        app.ui ? el('span', { class: 'tag tag-artifact', text: '交互界面' }) : '',
         app.confirm ? el('span', { class: 'tag tag-exec', text: '需确认' }) : '',
       ]),
       el('div', { class: 'app-card-desc', text: app.description || '' }),
@@ -187,44 +304,163 @@ function appCard(container, app, devOnline) {
   ]);
   card.appendChild(head);
 
-  // 参数直接亮在卡片里，不藏在「运行」后面
   const bag = state.formOpen.get(app.id)?.params || defaultsOf(app);
-  const form = el('div', { class: 'app-card-form' });
-  for (const p of visibleParams(app, bag)) {
-    form.appendChild(
-      fieldNode(p, bag, () => {
-        state.formOpen.set(app.id, { params: bag });
-        render(container);
+  if (!app.ui) {
+    const form = el('div', { class: 'app-card-form' });
+    for (const p of visibleParams(app, bag)) {
+      form.appendChild(
+        fieldNode(p, bag, () => {
+          state.formOpen.set(app.id, { params: bag });
+          render(container);
+        })
+      );
+    }
+    if (form.children.length) card.appendChild(form);
+    else card.appendChild(el('div', { class: 'app-card-noparam', text: '无参数' }));
+  }
+
+  const manage = el('div', { class: 'app-card-manage' });
+  if (devOnline && disabled && isOwn) {
+    manage.appendChild(
+      el('button', {
+        class: 'btn btn-ghost small',
+        type: 'button',
+        text: COPY.appEnableBtn,
+        onclick: () => togglePluginState(container, app, true),
+      })
+    );
+  } else if (devOnline && !disabled && canTighten) {
+    manage.appendChild(
+      el('button', {
+        class: 'btn btn-ghost small',
+        type: 'button',
+        text: COPY.appDisableBtn,
+        onclick: () => togglePluginState(container, app, false),
       })
     );
   }
-  if (form.children.length) card.appendChild(form);
-  else card.appendChild(el('div', { class: 'app-card-noparam', text: '无参数' }));
+  if (devOnline && app.managed && canTighten) {
+    manage.appendChild(
+      el('button', {
+        class: 'btn btn-ghost small',
+        type: 'button',
+        text: COPY.appUninstallBtn,
+        onclick: () => uninstallPlugin(container, app),
+      })
+    );
+  }
 
   const foot = el('div', { class: 'app-card-foot' }, [
     el('span', {
       class: 'app-card-meta',
-      text: `${(app.params || []).length} 个参数 · 超时 ${app.timeoutSec >= 3600 ? app.timeoutSec / 3600 + ' 小时' : app.timeoutSec + ' 秒'}`,
+      text: app.ui
+        ? `独立进程插件 · ${app.runtime || 'worker'}`
+        : `${(app.params || []).length} 个参数 · 超时 ${app.timeoutSec >= 3600 ? app.timeoutSec / 3600 + ' 小时' : app.timeoutSec + ' 秒'}`,
+    }),
+    manage,
+  ]);
+
+  if (app.ui && openPluginUiHandler) {
+    const openBtn = el('button', {
+      class: 'btn btn-primary small',
+      text: COPY.appOpenUiBtn,
+      disabled: !devOnline || disabled ? 'disabled' : null,
+      type: 'button',
+      onclick: () => {
+        if (!devOnline || disabled) return;
+        const dev = store.selectedDevice();
+        if (dev) openPluginUiHandler({ device: dev, app });
+      },
+    });
+    foot.appendChild(openBtn);
+  } else {
+    const isRunning = state.running.has(app.id);
+    const btn = el('button', {
+      class: 'btn btn-primary small',
+      text: isRunning ? '运行中…' : (app.params || []).length ? '运行' : '一键运行',
+      disabled: !devOnline || disabled || isRunning ? 'disabled' : null,
+      type: 'button',
+    });
+    btn.onclick = () => {
+      if (!devOnline || disabled) return;
+      if (!validate(app, bag, card)) return;
+      if (app.confirm) {
+        const ok = window.confirm(`确认运行「${app.name}」？\n\n它会在目标机器上执行本机脚本，可能改动文件或产物。`);
+        if (!ok) return;
+      }
+      state.formOpen.set(app.id, { params: bag });
+      run(container, app, bag);
+    };
+    foot.appendChild(btn);
+  }
+
+  card.appendChild(foot);
+  return card;
+}
+
+function marketCard(container, item, devOnline, isOwn) {
+  const card = el('div', { class: `app-card${devOnline && item.compatible ? '' : ' offline'}` });
+  card.appendChild(
+    el('div', { class: 'app-card-head' }, [
+      el('span', { class: 'app-card-icon', text: item.icon || '🧩' }),
+      el('div', { class: 'app-card-titles' }, [
+        el('div', { class: 'app-card-name' }, [
+          document.createTextNode(item.name),
+          el('span', { class: 'tag', text: `v${item.version}` }),
+          item.installStatus === 'installed' ? el('span', { class: 'tag tag-artifact', text: '已安装' }) : '',
+          item.installStatus === 'disabled' ? el('span', { class: 'tag tag-offline', text: COPY.appStatusDisabled }) : '',
+          !item.compatible ? el('span', { class: 'tag tag-offline', text: '平台不兼容' }) : '',
+        ]),
+        el('div', { class: 'app-card-desc', text: item.description || '' }),
+      ]),
+    ])
+  );
+
+  if (item.capabilities?.length) {
+    const caps = el('div', { class: 'app-card-caps' });
+    for (const c of item.capabilities) {
+      caps.appendChild(el('span', { class: 'tag', text: CAP_LABELS[c] || c }));
+    }
+    card.appendChild(caps);
+  }
+
+  const foot = el('div', { class: 'app-card-foot' }, [
+    el('span', {
+      class: 'app-card-meta',
+      text: `${fmtBytes(item.bundleBytes)} · SHA256 ${String(item.bundleSha256 || '').slice(0, 8)}`,
     }),
   ]);
-  const isRunning = state.running.has(app.id);
-  const btn = el('button', {
-    class: 'btn btn-primary small',
-    text: isRunning ? '运行中…' : (app.params || []).length ? '运行' : '一键运行',
-    disabled: !devOnline || isRunning ? 'disabled' : null,
-    type: 'button',
-  });
-  btn.onclick = () => {
-    if (!devOnline) return;
-    if (!validate(app, bag, card)) return;
-    if (app.confirm) {
-      const ok = window.confirm(`确认运行「${app.name}」？\n\n它会在目标机器上执行本机脚本，可能改动文件或产物。`);
-      if (!ok) return;
-    }
-    state.formOpen.set(app.id, { params: bag });
-    run(container, app, bag);
-  };
-  foot.appendChild(btn);
+
+  const busy = state.busyIds.has(`install:${item.id}`) || state.busyIds.has(`req:${item.id}`);
+  if (isOwn) {
+    const label = busy
+      ? '处理中…'
+      : item.installStatus === 'update_available'
+        ? COPY.appUpdateBtn
+        : item.installStatus === 'installed'
+          ? '重装'
+          : COPY.appInstallBtn;
+    foot.appendChild(
+      el('button', {
+        class: `btn ${item.installStatus === 'installed' ? 'btn-secondary' : 'btn-primary'} small`,
+        type: 'button',
+        text: label,
+        disabled: !devOnline || !item.compatible || busy ? 'disabled' : null,
+        onclick: () => installPlugin(container, item.id, item.name),
+      })
+    );
+  } else {
+    const hasPending = !!item.pendingRequest;
+    foot.appendChild(
+      el('button', {
+        class: 'btn btn-secondary small',
+        type: 'button',
+        text: busy ? '提交中…' : hasPending ? COPY.appRequestPending : COPY.appRequestInstallBtn,
+        disabled: !item.compatible || busy || hasPending || item.installStatus === 'installed' ? 'disabled' : null,
+        onclick: () => requestInstallPlugin(container, item.id, item.name),
+      })
+    );
+  }
   card.appendChild(foot);
   return card;
 }
@@ -287,13 +523,14 @@ function renderArtifactBox(artifact, deviceId) {
     artifact.sentToChat ? el('span', { class: 'tag', text: COPY.appArtifactSentToChat }) : '',
   ]);
   if (saveArtifactHandler && artifact.transferId) {
-    const saveBtn = el('button', {
-      class: 'btn btn-secondary small app-artifact-save',
-      type: 'button',
-      text: COPY.appArtifactSave,
-      onclick: () => saveArtifactHandler({ transferId: artifact.transferId, filename: artifact.filename }),
-    });
-    meta.appendChild(saveBtn);
+    meta.appendChild(
+      el('button', {
+        class: 'btn btn-secondary small app-artifact-save',
+        type: 'button',
+        text: COPY.appArtifactSave,
+        onclick: () => saveArtifactHandler({ transferId: artifact.transferId, filename: artifact.filename }),
+      })
+    );
   }
   box.appendChild(meta);
   return box;
@@ -313,7 +550,6 @@ function runResultCard(rec) {
     box.appendChild(el('pre', { class: 'app-run-pre', text: rec.error.msg }));
     return box;
   }
-  // 复用聊天里的 exec 卡片：数据结构一致，不重复实现渲染
   const msg = {
     msgId: rec.id,
     kind: 'exec',
@@ -361,22 +597,101 @@ function render(container) {
   if (!container) return;
   const dev = store.selectedDevice();
   const data = state.data;
-  container.querySelector('#apps-list').innerHTML = '';
-  container.querySelector('#apps-runs').innerHTML = '';
-
+  const tabsHost = container.querySelector('#apps-tabs-host');
+  const reqHost = container.querySelector('#apps-requests');
   const meta = container.querySelector('#apps-meta');
   const hint = container.querySelector('#apps-hint');
   const list = container.querySelector('#apps-list');
+  const runsWrap = container.querySelector('#apps-runs-wrap');
   const runsBox = container.querySelector('#apps-runs');
+
+  list.innerHTML = '';
+  runsBox.innerHTML = '';
+
+  if (tabsHost) {
+    tabsHost.innerHTML = '';
+    const marketCount = state.catalog?.items?.length || 0;
+    const instCount = data?.apps?.length || 0;
+    tabsHost.appendChild(
+      segmentedTabs(
+        [
+          { id: 'installed', label: `${COPY.appTabInstalled} (${instCount})` },
+          { id: 'market', label: `${COPY.appTabMarket}${marketCount ? ` (${marketCount})` : ''}` },
+        ],
+        state.tab,
+        (next) => {
+          state.tab = next;
+          render(container);
+        }
+      )
+    );
+  }
 
   if (!dev) {
     meta.textContent = '';
-    hint.textContent = '先选择一台设备。';
+    hint.textContent = COPY.pickDevice;
+    reqHost?.classList.add('hidden');
     return;
   }
 
   const online = !!(data?.online ?? dev.online);
   const apps = data?.apps || [];
+  const isOwn = !!state.catalog?.isOwnDevice;
+  const pendingReqs = state.catalog?.pendingRequests || [];
+
+  // 本机待审批的安装申请横幅（设备主权）
+  if (reqHost) {
+    reqHost.innerHTML = '';
+    if (pendingReqs.length) {
+      reqHost.classList.remove('hidden');
+      for (const r of pendingReqs) {
+        const banner = el('div', { class: 'app-req-banner' }, [
+          el('span', {
+            text: `📩 ${r.requestedBy} 建议在这台设备安装「${r.pluginName}」(v${r.version})${isOwn ? ' — 请本机确认' : ' — 等待目标设备本机确认'}`,
+          }),
+        ]);
+        const actions = el('div', { class: 'app-req-actions' });
+        if (isOwn) {
+          actions.appendChild(
+            el('button', {
+              class: 'btn btn-primary small',
+              type: 'button',
+              text: '同意并安装',
+              disabled: !online ? 'disabled' : null,
+              onclick: () => resolveInstallRequest(container, r.requestId, 'approve', r.pluginName),
+            })
+          );
+        }
+        if (isOwn || store.state.isAdmin) {
+          actions.appendChild(
+            el('button', {
+              class: 'btn btn-ghost small',
+              type: 'button',
+              text: '拒绝',
+              onclick: () => resolveInstallRequest(container, r.requestId, 'deny', r.pluginName),
+            })
+          );
+        }
+        banner.appendChild(actions);
+        reqHost.appendChild(banner);
+      }
+    } else {
+      reqHost.classList.add('hidden');
+    }
+  }
+
+  if (state.tab === 'market') {
+    const items = state.catalog?.items || [];
+    meta.textContent = isOwn ? '本机模式 · 可直接安装' : '远端视角 · 需由目标设备本机确认安装';
+    hint.textContent = items.length
+      ? '每个设备独立决定是否安装插件；插件在设备独立沙箱中运行，不影响核心收发功能。'
+      : '工具市场暂无可用插件。';
+    for (const item of items) list.appendChild(marketCard(container, item, online, isOwn));
+    if (runsWrap) runsWrap.classList.add('hidden');
+    return;
+  }
+
+  if (runsWrap) runsWrap.classList.remove('hidden');
   meta.textContent = apps.length
     ? `${apps.length} 个 · ${online ? '清单实时' : `上次在线 ${data?.reportedAt ? new Date(data.reportedAt).toLocaleString('zh-CN') : '未知'}`}`
     : '';
@@ -384,7 +699,7 @@ function render(container) {
   if (data?.cached && !online && apps.length) {
     hint.textContent = '设备当前离线，显示的是它上次上报的清单；点运行会被拒绝。';
   } else if (!apps.length) {
-    hint.textContent = `这台设备还没有注册小程序：把带 manifest.json 和 run.ps1 的目录放进它的 apps 目录，重连后自动出现。`;
+    hint.textContent = '这台设备还没有安装插件：切到「工具市场」挑选安装，或把自定义目录放进本机 apps 目录。';
   } else if (data?.invalid?.length) {
     hint.textContent = `${data.invalid.length} 个目录未能识别（${data.invalid.map((i) => `${i.dir}: ${i.reason}`).join('；')}）`;
   } else {
@@ -400,7 +715,6 @@ function render(container) {
   }
 }
 
-/** 挂载一次：切换设备或点刷新时重新拉取（手动点刷新触发设备重扫） */
 export function mountAppsView() {
   const container = document.getElementById('apps-view');
   if (!container || container.dataset.bound === '1') return;
@@ -415,12 +729,20 @@ export async function renderAppsView() {
   if (!dev) return;
   if (state.deviceId !== dev.deviceId) {
     state.data = null;
+    state.catalog = null;
     state.formOpen.clear();
     state.runs = [];
     await load(container);
     return;
   }
   render(container);
-  // 每次进入都静默刷新一次：设备可能刚上线，清单变了
   await load(container, { silent: true });
+}
+
+export function onAppsChangedEvent(deviceId) {
+  const container = document.getElementById('apps-view');
+  if (!container || container.classList.contains('hidden')) return;
+  if (store.state.selectedDeviceId === deviceId) {
+    load(container, { silent: true });
+  }
 }

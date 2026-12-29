@@ -33,6 +33,17 @@ export const COPY = {
   appArtifactPreviewFailed: '预览暂不可用，可点击保存到本机',
   appRefreshDone: '已重新扫描本机小程序清单',
   appRefreshFallback: '设备暂不支持实时重扫，已展示最近缓存清单',
+  appTabInstalled: '已安装',
+  appTabMarket: '工具市场',
+  appStatusDisabled: '已停用',
+  appInstallBtn: '安装到本机',
+  appUpdateBtn: '更新插件',
+  appRequestInstallBtn: '申请安装',
+  appRequestPending: '已申请（待本机确认）',
+  appDisableBtn: '停用',
+  appEnableBtn: '启用',
+  appUninstallBtn: '卸载',
+  appOpenUiBtn: '打开控制台',
 };
 
 export function el(tag, props = {}, children = []) {

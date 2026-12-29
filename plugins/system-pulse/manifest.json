@@ -1,0 +1,23 @@
+{
+  "id": "system-pulse",
+  "name": "设备脉搏",
+  "version": "1.0.0",
+  "kind": "action",
+  "category": "utility",
+  "platforms": ["win32", "darwin", "linux"],
+  "capabilities": ["system.inspect"],
+  "icon": "📊",
+  "description": "一键查看本机运行态、内存/磁盘占用、高占用进程与监听端口（免开远程桌面）",
+  "timeoutSec": 20,
+  "confirm": false,
+  "params": [
+    {
+      "id": "filter",
+      "label": "关键词筛选（可选）",
+      "type": "string",
+      "required": false,
+      "placeholder": "如 node / python / 8100",
+      "hint": "留空则展示总览与内存占用 Top 10 进程"
+    }
+  ]
+}

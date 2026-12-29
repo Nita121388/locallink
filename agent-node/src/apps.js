@@ -13,7 +13,18 @@ import path from 'node:path';
 
 export const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const APP_VERSION_RE = /^[0-9A-Za-z._-]{1,32}$/;
-export const APP_KINDS = new Set(['action']);
+export const APP_KINDS = new Set(['action', 'interactive', 'service']);
+export const APP_RUNTIMES = new Set(['script', 'worker']);
+export const APP_PLATFORMS = new Set(['win32', 'darwin', 'linux']);
+export const APP_CAPABILITIES = new Set([
+  'artifacts.upload',
+  'desktop.capture',
+  'desktop.input',
+  'stream.duplex',
+  'webrtc.signal',
+  'pty',
+  'system.inspect',
+]);
 export const PARAM_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const PARAM_TYPES = new Set(['string', 'choice', 'secret']);
 export const MAX_PARAMS = 32;
@@ -224,6 +235,51 @@ export function parseManifest(dirName, rawText) {
   const artCheck = validateArtifacts(raw.artifacts);
   if (!artCheck.ok) return artCheck;
 
+  let runtime = 'script';
+  if (raw.runtime !== undefined && raw.runtime !== null) {
+    if (typeof raw.runtime !== 'string' || !APP_RUNTIMES.has(raw.runtime.trim())) {
+      return invalid(`runtime 非法（可选 ${[...APP_RUNTIMES].join(' / ')}）: ${JSON.stringify(raw.runtime)}`);
+    }
+    runtime = raw.runtime.trim();
+  }
+
+  let category = 'utility';
+  if (raw.category !== undefined && raw.category !== null && raw.category !== '') {
+    if (typeof raw.category !== 'string' || raw.category.trim().length > 24) {
+      return invalid('category 必须是长度 <= 24 的字符串');
+    }
+    category = raw.category.trim();
+  }
+
+  let platforms = null;
+  if (raw.platforms !== undefined && raw.platforms !== null) {
+    if (!Array.isArray(raw.platforms) || raw.platforms.some((p) => typeof p !== 'string' || !APP_PLATFORMS.has(p))) {
+      return invalid(`platforms 必须是 [${[...APP_PLATFORMS].join(', ')}] 的子集`);
+    }
+    platforms = [...new Set(raw.platforms)];
+  }
+
+  let capabilities = [];
+  if (raw.capabilities !== undefined && raw.capabilities !== null) {
+    if (!Array.isArray(raw.capabilities) || raw.capabilities.some((c) => typeof c !== 'string' || !APP_CAPABILITIES.has(c))) {
+      return invalid(`capabilities 含未声明能力（允许：${[...APP_CAPABILITIES].join(', ')}）`);
+    }
+    capabilities = [...new Set(raw.capabilities)];
+  }
+
+  let ui = null;
+  if (raw.ui !== undefined && raw.ui !== null) {
+    if (typeof raw.ui !== 'object' || Array.isArray(raw.ui)) {
+      return invalid('ui 必须是对象');
+    }
+    const entry = typeof raw.ui.entry === 'string' ? raw.ui.entry.trim() : '';
+    if (!entry || entry.includes('..') || entry.startsWith('/') || entry.includes('\\') || !entry.startsWith('ui/')) {
+      return invalid('ui.entry 必须是 ui/ 下的安全相对路径');
+    }
+    const mode = raw.ui.mode === 'fullscreen' ? 'fullscreen' : 'inline';
+    ui = { entry, mode };
+  }
+
   const { params, problems } = validateParams(raw.params);
 
   let timeoutSec = Number(raw.timeoutSec);
@@ -234,6 +290,8 @@ export function parseManifest(dirName, rawText) {
     id,
     name,
     kind,
+    runtime,
+    category,
     description: asString(raw.description, 300),
     icon: asString(raw.icon, 8),
     timeoutSec,
@@ -241,6 +299,9 @@ export function parseManifest(dirName, rawText) {
     params,
   };
   if (version) app.version = version;
+  if (platforms) app.platforms = platforms;
+  if (capabilities.length) app.capabilities = capabilities;
+  if (ui) app.ui = ui;
   if (artCheck.artifacts) app.artifacts = artCheck.artifacts;
   if (typeof raw.run === 'string' && raw.run.trim()) app.run = raw.run.trim().slice(0, 80);
   const out = { ok: true, app };
@@ -250,9 +311,11 @@ export function parseManifest(dirName, rawText) {
 
 /**
  * 扫描 apps 根目录。不存在则视为空（不是错误）。
+ * @param {string} rootDir
+ * @param {object} [pluginState] 可选 plugins.json 状态对象（含 plugins[id].enabled / managed / bundleSha256）
  * @returns {{apps: object[], invalid: {dir: string, reason: string}[]}}
  */
-export function scanApps(rootDir) {
+export function scanApps(rootDir, pluginState = null) {
   const apps = [];
   const invalidList = [];
   if (!rootDir) return { apps, invalid: invalidList };
@@ -262,6 +325,7 @@ export function scanApps(rootDir) {
   } catch {
     return { apps, invalid: invalidList };
   }
+  const stateMap = pluginState?.plugins && typeof pluginState.plugins === 'object' ? pluginState.plugins : {};
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const dirName = entry.name;
@@ -286,12 +350,22 @@ export function scanApps(rootDir) {
       invalidList.push({ dir: dirName, reason: parsed.reason });
       continue;
     }
-    const runPath = pickRunScript(dirPath, parsed.app.run, files);
+    const runPath = parsed.app.runtime === 'worker'
+      ? pickRunScript(dirPath, parsed.app.run || 'worker.mjs', files)
+      : pickRunScript(dirPath, parsed.app.run, files);
     if (!runPath) {
       invalidList.push({ dir: dirName, reason: `缺少启动脚本（run.ps1 / run.bat / run.sh${parsed.app.run ? `，或 manifest 指定的 ${parsed.app.run}` : ''}）` });
       continue;
     }
-    apps.push({ ...parsed.app, runPath, dirPath });
+    const meta = stateMap[parsed.app.id] || null;
+    apps.push({
+      ...parsed.app,
+      runPath,
+      dirPath,
+      enabled: meta ? meta.enabled !== false : true,
+      managed: !!meta?.managed,
+      bundleSha256: meta?.bundleSha256 || '',
+    });
   }
   apps.sort((a, b) => a.id.localeCompare(b.id));
   return { apps, invalid: invalidList };
@@ -303,13 +377,21 @@ export function toPublicApp(app) {
     id: app.id,
     name: app.name,
     kind: app.kind || 'action',
+    runtime: app.runtime || 'script',
+    category: app.category || 'utility',
     description: app.description || '',
     icon: app.icon || '',
     timeoutSec: app.timeoutSec,
     confirm: !!app.confirm,
+    enabled: app.enabled !== false,
+    managed: !!app.managed,
     params: app.params || [],
   };
   if (app.version) out.version = app.version;
+  if (app.platforms) out.platforms = app.platforms;
+  if (app.capabilities?.length) out.capabilities = app.capabilities;
+  if (app.ui) out.ui = app.ui;
+  if (app.bundleSha256) out.bundleSha256 = app.bundleSha256;
   if (app.artifacts?.enabled) {
     out.artifacts = {
       enabled: true,

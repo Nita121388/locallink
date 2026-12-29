@@ -15,6 +15,7 @@ import { createLogger, PowerManager } from './power.js';
 import { downloadToFile, uploadFile } from './tls.js';
 import { sendWol } from './wol.js';
 import { prepareRun, scanApps, toPublicApp } from './apps.js';
+import { PluginManager } from './pluginManager.js';
 
 const MAX_CAPTURE_BYTES = 512 * 1024;
 const BACKOFF_STEPS = [3_000, 10_000, 30_000, 60_000, 300_000];
@@ -139,6 +140,7 @@ export class ProfileAgent extends EventEmitter {
       localHandler: (pathname, method, body) => this._handleLocalApi(pathname, method, body),
     });
     this.macAddresses = collectMacAddresses();
+    this.pluginManager = new PluginManager(profile.appsDir, this.log);
     this._loadPresence();
   }
 
@@ -531,6 +533,9 @@ export class ProfileAgent extends EventEmitter {
       'storage.clean': this._storageClean,
       'wol.send': this._wolSend,
       'apps.refresh': this._appsRefresh,
+      'app.install': this._appInstall,
+      'app.setState': this._appSetState,
+      'app.uninstall': this._appUninstall,
     };
     return map[type] || null;
   }
@@ -1067,12 +1072,37 @@ export class ProfileAgent extends EventEmitter {
 
   /** apps.refresh：免重连重扫本机小程序目录并返回最新清单 */
   _appsRefresh() {
-    const { apps, invalid } = scanApps(this.profile.appsDir);
-    const list = apps.map(toPublicApp);
+    const { apps, invalid } = this.pluginManager.getPublicList();
     this.log.info(
-      `小程序清单已刷新：${list.length} 个可用${invalid.length ? `，${invalid.length} 个无效` : ''}（目录 ${this.profile.appsDir}）`
+      `小程序清单已刷新：${apps.length} 个可用${invalid.length ? `，${invalid.length} 个无效` : ''}（目录 ${this.profile.appsDir}）`
     );
-    return { apps: list, invalid };
+    return { apps, invalid };
+  }
+
+  /** app.install：从服务端一次性 bundleUrl 拉包、验 SHA-256、原子安装并更新 plugins.json */
+  async _appInstall(data) {
+    const res = await this.pluginManager.installFromBundle({
+      pluginId: data?.pluginId,
+      expectedSha256: data?.expectedSha256,
+      bundleUrl: data?.bundleUrl,
+      certSha256: this.profile.certSha256,
+    });
+    this.auditLog(`app.install id=${data?.pluginId} ver=${res.plugin?.version || ''}`);
+    return res;
+  }
+
+  /** app.setState：启用或停用本机插件 */
+  _appSetState(data) {
+    const res = this.pluginManager.setEnabled(data?.pluginId, !!data?.enabled);
+    this.auditLog(`app.state id=${data?.pluginId} enabled=${!!data?.enabled}`);
+    return res;
+  }
+
+  /** app.uninstall：干净卸载本机插件 */
+  _appUninstall(data) {
+    const res = this.pluginManager.uninstall(data?.pluginId);
+    this.auditLog(`app.uninstall id=${data?.pluginId}`);
+    return res;
   }
 
   /**
@@ -1151,13 +1181,13 @@ export class ProfileAgent extends EventEmitter {
   /** 上报本机已注册的小程序清单（设备上线后调用一次）。 */
   reportApps() {
     try {
-      const { apps, invalid } = scanApps(this.profile.appsDir);
+      const { apps, invalid } = this.pluginManager.getPublicList();
       this._send({
         v: 1,
         id: `evt-${crypto.randomBytes(5).toString('hex')}`,
         type: 'apps.list',
         ts: Date.now(),
-        data: { apps: apps.map(toPublicApp), invalid },
+        data: { apps, invalid },
       });
       this.log.info(
         `小程序清单已上报：${apps.length} 个可用${invalid.length ? `，${invalid.length} 个无效` : ''}（目录 ${this.profile.appsDir}）`
@@ -1192,11 +1222,15 @@ export class ProfileAgent extends EventEmitter {
       this._sendErr(msg.id, 'E_UNAVAILABLE', '本机当前为「仅收发」模式，未开启允许执行命令');
       return;
     }
-    // 每次都重新扫描：设备主人删掉目录后，下一次调用立即失效
-    const { apps } = scanApps(this.profile.appsDir);
+    // 每次都重新扫描：设备主人删掉目录或停用后，下一次调用立即失效
+    const { apps } = this.pluginManager.scan();
     const app = apps.find((a) => a.id === appId);
     if (!app) {
       this._sendErr(msg.id, 'E_NOT_FOUND', `本机没有这个已注册的小程序: ${appId}`);
+      return;
+    }
+    if (app.enabled === false) {
+      this._sendErr(msg.id, 'E_DENY', `小程序 ${appId} 已被本机停用`);
       return;
     }
     const prepared = prepareRun(app, inputParams);

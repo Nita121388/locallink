@@ -21,6 +21,8 @@ import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
 import { LabelHistoryStore } from './labelHistory.js';
 import { AppsStore } from './appsStore.js';
+import { AppsCatalog } from './appsCatalog.js';
+import { registerAppsMarketplaceRoutes } from './appsRoutes.js';
 import { refreshDeviceApps, checkArtifactPermissions, finalizeRunArtifact } from './appsHelper.js';
 import {
   nameFromSeed,
@@ -62,6 +64,11 @@ export function createServerApp(configPathArg) {
   const labelHistory = new LabelHistoryStore(config.storage.labelHistoryFile);
   // 设备小程序清单快照（PRD 12-12-device-apps）：设备上线自报，离线可看上次结果
   const appsStore = new AppsStore(config.storage.appsFile);
+  // 内置工具市场与跨设备安装申请队列（Phase 2）
+  const appsCatalog = new AppsCatalog({
+    catalogDir: config.storage.pluginsCatalogDir,
+    requestsFile: config.storage.pluginRequestsFile,
+  });
   const pairing = new PairingManager(config, auth, audit);
   // 设备授权（Grant）：操作别人的设备要申请（docs/design/2026-12-08-设备授权-grant.md）
   const grants = new GrantManager(config, auth, audit);
@@ -3117,6 +3124,19 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     }
   });
 
+  // 工具市场与设备主权生命周期路由（Phase 2，独立模块）
+  registerAppsMarketplaceRoutes(app, {
+    config,
+    auth,
+    hub,
+    appsStore,
+    catalog: appsCatalog,
+    audit,
+    broadcastSse,
+    assertDeviceAccess,
+    isOwnDeviceAuth,
+  });
+
   // ========== 设备小程序：清单与运行（PRD 12-12-device-apps） ==========
   // 铁律同 /exec：闸门以目标机实时 presence 为准；调用方只发 appId + 参数，脚本正文不出设备
 
@@ -3199,6 +3219,10 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     if (!target) {
       audit.write({ action: 'app.blocked', actor: req.auth.actor, deviceId, appId, reason: 'E_NOT_FOUND' });
       return res.status(404).json({ ok: false, code: 'E_NOT_FOUND', msg: '该设备上没有这个已注册的小程序' });
+    }
+    if (target.enabled === false) {
+      audit.write({ action: 'app.blocked', actor: req.auth.actor, deviceId, appId, reason: 'E_DISABLED' });
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '该插件已被停用，请先在目标设备本机重新启用' });
     }
 
     // 5) 设备授权（Grant）：与 exec 同策略
@@ -3362,6 +3386,19 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
               : 400;
       res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
     }
+  });
+
+  // 工具市场与设备主权生命周期路由（Phase 2，独立模块）
+  registerAppsMarketplaceRoutes(app, {
+    config,
+    auth,
+    hub,
+    appsStore,
+    catalog: appsCatalog,
+    audit,
+    broadcastSse,
+    assertDeviceAccess,
+    isOwnDeviceAuth,
   });
 
   // ========== WoL 唤醒（设计 09 §4.2 模式 B / §6）：同局域网在线节点广播魔术包 ==========
@@ -4286,7 +4323,7 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     httpsServer.close();
   };
 
-  return { config, app, httpsServer, hub, transfers, messageStore, labelHistory, pairing, grants, tokenRequests, auth, audit, shutdown };
+  return { config, app, httpsServer, hub, transfers, messageStore, labelHistory, pairing, grants, tokenRequests, appsStore, appsCatalog, auth, audit, shutdown };
 }
 
 // 直接作为主模块启动

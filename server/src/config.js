@@ -41,6 +41,11 @@ export function loadConfig(configPathArg) {
       labelHistoryFile: resolveRel(raw.storage?.labelHistoryFile, './data/label-history.jsonl'),
       // 设备小程序清单快照（PRD 12-12-device-apps）：每设备一份，整文件覆盖写
       appsFile: resolveRel(raw.storage?.appsFile, './data/apps.json'),
+      // 内置插件市场目录与跨设备安装申请队列（Phase 2）
+      pluginsCatalogDir: raw.storage?.pluginsCatalogDir
+        ? resolveRel(raw.storage.pluginsCatalogDir, '../plugins')
+        : path.resolve(SERVER_ROOT, '../plugins'),
+      pluginRequestsFile: resolveRel(raw.storage?.pluginRequestsFile, './data/plugin-requests.jsonl'),
       // 服务端本地缓存的运行时安装包（Node 22 便携包 / .NET 4.8 离线包），目标机缺环境时优先从本机下
       runtimeDir: resolveRel(raw.storage?.runtimeDir, './data/runtime'),
       // 安装/连接失败时目标机自动回传的诊断报告（脱敏落盘，按条数自动轮转）

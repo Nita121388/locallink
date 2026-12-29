@@ -22,7 +22,7 @@ import {
   senderRoleTag,
 } from './perspective.js';
 import { renderMessageGroup } from './components/messageGroup.js';
-import { initAppsView, mountAppsView, renderAppsView, resetAppsView } from './components/appsView.js';
+import { initAppsView, mountAppsView, onAppsChangedEvent, renderAppsView, resetAppsView } from './components/appsView.js';
 import {
   $,
   COPY,
@@ -1674,6 +1674,14 @@ function connectSse() {
   es.addEventListener('transfer.update', (ev) => {
     store.upsertTransfer(JSON.parse(ev.data));
     renderListView();
+  });
+  es.addEventListener('apps.changed', (ev) => {
+    const { deviceId } = JSON.parse(ev.data);
+    onAppsChangedEvent(deviceId);
+  });
+  es.addEventListener('apps.request', (ev) => {
+    const { deviceId } = JSON.parse(ev.data);
+    onAppsChangedEvent(deviceId);
   });
   es.addEventListener('setup.progress', (ev) => {
     const { deviceId, step } = JSON.parse(ev.data);

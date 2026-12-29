@@ -1871,8 +1871,16 @@ body.v2-mobile .ver-badge { display: none; }
 .app-artifact-name { font-size: 12px; font-weight: 500; word-break: break-all; }
 .app-artifact-save { margin-left: auto; min-height: 32px; }
 .app-artifact-err { padding: 8px 11px; border-bottom: 1px solid var(--border); color: var(--red); background: var(--red-soft); }
+.apps-tabs-host { display: flex; align-items: center; }
+.apps-requests { margin: 10px 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.app-req-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--brand-border); background: var(--brand-soft); border-radius: var(--radius-md); font-size: 12.5px; }
+.app-req-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.app-card.disabled-app { opacity: 0.72; border-style: dashed; }
+.app-card-caps { display: flex; flex-wrap: wrap; gap: 5px; }
+.app-card-manage { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 768px) {
   .app-artifact-save { min-height: 44px; padding: 0 14px; }
+  .app-req-actions .btn, .app-card-foot .btn { min-height: 40px; }
 }
 
 /* ========== 建议与反馈弹窗（web/feedback.js） ========== */

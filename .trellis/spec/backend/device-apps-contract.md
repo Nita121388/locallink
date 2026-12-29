@@ -57,3 +57,22 @@
 #### Correct
 - 由服务端签发一次性、限体积、短 TTL 的 `transferToken`（`reserveArtifactUpload`），Agent 只扫独占 `LL_ARTIFACT_DIR` 且 `lstatSync` 拒符号链接。
 - Windows 截屏脚本先检查 `Process.GetCurrentProcess().SessionId`：`> 0` 直接本地截屏，`== 0` 才走 `WTSQueryUserToken` 投递控制台桌面。
+
+---
+
+## Scenario: Plugin Marketplace & Device-Sovereign Lifecycle (Phase 2)
+
+### 1. Signatures & Ownership Boundary
+- `GET /api/apps/catalog[?deviceId=&category=]` (`auth: read`)
+- `GET /api/apps/catalog/:pluginId/bundle/:token` (one-time 5min token, no `apiToken` needed)
+- `GET /api/apps/catalog/:pluginId/ui/*` (`auth: read`, strict CSP `connect-src 'none'`)
+- `POST /api/devices/:deviceId/apps/install` (**STRICT `isOwnDeviceAuth`** — even `admin` and CLI tokens get `403 E_DENY`)
+- `POST /api/devices/:deviceId/apps/install-requests` (`auth: read` + `assertDeviceAccess`) → `POST .../approve` (**STRICT `isOwnDeviceAuth`**) / `POST .../deny` (`isOwnDeviceAuth || admin`)
+- `POST /api/devices/:deviceId/apps/:appId/state` (`enabled: true` requires **STRICT `isOwnDeviceAuth`**; `enabled: false` allows `isOwnDeviceAuth || admin`)
+- `DELETE /api/devices/:deviceId/apps/:appId` (`isOwnDeviceAuth || admin`)
+
+### 2. Device-Side Atomic Install Contract (`agent-node/src/pluginManager.js`)
+- 持久化：`<appsDir>/plugins.json`（临时文件 + `renameSync` 原子写）。
+- 安装流程：证书固定流式拉包（上限 10MB）→ 强制校验 `SHA-256 === expectedSha256`（不匹配抛 `E_SHA` 且不动原目录）→ 路径穿越与 `manifest.json` 校验 → 解包 `.staging-*` → 备份原目录 `.bak-*` 并原子 rename，失败自动恢复原目录。
+- 停用态：`app.run` 在服务端与设备侧双重拦截 `enabled === false`（`403 E_DENY`）。
+
