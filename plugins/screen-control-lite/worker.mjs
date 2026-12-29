@@ -73,13 +73,21 @@ function ensureCompiledWinHelperExe() {
     const hash = crypto.createHash('sha256').update(csBuf).digest('hex').slice(0, 12);
     const cacheDir = pickHelperCacheDir();
     fs.mkdirSync(cacheDir, { recursive: true });
-    const exePath = path.join(cacheDir, `anydoor-desktop-helper-${hash}.exe`);
+    const fileName = `anydoor-desktop-helper-${hash}.exe`;
+    const exePath = path.join(cacheDir, fileName);
 
     const isSystem =
       os.tmpdir().toLowerCase().includes('\\windows\\temp') ||
       String(process.env.USERNAME || '').toUpperCase() === 'SYSTEM';
 
     const grantAndResolve = () => {
+      try {
+        for (const name of fs.readdirSync(cacheDir)) {
+          if (name !== fileName && name.startsWith('anydoor-desktop-helper-') && name.endsWith('.exe')) {
+            try { fs.rmSync(path.join(cacheDir, name), { force: true }); } catch {}
+          }
+        }
+      } catch {}
       if (!isSystem) return resolve(exePath);
       execFile('icacls', [cacheDir, '/grant', '*S-1-5-32-545:(OI)(CI)RX'], { windowsHide: true, timeout: 5000 }, () => {
         resolve(exePath);

@@ -13,6 +13,7 @@ import { WebSocketServer } from 'ws';
 
 const MAX_SESSIONS_PER_DEVICE = 4;
 const MAX_FRAME_BYTES = 1536 * 1024; // 1.5 MB（低于 DeviceHub 2MB 上限留安全余量）
+const MAX_CLIENT_BUFFERED_BYTES = 512 * 1024; // 慢客户端背压阈值：超过 512KB 时主动丢旧画面帧防止内存积压与排队延迟
 const WS_TOKEN_TTL_MS = 60 * 1000;
 
 export class PluginSessionBroker {
@@ -179,8 +180,24 @@ export class PluginSessionBroker {
     const session = this.sessions.get(sessionId);
     if (!session || session.closed || session.deviceId !== deviceId) return;
     if (session.clientWs && session.clientWs.readyState === 1) {
+      // 慢客户端背压保护：只丢过期视频画面帧，绝不丢 input.ack / signal / error / close
+      const payload = data?.payload;
+      if (
+        type === 'stream.data' &&
+        payload?.kind === 'frame' &&
+        session.clientWs.bufferedAmount > MAX_CLIENT_BUFFERED_BYTES
+      ) {
+        if (payload.partial) {
+          // 丢了增量帧时通知被控端下一帧补发完整关键帧，避免花屏
+          this.hub.sendOneWay(session.deviceId, 'plugin.stream.data', {
+            sessionId: session.sessionId,
+            payload: { kind: 'keyframe' },
+          });
+        }
+        return;
+      }
       try {
-        session.clientWs.send(JSON.stringify({ type, sessionId, payload: data?.payload }));
+        session.clientWs.send(JSON.stringify({ type, sessionId, payload }));
       } catch {}
     }
   }

@@ -14,10 +14,13 @@
   .pill-bar button.danger.active { background: #dc2626; border-color: #f87171; }
   .badge { font-size: 11px; color: #94a3b8; white-space: nowrap; padding: 0 4px; }
   .stage { flex: 1; display: grid; place-items: center; overflow: hidden; touch-action: none; position: relative; }
-  .canvas-img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
-  .canvas-img.fill { width: 100%; height: 100%; object-fit: cover; }
-  .canvas-img.control { cursor: crosshair; }
+  .canvas-el { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; display: none; }
+  .canvas-el.fill { width: 100%; height: 100%; object-fit: cover; }
+  .canvas-el.control { cursor: crosshair; }
   .placeholder { color: #94a3b8; font-size: 13px; text-align: center; padding: 20px; }
+  /* 0ms 本地瞄准光点：拖动触控板时零延迟跟随，远端光标到达后自动淡出 */
+  .aim-dot { position: absolute; width: 14px; height: 14px; border-radius: 999px; border: 2px solid #38bdf8; background: rgba(56, 189, 248, 0.28); box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); pointer-events: none; transform: translate(-50%, -50%); z-index: 15; opacity: 0; transition: opacity 0.22s ease; }
+  .aim-dot.visible { opacity: 1; }
   .dock { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; width: min(540px, calc(100% - 20px)); background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 16px; padding: 10px; }
   .dock.hidden { display: none; }
   .pad-row { display: flex; gap: 8px; align-items: stretch; }
@@ -43,22 +46,23 @@
     <button type="button" id="btn-mode" class="active">👁️ 仅查看</button>
     <button type="button" id="btn-fit">适配</button>
     <select id="sel-fps">
-      <option value="2">2 fps</option>
-      <option value="5" selected>5 fps</option>
-      <option value="10">10 fps</option>
+      <option value="5">5 fps</option>
+      <option value="12" selected>12 fps（增量）</option>
+      <option value="20">20 fps（极速）</option>
     </select>
     <select id="sel-q">
       <option value="45">流畅</option>
-      <option value="65" selected>清晰</option>
-      <option value="85">原画</option>
+      <option value="60" selected>清晰</option>
+      <option value="82">原画</option>
     </select>
     <button type="button" id="btn-dock">🎮 触控板</button>
     <span class="badge" id="badge">协商连接中…</span>
   </div>
 
-  <div class="stage">
-    <div class="placeholder" id="empty">正在通过 plugin.signal 协商传输通道并预热常驻采集引擎…</div>
-    <img class="canvas-img" id="img" style="display:none" alt="远程桌面" />
+  <div class="stage" id="stage">
+    <div class="placeholder" id="empty">正在通过 plugin.signal 协商增量传输通道…</div>
+    <canvas class="canvas-el" id="screen"></canvas>
+    <div class="aim-dot" id="aim-dot"></div>
   </div>
 
   <div class="dock hidden" id="dock">
@@ -95,9 +99,12 @@
   </div>
 </div>
 <script>
-const img = document.getElementById('img');
+const stage = document.getElementById('stage');
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d', { alpha: false });
 const empty = document.getElementById('empty');
 const badge = document.getElementById('badge');
+const aimDot = document.getElementById('aim-dot');
 const btnMode = document.getElementById('btn-mode');
 const btnFit = document.getElementById('btn-fit');
 const btnDock = document.getElementById('btn-dock');
@@ -112,19 +119,24 @@ const dockAck = document.getElementById('dock-ack');
 let controlMode = false;
 let cursorX = 0.5;
 let cursorY = 0.5;
-let transportLabel = '常驻低延迟';
+let transportLabel = '增量低延迟';
 let ackTimer = null;
+let aimTimer = null;
+let decodeChain = Promise.resolve();
 
 function post(msg) { window.parent.postMessage({ __anydoor: 1, ...msg }, '*'); }
 function startStream() {
-  post({ type: 'stream.data', payload: { kind: 'stream', fps: Number(selFps.value), quality: Number(selQ.value), maxWidth: 1280 } });
+  post({
+    type: 'stream.data',
+    payload: { kind: 'stream', fps: Number(selFps.value), quality: Number(selQ.value), maxWidth: 1280, delta: true },
+  });
 }
 function setControlMode(next) {
   controlMode = !!next;
   btnMode.textContent = controlMode ? '🖱️ 操控中' : '👁️ 仅查看';
   btnMode.classList.toggle('danger', controlMode);
   btnMode.classList.toggle('active', true);
-  img.classList.toggle('control', controlMode);
+  canvas.classList.toggle('control', controlMode);
   dockHint.textContent = controlMode
     ? '操控已开启 · 先点击远端输入框获得焦点再发送文字'
     : '当前为只读查看模式 · 点顶部「仅查看」切换操控';
@@ -145,12 +157,12 @@ function sendInput(payload) {
   return true;
 }
 
-function eventToNorm(e) {
-  const r = img.getBoundingClientRect();
+function getRenderedRect() {
+  const r = canvas.getBoundingClientRect();
   if (!r.width || !r.height) return null;
   let left = r.left, top = r.top, w = r.width, h = r.height;
-  if (!img.classList.contains('fill') && img.naturalWidth && img.naturalHeight) {
-    const imgRatio = img.naturalWidth / img.naturalHeight;
+  if (!canvas.classList.contains('fill') && canvas.width && canvas.height) {
+    const imgRatio = canvas.width / canvas.height;
     const boxRatio = r.width / r.height;
     if (boxRatio > imgRatio) {
       w = r.height * imgRatio;
@@ -160,40 +172,115 @@ function eventToNorm(e) {
       top = r.top + (r.height - h) / 2;
     }
   }
+  return { left, top, w, h };
+}
+
+function eventToNorm(e) {
+  const rr = getRenderedRect();
+  if (!rr) return null;
   return {
-    x: Math.min(Math.max((e.clientX - left) / w, 0), 1),
-    y: Math.min(Math.max((e.clientY - top) / h, 0), 1),
+    x: Math.min(Math.max((e.clientX - rr.left) / rr.w, 0), 1),
+    y: Math.min(Math.max((e.clientY - rr.top) / rr.h, 0), 1),
   };
+}
+
+function showLocalAim(xNorm, yNorm) {
+  const rr = getRenderedRect();
+  const sr = stage.getBoundingClientRect();
+  if (!rr || !sr.width) return;
+  aimDot.style.left = `${rr.left - sr.left + rr.w * xNorm}px`;
+  aimDot.style.top = `${rr.top - sr.top + rr.h * yNorm}px`;
+  aimDot.classList.add('visible');
+  clearTimeout(aimTimer);
+  aimTimer = setTimeout(() => aimDot.classList.remove('visible'), 750);
+}
+
+function b64ToBlob(b64, mime) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime || 'image/jpeg' });
+}
+
+async function drawFrame(p) {
+  const blob = b64ToBlob(p.dataBase64, p.mime || 'image/jpeg');
+  if (typeof createImageBitmap === 'function') {
+    const bmp = await createImageBitmap(blob);
+    try {
+      const targetW = p.width || bmp.width;
+      const targetH = p.height || bmp.height;
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      if (p.partial) {
+        ctx.drawImage(bmp, p.x || 0, p.y || 0, p.w || bmp.width, p.h || bmp.height);
+      } else {
+        ctx.drawImage(bmp, 0, 0, targetW, targetH);
+      }
+    } finally {
+      // 立即释放位图显存/内存，不累积中间数据
+      bmp.close();
+    }
+  } else {
+    const url = URL.createObjectURL(blob);
+    try {
+      await new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => {
+          const targetW = p.width || im.naturalWidth;
+          const targetH = p.height || im.naturalHeight;
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+          }
+          if (p.partial) ctx.drawImage(im, p.x || 0, p.y || 0, p.w || im.naturalWidth, p.h || im.naturalHeight);
+          else ctx.drawImage(im, 0, 0, targetW, targetH);
+          res();
+        };
+        im.onerror = rej;
+        im.src = url;
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  canvas.style.display = 'block';
+  empty.style.display = 'none';
+  const kb = ((p.dataBase64.length * 0.75) / 1024).toFixed(1);
+  badge.textContent = `${p.width || '?'}×${p.height || '?'} · ${p.partial ? '增量' : '全帧'} ${kb}KB · ${p.elapsedMs || 0}ms`;
+  // 回传 frame.ack 驱动信用流控（0 积压）
+  post({ type: 'stream.data', payload: { kind: 'frame.ack' } });
 }
 
 btnMode.onclick = () => setControlMode(!controlMode);
 btnFit.onclick = () => {
-  const fill = img.classList.toggle('fill');
+  const fill = canvas.classList.toggle('fill');
   btnFit.textContent = fill ? '拉满' : '适配';
   btnFit.classList.toggle('active', fill);
 };
 btnDock.onclick = () => {
   const open = !dock.classList.toggle('hidden');
   btnDock.classList.toggle('active', open);
-  // 打开触控板时自动进入操控模式，避免用户滑动/发字被静默拦截
   if (open && !controlMode) setControlMode(true);
 };
 selFps.onchange = startStream;
 selQ.onchange = startStream;
 
-img.onclick = (e) => {
+canvas.onclick = (e) => {
   const p = eventToNorm(e);
   if (!p) return;
   cursorX = p.x; cursorY = p.y;
+  showLocalAim(cursorX, cursorY);
   sendInput({ action: 'click', xNorm: cursorX, yNorm: cursorY });
 };
-img.ondblclick = (e) => {
+canvas.ondblclick = (e) => {
   const p = eventToNorm(e);
   if (!p) return;
   cursorX = p.x; cursorY = p.y;
   sendInput({ action: 'dblclick', xNorm: cursorX, yNorm: cursorY });
 };
-img.oncontextmenu = (e) => {
+canvas.oncontextmenu = (e) => {
   if (!controlMode) return;
   e.preventDefault();
   const p = eventToNorm(e);
@@ -201,7 +288,7 @@ img.oncontextmenu = (e) => {
   cursorX = p.x; cursorY = p.y;
   sendInput({ action: 'rclick', xNorm: cursorX, yNorm: cursorY });
 };
-img.addEventListener('wheel', (e) => {
+canvas.addEventListener('wheel', (e) => {
   if (!controlMode) return;
   e.preventDefault();
   const p = eventToNorm(e);
@@ -209,7 +296,7 @@ img.addEventListener('wheel', (e) => {
   sendInput({ action: 'scroll', xNorm: cursorX, yNorm: cursorY, delta: e.deltaY > 0 ? -180 : 180 });
 }, { passive: false });
 
-// 触控板移动节流（45ms），避免高频 pointermove 堵死单通道队列
+// 触控板移动节流（35ms）+ 0ms 本地瞄准光点即时跟随
 let lastTouch = null;
 let lastMoveSentAt = 0;
 let moveDirty = false;
@@ -225,6 +312,7 @@ pad.addEventListener('pointerdown', (e) => {
   if (!controlMode) setControlMode(true);
   lastTouch = { x: e.clientX, y: e.clientY, moved: false };
   pad.setPointerCapture(e.pointerId);
+  showLocalAim(cursorX, cursorY);
 });
 pad.addEventListener('pointermove', (e) => {
   if (!lastTouch) return;
@@ -235,8 +323,9 @@ pad.addEventListener('pointermove', (e) => {
   lastTouch.y = e.clientY;
   cursorX = Math.min(Math.max(cursorX + dx / 360, 0), 1);
   cursorY = Math.min(Math.max(cursorY + dy / 220, 0), 1);
+  showLocalAim(cursorX, cursorY);
   moveDirty = true;
-  const wait = 45 - (Date.now() - lastMoveSentAt);
+  const wait = 35 - (Date.now() - lastMoveSentAt);
   if (wait <= 0) flushMove();
   else if (!moveTimer) moveTimer = setTimeout(flushMove, wait);
 });
@@ -267,21 +356,19 @@ window.addEventListener('message', (ev) => {
   const d = ev.data;
   if (!d || d.__anydoor !== 1) return;
   if (d.type === 'session.open') {
-    post({ type: 'signal', payload: { kind: 'negotiate', caps: ['webrtc', 'persistent-stream'] } });
+    post({ type: 'signal', payload: { kind: 'negotiate', caps: ['webrtc', 'persistent-stream', 'delta'] } });
     startStream();
   } else if (d.type === 'signal') {
     const p = d.payload || {};
     if (p.kind === 'capabilities') {
-      transportLabel = p.recommendedTransport === 'webrtc-p2p' ? 'WebRTC P2P' : (p.tailscaleIp ? '常驻流 · Tailnet 可达' : '常驻低延迟流');
+      transportLabel = p.recommendedTransport === 'webrtc-p2p' ? 'WebRTC P2P' : '增量低延迟';
       badge.textContent = transportLabel;
     }
   } else if (d.type === 'stream.data') {
     const p = d.payload || {};
     if (p.kind === 'frame' && p.dataBase64) {
-      img.src = 'data:' + (p.mime || 'image/jpeg') + ';base64,' + p.dataBase64;
-      img.style.display = 'block';
-      empty.style.display = 'none';
-      badge.textContent = `${transportLabel} · ${p.width || '?'}×${p.height || '?'} · ${p.elapsedMs || 0}ms`;
+      // 串行合帧，保证增量块按序绘制且绝不丢帧错位
+      decodeChain = decodeChain.then(() => drawFrame(p)).catch(() => {});
     } else if (p.kind === 'input.ack') {
       const labelMap = { move: '光标已移动', click: '左键已点击', dblclick: '双击已发送', rclick: '右键已点击', scroll: '滚轮已发送', text: '✓ 文字已发送', key: '✓ 按键已发送' };
       flashAck(labelMap[p.action] || '✓ 已执行');
