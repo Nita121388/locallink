@@ -140,9 +140,11 @@ export async function downloadToFile({ url, dest, certSha256, expectedSize = 0, 
 }
 
 /** 上传本地文件 → url（流式），返回 { status, json, bytes } */
-export function uploadFile({ url, srcPath, certSha256, onProgress = () => {} }) {
+export function uploadFile({ url, srcPath, certSha256, sha256 = '', onProgress = () => {} }) {
   const target = new URL(url);
   const stat = fs.statSync(srcPath);
+  const headers = { 'Content-Type': 'application/octet-stream', 'Content-Length': stat.size };
+  if (sha256) headers['X-File-Sha256'] = String(sha256);
   return new Promise((resolve, reject) => {
     let settled = false;
     const fail = (err) => {
@@ -157,7 +159,7 @@ export function uploadFile({ url, srcPath, certSha256, onProgress = () => {} }) 
         port: target.port || 443,
         path: target.pathname + target.search,
         method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': stat.size },
+        headers,
         agent: false,
         rejectUnauthorized: false,
       },

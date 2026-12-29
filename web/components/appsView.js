@@ -1,20 +1,26 @@
 import * as store from '../store.js';
-import { el, fmtTime, toast } from './ui.js';
+import { COPY, el, fmtBytes, fmtTime, toast } from './ui.js';
 import { renderExecCard } from './execCard.js';
 
+const ARTIFACT_IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+
 /**
- * 设备小程序视图（PRD 12-12-device-apps）
+ * 设备小程序视图（PRD 12-12-device-apps + Phase 1 产物回传与免重连刷新）
  *
- * 数据来源：GET /api/devices/:id/apps（设备上线自报的清单缓存）
+ * 数据来源：GET /api/devices/:id/apps[?refresh=1]（设备上线自报或主动重扫清单）
  * 运行：POST /api/devices/:id/apps/:appId/run（只发 appId + 参数，脚本正文不出设备）
  *
  * 参数表单从 manifest 声明渲染，前端不含任何业务字段的硬编码。
  */
 
-// 依赖注入：api 由 app.js 传入，避免组件反向导入（循环依赖）
+// 依赖注入：由 app.js 传入，避免组件反向导入（循环依赖）
 let apiRequest = null;
-export function initAppsView({ api }) {
+let previewUrlProvider = null;
+let saveArtifactHandler = null;
+export function initAppsView({ api, getPreviewUrl, onSaveArtifact } = {}) {
   apiRequest = api;
+  previewUrlProvider = getPreviewUrl || null;
+  saveArtifactHandler = onSaveArtifact || null;
 }
 
 const state = {
@@ -50,16 +56,20 @@ function visibleParams(app, bag) {
   });
 }
 
-async function load(container, { silent = false } = {}) {
+async function load(container, { silent = false, refresh = false } = {}) {
   const dev = store.selectedDevice();
   if (!dev) return;
   if (state.loading) return;
   state.loading = true;
   try {
-    const res = await apiRequest(`/api/devices/${dev.deviceId}/apps`);
+    const qs = refresh ? '?refresh=1' : '';
+    const res = await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/apps${qs}`);
     state.deviceId = dev.deviceId;
     state.data = res.data;
     render(container);
+    if (refresh && !silent && res.data?.online) {
+      toast(res.data.refreshed ? COPY.appRefreshDone : COPY.appRefreshFallback, 'info');
+    }
   } catch (err) {
     if (!silent) toast(`读取小程序清单失败：${err.message}`, 'error');
     state.data = { apps: [], invalid: [], reportedAt: 0, cached: false, online: !!dev.online };
@@ -168,6 +178,8 @@ function appCard(container, app, devOnline) {
     el('div', { class: 'app-card-titles' }, [
       el('div', { class: 'app-card-name' }, [
         document.createTextNode(app.name),
+        app.version ? el('span', { class: 'tag', text: `v${app.version}` }) : '',
+        app.artifacts?.enabled ? el('span', { class: 'tag tag-artifact', text: COPY.appArtifactBadge }) : '',
         app.confirm ? el('span', { class: 'tag tag-exec', text: '需确认' }) : '',
       ]),
       el('div', { class: 'app-card-desc', text: app.description || '' }),
@@ -217,6 +229,76 @@ function appCard(container, app, devOnline) {
   return card;
 }
 
+function openArtifactLightbox(url) {
+  const box = document.getElementById('v2-lightbox');
+  const img = document.getElementById('v2-lightbox-img');
+  if (!box || !img) return;
+  img.src = url;
+  box.classList.remove('hidden');
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    box.classList.add('hidden');
+    img.src = '';
+    document.removeEventListener('keydown', onKey);
+  };
+  document.addEventListener('keydown', onKey);
+  box.onclick = close;
+  const btn = document.getElementById('v2-lightbox-close');
+  if (btn) btn.onclick = close;
+}
+
+function renderArtifactBox(artifact, deviceId) {
+  const box = el('div', { class: 'app-artifact-box' });
+  const isImage = ARTIFACT_IMAGE_RE.test(artifact.filename || '');
+
+  if (isImage && previewUrlProvider && artifact.transferId) {
+    const thumbWrap = el('div', { class: 'app-artifact-preview' });
+    const placeholder = el('div', { class: 'muted small-text', text: COPY.appArtifactPreviewLoading });
+    thumbWrap.appendChild(placeholder);
+    box.appendChild(thumbWrap);
+    const fakeMsg = {
+      msgId: artifact.msgId || `art-${artifact.transferId}`,
+      deviceId,
+      kind: 'file',
+      data: { transferId: artifact.transferId, filename: artifact.filename },
+    };
+    previewUrlProvider(fakeMsg)
+      .then((url) => {
+        if (!url) throw new Error('no url');
+        const img = el('img', { class: 'app-artifact-img', alt: artifact.filename || '产物图片' });
+        img.src = url;
+        img.onclick = () => openArtifactLightbox(url);
+        img.onerror = () => {
+          placeholder.textContent = COPY.appArtifactPreviewFailed;
+          if (img.parentNode === thumbWrap) thumbWrap.replaceChild(placeholder, img);
+        };
+        thumbWrap.replaceChild(img, placeholder);
+      })
+      .catch(() => {
+        placeholder.textContent = COPY.appArtifactPreviewFailed;
+      });
+  }
+
+  const meta = el('div', { class: 'app-artifact-meta' }, [
+    el('span', { class: 'app-artifact-name', text: `${isImage ? '🖼️' : '📎'} ${artifact.filename || 'artifact'}` }),
+    el('span', { class: 'muted small-text', text: fmtBytes(artifact.size || 0) }),
+    artifact.sentToChat ? el('span', { class: 'tag', text: COPY.appArtifactSentToChat }) : '',
+  ]);
+  if (saveArtifactHandler && artifact.transferId) {
+    const saveBtn = el('button', {
+      class: 'btn btn-secondary small app-artifact-save',
+      type: 'button',
+      text: COPY.appArtifactSave,
+      onclick: () => saveArtifactHandler({ transferId: artifact.transferId, filename: artifact.filename }),
+    });
+    meta.appendChild(saveBtn);
+  }
+  box.appendChild(meta);
+  return box;
+}
+
 function runResultCard(rec) {
   if (rec.error) {
     const box = el('div', { class: 'app-run-card error' });
@@ -258,6 +340,16 @@ function runResultCard(rec) {
       el('div', {
         class: 'app-run-params mono-text',
         text: Object.entries(rec.params).map(([k, v]) => `${k}=${v}`).join('  '),
+      })
+    );
+  }
+  if (rec.data?.artifact) {
+    wrap.appendChild(renderArtifactBox(rec.data.artifact, state.deviceId));
+  } else if (rec.data?.artifactError) {
+    wrap.appendChild(
+      el('div', {
+        class: 'app-artifact-err small-text',
+        text: `产物回传未完成：${rec.data.artifactError.msg || rec.data.artifactError.code || '未知原因'}`,
       })
     );
   }
@@ -308,12 +400,12 @@ function render(container) {
   }
 }
 
-/** 挂载一次：切换设备或点刷新时重新拉取 */
+/** 挂载一次：切换设备或点刷新时重新拉取（手动点刷新触发设备重扫） */
 export function mountAppsView() {
   const container = document.getElementById('apps-view');
   if (!container || container.dataset.bound === '1') return;
   container.dataset.bound = '1';
-  container.querySelector('#apps-refresh').onclick = () => load(container);
+  container.querySelector('#apps-refresh').onclick = () => load(container, { refresh: true });
 }
 
 export async function renderAppsView() {

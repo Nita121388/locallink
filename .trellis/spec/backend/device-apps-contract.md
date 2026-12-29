@@ -1,0 +1,59 @@
+# Device Apps / Plugin Runtime Contract (Phase 1+)
+
+> 对应任务：`12-12-device-apps`、`12-29-plugin-p1-screenshot`
+
+## Scenario: Plugin Artifact Upload & Live Refresh
+
+### 1. Scope / Trigger
+- Trigger: 新增跨层 RPC（`apps.refresh`）、扩展 `app.run` 载荷（`artifactUpload`）与 `TransferManager` 一次性上传槽位、以及跨平台 Manifest v2 校验。
+
+### 2. Signatures
+- REST:
+  - `GET /api/devices/:deviceId/apps[?refresh=1]` (`auth: read`)
+  - `POST /api/devices/:deviceId/apps/:appId/run` (`auth: exec`; 若目标 manifest 声明 `artifacts.enabled === true`，追加校验 `transfer` scope 与 `transfer` Grant)
+- WSS RPC:
+  - `server -> agent`: `apps.refresh` `{}` → `{ apps: PublicApp[], invalid: {dir, reason}[] }`
+  - `server -> agent`: `app.run` `{ appId, params, timeoutMs, artifactUpload?: { transferId, url, maxBytes } }` → `{ ..., artifact?: { transferId, filename, size, sha256 }, artifactError?: { code, msg } }`
+- `TransferManager`:
+  - `reserveArtifactUpload({ deviceId, actor, maxBytes, baseUrl? })`
+  - `finalizeArtifactUpload(transferId, { filename, sha256 })`
+  - `abortArtifactUpload(transferId)`
+
+### 3. Contracts
+- **Manifest v2 可选增量字段**（100% 兼容 v1）：
+  - `version`: `^[0-9A-Za-z._-]{1,32}$`
+  - `kind`: `action`（严格校验，非法值进 `invalid`，不静默回退）
+  - `artifacts`: `{ enabled: boolean, sendToChat?: boolean (default true), maxBytes?: integer in [1024, 52428800] (default 20MB) }`
+- **脚本默认选择优先级**（`pickRunScript(dirPath, runField, files, platform)`）：
+  - `win32`: `run.ps1` → `run.bat` → `run.sh`
+  - 非 `win32`（macOS / Linux）：`run.sh` → `run.ps1` → `run.bat`
+- **Agent 执行环境变量**：
+  - 仅当 `app.artifacts?.enabled && artifactUpload?.url` 时，Agent 创建本次运行独占的 `os.tmpdir()/anydoor-art-*`，注入 `LL_ARTIFACT_DIR` 与 `LL_ARTIFACT_MAX_BYTES`，并在 `finally` 中必清该目录。
+  - 上传复用 `tls.uploadFile({ url, srcPath, certSha256, sha256 })`（带 `X-File-Sha256` 头）到既有 `PUT /transfer/:token`。
+- **聊天流自动集成**：`finalizeRunArtifact` 成功后，若 `sendToChat !== false`，写入 `kind: 'file'`, `direction: 'inbound'`, `status: 'ready'`, `data.transferDirection = 'download'`, `data.transferStatus = 'ready'`，自动复用既有 `GET /api/transfers/:id/file?inline=1` 与微信式图片气泡。
+
+### 4. Validation & Error Matrix
+- 缺少 `transfer` scope 或跨设备缺 `transfer` Grant → `403 E_DENY` / `E_GRANT_REQUIRED`
+- `artifacts` 非对象 / `enabled` 非布尔 / `maxBytes` 越界 / `kind` 非法 → `parseManifest` 返回 `{ ok: false, reason }`，进 `invalid`
+- `LL_ARTIFACT_DIR` 内出现符号链接 → Agent `lstatSync` 拦截，回 `artifactError: { code: 'E_DENY' }`，服务端回收槽位
+- 产物超过 `maxBytes` → Agent 拦截 `E_LIMIT`（服务端 `handleAgentPush` 同步双防 `413 E_LIMIT`），回收槽位
+- 脚本非 0 退出 / 超时 / 无产出 → 服务端 `abortArtifactUpload` 回收令牌与暂存文件，不写空文件消息
+- 旧版 Agent 不支持 `apps.refresh` 或超时 → `GET /apps?refresh=1` 平滑降级返回缓存并标 `refreshed: false`
+
+### 5. Good / Base / Bad Cases
+- **Good**: `plugins/quick-screenshot` 写 PNG 到 `LL_ARTIFACT_DIR`，Agent 算 SHA-256 并 PUT 上传、删临时目录，服务端 finalize 并推送图片气泡进聊天流。
+- **Base**: v1 小程序无 `artifacts` 声明，服务端不下发 `artifactUpload`，Agent 不建临时目录，行为与 `v0.1.1` 完全一致。
+- **Bad**: 脚本往 `LL_ARTIFACT_DIR` 放指向 `/etc/passwd` 或宿主机文件的符号链接 → Agent `lstatSync` 拒绝上传且返回 `E_DENY`。
+
+### 6. Tests Required
+- `tests/device-apps-unit.mjs`：Manifest v2 校验、非法字段拒收、跨平台 `pickRunScript`
+- `tests/plugin-artifact-test.mjs`：真实 `agent-node` 端到端验证（产物上传 + inline 预览 + 聊天消息 + `exec-only` 权限拦截 + 超限/失败/符号链接拦截 + `?refresh=1` 热增删与旧 Agent 降级 + 真实 `plugins/quick-screenshot` 截屏）
+
+### 7. Wrong vs Correct
+#### Wrong
+- 给 Agent 下发 `apiToken` 让其直接调用户上传 API，或把截图写到硬编码路径并放宽 `pathGuard` 白名单。
+- Windows 截屏脚本无条件调用 `WTSQueryUserToken`（仅 `LocalSystem` Session 0 有效，普通用户态 `agent-node` 必报 Win32 1314）。
+
+#### Correct
+- 由服务端签发一次性、限体积、短 TTL 的 `transferToken`（`reserveArtifactUpload`），Agent 只扫独占 `LL_ARTIFACT_DIR` 且 `lstatSync` 拒符号链接。
+- Windows 截屏脚本先检查 `Process.GetCurrentProcess().SessionId`：`> 0` 直接本地截屏，`== 0` 才走 `WTSQueryUserToken` 投递控制台桌面。

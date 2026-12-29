@@ -5436,8 +5436,8 @@ function renderAll() {
   renderSettingsMenu();
 }
 
-// 小程序视图（PRD 12-12-device-apps）：注入 api，避免组件反向导入
-initAppsView({ api });
+// 小程序视图（PRD 12-12-device-apps + Phase 1 产物预览与保存）：回调注入，避免组件反向导入
+initAppsView({ api, getPreviewUrl, onSaveArtifact: saveInboundFile });
 mountAppsView();
 
 store.on('devices', () => {

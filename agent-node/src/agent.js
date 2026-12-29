@@ -530,6 +530,7 @@ export class ProfileAgent extends EventEmitter {
       'storage.stat': this._storageStat,
       'storage.clean': this._storageClean,
       'wol.send': this._wolSend,
+      'apps.refresh': this._appsRefresh,
     };
     return map[type] || null;
   }
@@ -1064,6 +1065,89 @@ export class ProfileAgent extends EventEmitter {
     this.auditLog(`exec.run shell=${normalized} exit=${payload.exitCode} ${payload.durationMs}ms`);
   }
 
+  /** apps.refresh：免重连重扫本机小程序目录并返回最新清单 */
+  _appsRefresh() {
+    const { apps, invalid } = scanApps(this.profile.appsDir);
+    const list = apps.map(toPublicApp);
+    this.log.info(
+      `小程序清单已刷新：${list.length} 个可用${invalid.length ? `，${invalid.length} 个无效` : ''}（目录 ${this.profile.appsDir}）`
+    );
+    return { apps: list, invalid };
+  }
+
+  /**
+   * 扫描本次运行独占的产物目录并上传首个最新普通文件（Phase 1）：
+   * - 用 lstatSync 严格拒绝符号链接与目录穿越，绝不外泄本机任意文件；
+   * - 体积上限取 manifest 与服务端下发值的较小值；
+   * - 无论成功失败，调用方负责在 finally 清理 artifactDir。
+   */
+  async _collectAndUploadArtifact(artifactDir, artifactUpload, maxBytes) {
+    let entries;
+    try {
+      entries = fs.readdirSync(artifactDir);
+    } catch {
+      return { artifact: null, artifactError: null };
+    }
+    let best = null;
+    for (const name of entries) {
+      if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) continue;
+      const full = path.join(artifactDir, name);
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        return { artifact: null, artifactError: { code: 'E_DENY', msg: '拒绝上传符号链接产物' } };
+      }
+      if (!st.isFile() || st.size <= 0) continue;
+      if (!best || st.mtimeMs >= best.mtimeMs) {
+        best = { name, full, size: st.size, mtimeMs: st.mtimeMs };
+      }
+    }
+    if (!best) return { artifact: null, artifactError: null };
+    if (best.size > maxBytes) {
+      return {
+        artifact: null,
+        artifactError: { code: 'E_LIMIT', msg: `产物超出体积上限（${best.size} > ${maxBytes} 字节）` },
+      };
+    }
+    const sha256 = await new Promise((resolve, reject) => {
+      const h = crypto.createHash('sha256');
+      fs.createReadStream(best.full)
+        .on('data', (c) => h.update(c))
+        .on('end', () => resolve(h.digest('hex')))
+        .on('error', reject);
+    });
+    const rawUrl = String(artifactUpload.url || '');
+    const uploadUrl = rawUrl.startsWith('/')
+      ? `${String(this.profile.baseUrl || '').replace(/\/+$/, '')}${rawUrl}`
+      : rawUrl;
+    try {
+      await uploadFile({
+        url: uploadUrl,
+        srcPath: best.full,
+        certSha256: this.profile.certSha256,
+        sha256,
+      });
+      return {
+        artifact: {
+          transferId: artifactUpload.transferId,
+          filename: best.name,
+          size: best.size,
+          sha256,
+        },
+        artifactError: null,
+      };
+    } catch (err) {
+      return {
+        artifact: null,
+        artifactError: { code: err.code || 'E_TRANSFER', msg: `产物上传失败: ${err.message}` },
+      };
+    }
+  }
+
   /** 上报本机已注册的小程序清单（设备上线后调用一次）。 */
   reportApps() {
     try {
@@ -1125,19 +1209,55 @@ export class ProfileAgent extends EventEmitter {
     const askedMs = Number(msg.data?.timeoutMs);
     const timeout = Number.isFinite(askedMs) && askedMs > 0 ? Math.min(Math.max(askedMs, 1000), declaredMs) : declaredMs;
 
-    const { result, startedAt } = await this._captureProcess({
-      bin,
-      args,
-      cwd: app.dirPath,
-      env: {
+    const artifactUpload = msg.data?.artifactUpload;
+    const canUploadArtifact = !!(
+      app.artifacts?.enabled &&
+      artifactUpload &&
+      typeof artifactUpload.url === 'string' &&
+      artifactUpload.url &&
+      artifactUpload.transferId
+    );
+    const artifactMaxBytes = canUploadArtifact
+      ? Math.min(
+          Number(app.artifacts.maxBytes) || 20 * 1024 * 1024,
+          Number(artifactUpload.maxBytes) || 20 * 1024 * 1024
+        )
+      : 0;
+    const artifactDir = canUploadArtifact ? fs.mkdtempSync(path.join(os.tmpdir(), 'anydoor-art-')) : null;
+
+    let result;
+    let startedAt;
+    let artifact = null;
+    let artifactError = null;
+    try {
+      const env = {
         ...process.env,
         ...prepared.env,
         PYTHONIOENCODING: 'utf-8',
         LANG: process.env.LANG || 'en_US.UTF-8',
-      },
-      timeout,
-      rpcId: msg.id,
-    });
+      };
+      if (artifactDir) {
+        env.LL_ARTIFACT_DIR = artifactDir;
+        env.LL_ARTIFACT_MAX_BYTES = String(artifactMaxBytes);
+      }
+      ({ result, startedAt } = await this._captureProcess({
+        bin,
+        args,
+        cwd: app.dirPath,
+        env,
+        timeout,
+        rpcId: msg.id,
+      }));
+      if (artifactDir && result.exitCode === 0 && !result.timedOut) {
+        const up = await this._collectAndUploadArtifact(artifactDir, artifactUpload, artifactMaxBytes);
+        artifact = up.artifact;
+        artifactError = up.artifactError;
+      }
+    } finally {
+      if (artifactDir) {
+        try { fs.rmSync(artifactDir, { recursive: true, force: true }); } catch {}
+      }
+    }
 
     const payload = {
       appId,
@@ -1152,6 +1272,8 @@ export class ProfileAgent extends EventEmitter {
       stderrTruncated: !!result.stderrTruncated,
       paramsEcho: prepared.echo,
     };
+    if (artifact) payload.artifact = artifact;
+    if (artifactError) payload.artifactError = artifactError;
     this.cache.append({
       kind: 'exec',
       direction: 'outbound',

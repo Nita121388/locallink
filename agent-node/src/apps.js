@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const APP_VERSION_RE = /^[0-9A-Za-z._-]{1,32}$/;
+export const APP_KINDS = new Set(['action']);
 export const PARAM_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const PARAM_TYPES = new Set(['string', 'choice', 'secret']);
 export const MAX_PARAMS = 32;
@@ -19,8 +21,12 @@ export const MAX_VALUE_LEN = 4096;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
 export const DEFAULT_TIMEOUT_SEC = 300;
 export const MAX_TIMEOUT_SEC = 3600;
+export const DEFAULT_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024;
+export const MIN_ARTIFACT_MAX_BYTES = 1024;
+export const MAX_ARTIFACT_MAX_BYTES = 50 * 1024 * 1024;
 export const MANIFEST_FILE = 'manifest.json';
-const RUN_CANDIDATES = ['run.ps1', 'run.bat', 'run.sh'];
+const RUN_CANDIDATES_WIN = ['run.ps1', 'run.bat', 'run.sh'];
+const RUN_CANDIDATES_UNIX = ['run.sh', 'run.ps1', 'run.bat'];
 
 const asString = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
 
@@ -108,10 +114,12 @@ export function validateParams(rawParams) {
 }
 
 /**
- * 在目录里找出要执行的脚本。runField 为空时按 run.ps1 / run.bat / run.sh 依次查找。
+ * 在目录里找出要执行的脚本。runField 为空时按平台优先级查找：
+ * Windows 优先 run.ps1 / run.bat / run.sh；macOS/Linux 优先 run.sh / run.ps1 / run.bat。
  * @param {string[]} files 目录内文件名列表（由调用方提供，便于测试）
+ * @param {string} [platform] 默认 process.platform，便于跨平台单测
  */
-export function pickRunScript(dirPath, runField, files) {
+export function pickRunScript(dirPath, runField, files, platform = process.platform) {
   const available = new Set(files || []);
   if (runField) {
     const name = String(runField).trim();
@@ -119,10 +127,47 @@ export function pickRunScript(dirPath, runField, files) {
     if (!available.has(name)) return null;
     return path.join(dirPath, name);
   }
-  for (const candidate of RUN_CANDIDATES) {
+  const candidates = platform === 'win32' ? RUN_CANDIDATES_WIN : RUN_CANDIDATES_UNIX;
+  for (const candidate of candidates) {
     if (available.has(candidate)) return path.join(dirPath, candidate);
   }
   return null;
+}
+
+/**
+ * 校验可选 artifacts 声明（Phase 1：不静默回退非法字段）。
+ * @returns {{ok:true, artifacts:object|null} | {ok:false, reason:string}}
+ */
+export function validateArtifacts(raw) {
+  if (raw === undefined || raw === null) return { ok: true, artifacts: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return invalid('artifacts 必须是对象');
+  }
+  if (typeof raw.enabled !== 'boolean') {
+    return invalid('artifacts.enabled 必须是布尔值');
+  }
+  if (!raw.enabled) return { ok: true, artifacts: null };
+
+  let sendToChat = true;
+  if (raw.sendToChat !== undefined) {
+    if (typeof raw.sendToChat !== 'boolean') {
+      return invalid('artifacts.sendToChat 必须是布尔值');
+    }
+    sendToChat = raw.sendToChat;
+  }
+
+  let maxBytes = DEFAULT_ARTIFACT_MAX_BYTES;
+  if (raw.maxBytes !== undefined) {
+    if (typeof raw.maxBytes !== 'number' || !Number.isFinite(raw.maxBytes) || !Number.isInteger(raw.maxBytes)) {
+      return invalid('artifacts.maxBytes 必须是整数');
+    }
+    if (raw.maxBytes < MIN_ARTIFACT_MAX_BYTES || raw.maxBytes > MAX_ARTIFACT_MAX_BYTES) {
+      return invalid(`artifacts.maxBytes 必须在 ${MIN_ARTIFACT_MAX_BYTES} 到 ${MAX_ARTIFACT_MAX_BYTES} 字节之间`);
+    }
+    maxBytes = raw.maxBytes;
+  }
+
+  return { ok: true, artifacts: { enabled: true, sendToChat, maxBytes } };
 }
 
 /**
@@ -160,6 +205,25 @@ export function parseManifest(dirName, rawText) {
   const name = asString(raw.name, 60).trim();
   if (!name) return invalid('name 必填');
 
+  let version = '';
+  if (raw.version !== undefined && raw.version !== null && raw.version !== '') {
+    if (typeof raw.version !== 'string' || !APP_VERSION_RE.test(raw.version.trim())) {
+      return invalid(`version 非法（仅允许字母/数字/点/下划线/连字符，最多 32 字符）: ${JSON.stringify(raw.version)}`);
+    }
+    version = raw.version.trim();
+  }
+
+  let kind = 'action';
+  if (raw.kind !== undefined && raw.kind !== null) {
+    if (typeof raw.kind !== 'string' || !APP_KINDS.has(raw.kind.trim())) {
+      return invalid(`kind 非法（可选 ${[...APP_KINDS].join(' / ')}）: ${JSON.stringify(raw.kind)}`);
+    }
+    kind = raw.kind.trim();
+  }
+
+  const artCheck = validateArtifacts(raw.artifacts);
+  if (!artCheck.ok) return artCheck;
+
   const { params, problems } = validateParams(raw.params);
 
   let timeoutSec = Number(raw.timeoutSec);
@@ -169,12 +233,15 @@ export function parseManifest(dirName, rawText) {
   const app = {
     id,
     name,
+    kind,
     description: asString(raw.description, 300),
     icon: asString(raw.icon, 8),
     timeoutSec,
     confirm: raw.confirm === true,
     params,
   };
+  if (version) app.version = version;
+  if (artCheck.artifacts) app.artifacts = artCheck.artifacts;
   if (typeof raw.run === 'string' && raw.run.trim()) app.run = raw.run.trim().slice(0, 80);
   const out = { ok: true, app };
   if (problems.length) out.problems = problems;
@@ -235,12 +302,21 @@ export function toPublicApp(app) {
   const out = {
     id: app.id,
     name: app.name,
+    kind: app.kind || 'action',
     description: app.description || '',
     icon: app.icon || '',
     timeoutSec: app.timeoutSec,
     confirm: !!app.confirm,
     params: app.params || [],
   };
+  if (app.version) out.version = app.version;
+  if (app.artifacts?.enabled) {
+    out.artifacts = {
+      enabled: true,
+      sendToChat: app.artifacts.sendToChat !== false,
+      maxBytes: app.artifacts.maxBytes,
+    };
+  }
   return out;
 }
 

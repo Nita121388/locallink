@@ -28,6 +28,7 @@
 | [Quality Guidelines](./quality-guidelines.md) | CI 门禁、测试约定、风格、安全红线、禁止项 | ✅ Filled |
 | [Logging Guidelines](./logging-guidelines.md) | 审计日志 vs 运行日志、字段约定、EPIPE 教训 | ✅ Filled |
 | [CA Trust & Deployment](./ca-trust-deployment.md) | 内部 CA 信任的权威来源、链证明、`LocalMachine\Root`、自提权坑、失败即交接、ESM 校验漏检 | ✅ Filled |
+| [Device Apps / Plugin Contract](./device-apps-contract.md) | 小程序/插件 Manifest v2、一次性产物上传槽位、`apps.refresh` 与跨上下文截屏契约 | ✅ Filled |
 
 ---
 

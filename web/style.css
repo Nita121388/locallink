@@ -1863,6 +1863,17 @@ body.v2-mobile .ver-badge { display: none; }
 .app-run-name { font-weight: 600; }
 .app-run-time { margin-left: auto; font-size: 10.5px; color: var(--text-muted); }
 .app-run-pre { margin: 0; padding: 9px 11px; background: var(--bg-subtle); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
+.tag-artifact { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
+.app-artifact-box { padding: 10px 11px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; background: var(--bg-subtle); }
+.app-artifact-preview { display: flex; align-items: center; }
+.app-artifact-img { max-width: 100%; max-height: 260px; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: zoom-in; object-fit: contain; background: #fff; }
+.app-artifact-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.app-artifact-name { font-size: 12px; font-weight: 500; word-break: break-all; }
+.app-artifact-save { margin-left: auto; min-height: 32px; }
+.app-artifact-err { padding: 8px 11px; border-bottom: 1px solid var(--border); color: var(--red); background: var(--red-soft); }
+@media (max-width: 768px) {
+  .app-artifact-save { min-height: 44px; padding: 0 14px; }
+}
 
 /* ========== 建议与反馈弹窗（web/feedback.js） ========== */
 .fb-modal { max-width: 620px; width: 100%; }

@@ -1,0 +1,25 @@
+{
+  "id": "quick-screenshot",
+  "name": "一键截图",
+  "version": "1.0.0",
+  "kind": "action",
+  "icon": "📸",
+  "description": "截取设备当前屏幕并自动发回聊天流（自动适配 Windows 服务态/桌面、macOS 与 Linux）",
+  "timeoutSec": 45,
+  "confirm": false,
+  "artifacts": {
+    "enabled": true,
+    "sendToChat": true,
+    "maxBytes": 20971520
+  },
+  "params": [
+    {
+      "id": "format",
+      "label": "图片格式",
+      "type": "choice",
+      "options": ["png", "jpg"],
+      "default": "png",
+      "hint": "png 清晰无损，jpg 体积更小适合弱网"
+    }
+  ]
+}

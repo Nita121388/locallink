@@ -210,7 +210,35 @@ fs.writeFileSync(path.join(hiddenDir, 'run.ps1'), 'x');
   check('S5 指定 run 命中', picked === path.join('/x', 'run.bat'), String(picked));
   check('S5 指定 run 未命中返回 null', pickRunScript('/x', 'run.bat', ['a.txt']) === null, '');
   check('S5 路径穿越被拒', pickRunScript('/x', '../evil.bat', ['../evil.bat']) === null, '');
-  check('S5 缺省优先 run.ps1', pickRunScript('/x', '', ['run.sh', 'run.ps1']) === path.join('/x', 'run.ps1'), '');
+  check('S5 缺省按平台优先（win32->run.ps1 / linux->run.sh）',
+    pickRunScript('/x', '', ['run.sh', 'run.ps1'], 'win32') === path.join('/x', 'run.ps1') &&
+    pickRunScript('/x', '', ['run.sh', 'run.ps1'], 'linux') === path.join('/x', 'run.sh') &&
+    pickRunScript('/x', '', ['run.sh', 'run.ps1'], 'darwin') === path.join('/x', 'run.sh'),
+    ''
+  );
+}
+
+// ---------------------------------------------------------------- V. Manifest v2（version/kind/artifacts）
+console.log('\n=== V. Manifest v2 增量校验 ===');
+{
+  const r = parseManifest('snap', json({
+    name: '截图',
+    version: '1.2.3-beta.1',
+    kind: 'action',
+    artifacts: { enabled: true, sendToChat: true, maxBytes: 1024 * 1024 },
+  }));
+  check('V1 合法 v2 清单通过', r.ok && r.app.version === '1.2.3-beta.1' && r.app.kind === 'action' && r.app.artifacts?.enabled === true, json(r));
+  const pub = toPublicApp(r.app);
+  check('V1 toPublicApp 透出 version/kind/artifacts', pub.version === '1.2.3-beta.1' && pub.kind === 'action' && pub.artifacts?.maxBytes === 1024 * 1024, json(pub));
+
+  check('V2 非法 kind 被拒（不静默回退）', !parseManifest('snap', json({ name: 'x', kind: 'unknown' })).ok, '');
+  check('V3 非法 version 被拒', !parseManifest('snap', json({ name: 'x', version: '1.0 bad!' })).ok, '');
+  check('V4 artifacts 非对象被拒', !parseManifest('snap', json({ name: 'x', artifacts: true })).ok, '');
+  check('V5 artifacts.enabled 非布尔被拒', !parseManifest('snap', json({ name: 'x', artifacts: { enabled: 'yes' } })).ok, '');
+  check('V6 artifacts.maxBytes 过小被拒', !parseManifest('snap', json({ name: 'x', artifacts: { enabled: true, maxBytes: 100 } })).ok, '');
+  check('V7 artifacts.maxBytes 过大被拒', !parseManifest('snap', json({ name: 'x', artifacts: { enabled: true, maxBytes: 999 * 1024 * 1024 } })).ok, '');
+  const disabled = parseManifest('snap', json({ name: 'x', artifacts: { enabled: false } }));
+  check('V8 artifacts.enabled=false 视为未启用', disabled.ok && !toPublicApp(disabled.app).artifacts, json(disabled));
 }
 
 // ---------------------------------------------------------------- R. prepareRun

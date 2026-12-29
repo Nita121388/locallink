@@ -21,6 +21,7 @@ import { TransferManager } from './transferManager.js';
 import { MessageStore } from './messageStore.js';
 import { LabelHistoryStore } from './labelHistory.js';
 import { AppsStore } from './appsStore.js';
+import { refreshDeviceApps, checkArtifactPermissions, finalizeRunArtifact } from './appsHelper.js';
 import {
   nameFromSeed,
   randomName,
@@ -3119,30 +3120,39 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
   // ========== 设备小程序：清单与运行（PRD 12-12-device-apps） ==========
   // 铁律同 /exec：闸门以目标机实时 presence 为准；调用方只发 appId + 参数，脚本正文不出设备
 
-  app.get('/api/devices/:deviceId/apps', auth.middleware('read'), (req, res) => {
+  app.get('/api/devices/:deviceId/apps', auth.middleware('read'), async (req, res) => {
     const { deviceId } = req.params;
     if (req.auth.guestId) return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能查看设备内容' });
     if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
 
-    const cached = appsStore.get(deviceId);
-    if (!cached) {
-      return res.json({
-        ok: true,
-        data: { deviceId, apps: [], invalid: [], reportedAt: 0, cached: false, online: hub.isOnline(deviceId) },
-      });
+    const wantRefresh = String(req.query?.refresh || '') === '1';
+    let cached;
+    let refreshed;
+    if (wantRefresh) {
+      const r = await refreshDeviceApps({ deviceId, hub, appsStore, audit, broadcastSse });
+      cached = r.rec;
+      refreshed = r.refreshed;
+    } else {
+      cached = appsStore.get(deviceId);
     }
-    res.json({
-      ok: true,
-      data: {
-        deviceId,
-        apps: cached.apps,
-        invalid: cached.invalid,
-        reportedAt: cached.reportedAt,
-        // 设备当前在线则清单是新鲜的；离线时前端据此标「上次在线」
-        cached: !hub.isOnline(deviceId),
-        online: hub.isOnline(deviceId),
-      },
-    });
+
+    const online = hub.isOnline(deviceId);
+    if (!cached) {
+      const data = { deviceId, apps: [], invalid: [], reportedAt: 0, cached: false, online };
+      if (wantRefresh) data.refreshed = !!refreshed;
+      return res.json({ ok: true, data });
+    }
+    const data = {
+      deviceId,
+      apps: cached.apps,
+      invalid: cached.invalid,
+      reportedAt: cached.reportedAt,
+      // 设备当前在线则清单是新鲜的；离线时前端据此标「上次在线」
+      cached: !online,
+      online,
+    };
+    if (wantRefresh) data.refreshed = !!refreshed;
+    res.json({ ok: true, data });
   });
 
   app.post('/api/devices/:deviceId/apps/:appId/run', auth.middleware('exec'), async (req, res) => {
@@ -3224,6 +3234,12 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
       });
     }
 
+    // 6.5) 若小程序声明回传产物，补核 transfer 权限并预留一次性上传槽位（Phase 1）
+    const wantsArtifact = target.artifacts?.enabled === true;
+    if (wantsArtifact && !checkArtifactPermissions({ req, res, deviceId, appId, grants, audit })) {
+      return;
+    }
+
     // 7) 超时：调用方可缩短不可延长，上限取 manifest 声明
     const declared = Math.min(Math.max(Number(target.timeoutSec) || 300, 1), 3600);
     // timeoutSec 单位为秒；调用方只能缩短，不能超过 manifest 声明
@@ -3231,6 +3247,18 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     const askedMs = Number.isFinite(asked) && asked > 0 ? Math.round(asked) * 1000 : 0;
     const clampedTimeout = askedMs ? Math.min(Math.max(askedMs, 1000), declared * 1000) : declared * 1000;
     const start = Date.now();
+
+    const effectiveBaseUrl = /:0\/?$/.test(config.publicBaseUrl || '') && req.get('host')
+      ? `https://${req.get('host')}`
+      : config.publicBaseUrl;
+    const reservedArtifact = wantsArtifact
+      ? transfers.reserveArtifactUpload({
+          deviceId,
+          actor: req.auth.actor,
+          maxBytes: target.artifacts?.maxBytes,
+          baseUrl: effectiveBaseUrl,
+        })
+      : null;
 
     const runningRec = messageStore.add({
       deviceId,
@@ -3245,12 +3273,31 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
     pushMessage(runningRec);
 
     try {
-      const data = await hub.sendRpc(
+      const rpcPayload = { appId, params: params || {}, timeoutMs: clampedTimeout };
+      if (reservedArtifact) {
+        rpcPayload.artifactUpload = {
+          transferId: reservedArtifact.transferId,
+          url: reservedArtifact.url,
+          maxBytes: reservedArtifact.maxBytes,
+        };
+      }
+      const data = await hub.sendRpc(deviceId, 'app.run', rpcPayload, clampedTimeout + 20000);
+      const { artifact, artifactError } = finalizeRunArtifact({
+        reserved: reservedArtifact,
+        data,
+        target,
         deviceId,
-        'app.run',
-        { appId, params: params || {}, timeoutMs: clampedTimeout },
-        clampedTimeout + 20000
-      );
+        req,
+        transfers,
+        messageStore,
+        senderSnapshot,
+        pushMessage,
+      });
+      const responseData = { ...data };
+      if (artifact) responseData.artifact = artifact;
+      else delete responseData.artifact;
+      if (artifactError) responseData.artifactError = artifactError;
+
       const doneRec = messageStore.update(runningRec.msgId, {
         status: data?.timedOut ? 'timeout' : data?.exitCode === 0 ? 'done' : 'error',
         data: {
@@ -3266,6 +3313,8 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
           stdoutTruncated: !!data?.stdoutTruncated,
           stderrTruncated: !!data?.stderrTruncated,
           paramsEcho: data?.paramsEcho || null,
+          artifact: artifact || null,
+          artifactError: artifactError || null,
           wallMs: Date.now() - start,
         },
       });
@@ -3279,11 +3328,14 @@ code{background:#eef2f7;padding:2px 5px;border-radius:4px}.muted{color:#64748b;f
         exitCode: data?.exitCode,
         timedOut: data?.timedOut,
         durationMs: data?.durationMs,
+        artifact: artifact ? { transferId: artifact.transferId, filename: artifact.filename, size: artifact.size, sha256: artifact.sha256 } : null,
+        artifactError: artifactError || null,
         ok: true,
       });
       broadcastSse('exec.done', { deviceId, exitCode: data?.exitCode, durationMs: data?.durationMs, appId });
-      res.json({ ok: true, data, wallMs: Date.now() - start });
+      res.json({ ok: true, data: responseData, wallMs: Date.now() - start });
     } catch (err) {
+      if (reservedArtifact) transfers.abortArtifactUpload(reservedArtifact.transferId);
       audit.write({
         action: 'app.run',
         actor: req.auth.actor,

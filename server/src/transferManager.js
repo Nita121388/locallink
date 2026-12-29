@@ -426,7 +426,8 @@ export class TransferManager extends EventEmitter {
 
     req.on('data', (chunk) => {
       totalBytes += chunk.length;
-      if (totalBytes > this.config.storage.maxFileSizeBytes) {
+      const maxBytes = transfer.maxBytes || this.config.storage.maxFileSizeBytes;
+      if (totalBytes > maxBytes) {
         req.pause();
         fail(413, 'E_LIMIT', '文件超出服务端大小上限');
         return;
@@ -526,6 +527,108 @@ export class TransferManager extends EventEmitter {
       msg: transfer.errorMsg,
       elapsedMs: data.elapsedMs,
     });
+  }
+
+  /**
+   * 为小程序产物预留一次性上传槽位（Phase 1）：
+   * 复用 PUT /transfer/:token 与 GET /api/transfers/:id/file 既有数据面，不给 Agent 发 apiToken。
+   */
+  reserveArtifactUpload({ deviceId, actor, maxBytes, baseUrl = '' }) {
+    const transferId = `art-${crypto.randomBytes(8).toString('hex')}`;
+    const stagingPath = path.join(this.config.storage.stagingDir, `${transferId}.bin`);
+    const now = Date.now();
+    const effectiveMax = Math.min(
+      Math.max(Number(maxBytes) || 20 * 1024 * 1024, 1024),
+      this.config.storage.maxFileSizeBytes
+    );
+    const transfer = {
+      transferId,
+      deviceId,
+      direction: 'download',
+      source: 'app-artifact',
+      filename: 'artifact.bin',
+      srcPath: null,
+      stagingPath,
+      maxBytes: effectiveMax,
+      size: 0,
+      sha256: null,
+      status: 'transferring',
+      bytesDone: 0,
+      bytesTotal: 0,
+      actor,
+      token: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.transfers.set(transferId, transfer);
+    const token = this._issueToken(transferId, deviceId, 'push');
+    transfer.token = token;
+    const origin = String(baseUrl || this.config.publicBaseUrl || '').replace(/\/+$/, '');
+    return {
+      transferId,
+      token,
+      url: `${origin}/transfer/${token}`,
+      maxBytes: effectiveMax,
+    };
+  }
+
+  /**
+   * 清洗产物文件名：剔除路径分隔符、控制字符与目录穿越，确保落盘/下载头安全。
+   */
+  _safeArtifactFilename(rawName) {
+    const base = path.win32.basename(path.posix.basename(String(rawName || '').trim()));
+    const cleaned = base.replace(/[\x00-\x1f\x7f<>:"|?*]/g, '').trim();
+    if (!cleaned || cleaned === '.' || cleaned === '..') return 'artifact.bin';
+    return cleaned.slice(0, 120);
+  }
+
+  /**
+   * 收尾小程序产物上传：吊销一次性令牌、校验文件存在与 SHA-256、置 ready 并记历史。
+   */
+  finalizeArtifactUpload(transferId, { filename, sha256 } = {}) {
+    const transfer = this.transfers.get(transferId);
+    if (!transfer) return { ok: false, code: 'E_NOFILE', msg: '产物上传槽位不存在' };
+    this._revokeTokenForTransfer(transfer);
+
+    if (!fs.existsSync(transfer.stagingPath) || !transfer.size) {
+      this.abortArtifactUpload(transferId);
+      return { ok: false, code: 'E_NOFILE', msg: '未收到产物文件' };
+    }
+    const wantSha = String(sha256 || '').trim().toLowerCase();
+    if (wantSha && transfer.sha256 && wantSha !== transfer.sha256.toLowerCase()) {
+      transfer.status = 'failed';
+      transfer.errorCode = 'E_SHA';
+      transfer.errorMsg = '服务端与被控端 SHA-256 不一致';
+      transfer.updatedAt = Date.now();
+      transfer.completedAt = Date.now();
+      try { fs.rmSync(transfer.stagingPath, { force: true }); } catch {}
+      this._appendHistory(transfer);
+      this.emit('transfer.update', this._publicView(transfer));
+      return { ok: false, code: 'E_SHA', msg: transfer.errorMsg };
+    }
+
+    transfer.filename = this._safeArtifactFilename(filename);
+    transfer.status = 'ready';
+    transfer.bytesDone = transfer.size;
+    transfer.bytesTotal = transfer.size;
+    transfer.updatedAt = Date.now();
+    transfer.completedAt = Date.now();
+    this._appendHistory(transfer);
+    const view = this._publicView(transfer);
+    this.emit('transfer.update', view);
+    return { ok: true, transfer: view };
+  }
+
+  /**
+   * 回收未使用或失败的小程序产物上传槽位与暂存文件（不污染历史列表）。
+   */
+  abortArtifactUpload(transferId) {
+    const transfer = this.transfers.get(transferId);
+    if (!transfer) return;
+    this._revokeTokenForTransfer(transfer);
+    this.transfers.delete(transferId);
+    try { fs.rmSync(transfer.stagingPath, { force: true }); } catch {}
+    try { fs.rmSync(`${transfer.stagingPath}.part`, { force: true }); } catch {}
   }
 
   async cancelTransfer(transferId, actor) {

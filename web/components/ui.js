@@ -26,6 +26,13 @@ export const COPY = {
   feedbackTitle: '💡 提建议与反馈',
   feedbackDropHint: '拖拽图片/文件到这里，或直接 Ctrl+V 粘贴截图，或点此选择文件',
   feedbackEmpty: '还没有提交过建议：欢迎随时吐槽、提想法，支持直接粘贴截图或拖入日志/文件',
+  appArtifactBadge: '回传文件',
+  appArtifactSentToChat: '已同步到聊天',
+  appArtifactSave: '保存到本机',
+  appArtifactPreviewLoading: '正在加载预览…',
+  appArtifactPreviewFailed: '预览暂不可用，可点击保存到本机',
+  appRefreshDone: '已重新扫描本机小程序清单',
+  appRefreshFallback: '设备暂不支持实时重扫，已展示最近缓存清单',
 };
 
 export function el(tag, props = {}, children = []) {
