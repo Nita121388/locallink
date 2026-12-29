@@ -3,7 +3,7 @@
   "name": "plugin-marketplace",
   "title": "Plugin System & Remote Control Marketplace",
   "description": "Evolve AnyDoor device apps into a DeepSeek-Harness-inspired microkernel + isolated plugin system with device-sovereign marketplace and progressive remote-control plugins (screenshot, terminal, lightweight screen control, WebRTC desktop).",
-  "status": "planning",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": null,
@@ -11,7 +11,7 @@
   "creator": "nita",
   "assignee": "nita",
   "createdAt": "2026-12-29",
-  "completedAt": null,
+  "completedAt": "2026-12-29",
   "branch": "feat/plugin-system",
   "base_branch": "audit/2026-12-10",
   "worktree_path": null,
@@ -19,7 +19,10 @@
   "pr_url": null,
   "subtasks": [],
   "children": [
-    "12-29-plugin-p1-screenshot"
+    "12-29-plugin-p1-screenshot",
+    "12-29-plugin-p2-marketplace",
+    "12-29-plugin-p3-stream-ui",
+    "12-29-plugin-p4-webrtc-remote"
   ],
   "parent": null,
   "relatedFiles": [],
