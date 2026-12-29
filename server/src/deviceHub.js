@@ -607,7 +607,7 @@ export class DeviceHub extends EventEmitter {
     });
   }
 
-  /** 手机端（纯 Web/PWA）在线判定：由 SSE 连接计数驱动 */
+  /** 手机端（纯 Web/PWA）在线判定：由 SSE 连接计数驱动，并同步刷新 lastSeenAt */
   markMobileSse(deviceId, delta) {
     if (!deviceId) return;
     const entry = (this.config.devices || []).find((d) => d.deviceId === deviceId);
@@ -615,6 +615,9 @@ export class DeviceHub extends EventEmitter {
     const next = Math.max(0, (this.mobileSse.get(deviceId) || 0) + Number(delta || 0));
     if (next === 0) this.mobileSse.delete(deviceId);
     else this.mobileSse.set(deviceId, next);
+    if (Number(delta || 0) > 0) {
+      entry.lastSeenAt = Date.now();
+    }
   }
 
   /** hello 扩展字段持久化到 config.devices（设备离线后仍可用于 WoL / 平台微标） */

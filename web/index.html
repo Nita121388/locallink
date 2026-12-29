@@ -7,7 +7,7 @@
   <title>AnyDoor</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="style.css?v=20261209j" />
+  <link rel="stylesheet" href="style.css?v=20261229m" />
 </head>
 <body>
 <div class="app">
@@ -212,13 +212,15 @@
             <div class="composer-toolbar">
               <div id="mode-switch"></div>
               <div class="quick-chips">
-                <button id="btn-composer-file" class="chip-btn">📎 添加文件</button>
+                <label id="btn-composer-image" for="composer-image" class="chip-btn" role="button" tabindex="0">🖼️ 图片</label>
+                <label id="btn-composer-file" for="composer-file" class="chip-btn" role="button" tabindex="0">📎 文件</label>
               </div>
             </div>
             <div id="composer-file-zone" class="composer-file-zone hidden">
               <div id="pending-file-list" class="pending-file-list"></div>
               <div class="pending-file-actions">
-                <button id="btn-pick-files" class="btn btn-secondary small" type="button">＋ 添加文件</button>
+                <label id="btn-pick-images" for="composer-image" class="btn btn-secondary small" role="button" tabindex="0">🖼️ 图片</label>
+                <label id="btn-pick-files" for="composer-file" class="btn btn-secondary small" role="button" tabindex="0">＋ 文件</label>
                 <span id="pending-file-hint" class="muted small-text">也可以把文件拖进来或直接粘贴</span>
                 <span class="grow"></span>
                 <button id="btn-send-files" class="btn btn-primary small" type="button" disabled>发送</button>
@@ -237,7 +239,8 @@
             <div id="composer-settings" class="adv-panel hidden">
               <label id="timeout-row">执行超时(毫秒，默认 30000) <input id="composer-timeout" class="input short-input" type="number" value="30000" min="1000" step="1000" /></label>
             </div>
-            <input id="composer-file" type="file" multiple hidden />
+            <input id="composer-file" class="sr-file-input" type="file" multiple />
+            <input id="composer-image" class="sr-file-input" type="file" accept="image/*,video/*" multiple />
           </div>
         </div>
 
@@ -248,7 +251,7 @@
               <div class="notion-title-row">
                 <h1 class="notion-h1" id="v2-notion-title">📁 远程文件</h1>
                 <div class="notion-actions">
-                  <button id="v2-btn-upload" class="btn btn-primary small" type="button">＋ 添加文件</button>
+                  <label id="v2-btn-upload" for="composer-file" class="btn btn-primary small" role="button" tabindex="0">＋ 添加文件</label>
                 </div>
               </div>
               <div class="notion-desc" id="v2-notion-desc">点文件夹进入下一级；搜索与类型筛选可即时过滤。</div>

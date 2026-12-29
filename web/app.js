@@ -2539,6 +2539,7 @@ function renderComposerMode() {
   $('composer-file-zone')?.classList.toggle('hidden', !hasAttachments);
   // 待发区已打开时，隐藏工具栏同名入口（同一动作只留一个可见入口，design R9-#5）
   $('btn-composer-file')?.classList.toggle('hidden', hasAttachments);
+  $('btn-composer-image')?.classList.toggle('hidden', hasAttachments);
   if (hasAttachments && !isExec) renderPendingFiles();
   const box = document.querySelector('.composer-box');
   if (box) box.classList.remove('hidden');
@@ -5330,8 +5331,22 @@ window.matchMedia('(max-width: 767px)').addEventListener?.('change', () => {
   autoGrow();
 });
 
-$('btn-composer-file').onclick = () => $('composer-file').click();
-$('btn-pick-files').onclick = () => $('composer-file').click();
+// 移动端兼容：#btn-composer-file / #btn-composer-image / #btn-pick-files / #btn-pick-images 均已改为原生 <label for="...">，
+// 直接由浏览器原生手势触发文件/相册选择器（规避 iOS Safari/微信/安卓 WebView 拦截 JS .click()），此处仅保留键盘无障碍支持。
+const bindLabelKeyboard = (labelId, inputId) => {
+  const el = $(labelId);
+  if (!el) return;
+  el.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      $(inputId)?.click();
+    }
+  });
+};
+bindLabelKeyboard('btn-composer-file', 'composer-file');
+bindLabelKeyboard('btn-composer-image', 'composer-image');
+bindLabelKeyboard('btn-pick-files', 'composer-file');
+bindLabelKeyboard('btn-pick-images', 'composer-image');
 $('btn-send-files').onclick = () => sendPendingFiles();
 
 /** 拖拽/粘贴进聊天区的文件：默认进待发列表复核；只有拖到文件列表区（list-view）才立即上传 */
@@ -5345,12 +5360,18 @@ function handleIncomingFiles(files, destDir, { immediate = false } = {}) {
 // 便于自动化验收：暴露统一的"收到文件"入口（网页行为与拖拽/粘贴完全一致）
 window.__handleFiles = (files) => handleIncomingFiles(files, store.state.composerSettings.destPath);
 
-$('composer-file').onchange = () => {
-  // 选文件一律先进待发列表：用户可以看到、移除、确认后再发（不再选完立即上传）
-  const files = Array.from($('composer-file').files || []);
-  if (files.length) addPendingFiles(files);
-  $('composer-file').value = '';
+const bindFileInputChange = (inputId) => {
+  const inp = $(inputId);
+  if (!inp) return;
+  inp.onchange = () => {
+    // 选文件/图片一律先进待发列表：用户可以看到、移除、确认后再发（不再选完立即上传）
+    const files = Array.from(inp.files || []);
+    if (files.length) addPendingFiles(files);
+    inp.value = '';
+  };
 };
+bindFileInputChange('composer-file');
+bindFileInputChange('composer-image');
 
 // ＋ 让这台电脑也能被发内容（访客打开一次性安装引导；R4 侧栏入口合并后按钮可能不存在）
 $('btn-add-self')?.addEventListener('click', () => openEnableReceive());
@@ -5425,8 +5446,7 @@ document.querySelectorAll('#v2-db-tabs [data-dbtab]').forEach((btn) => {
     }
   });
 });
-const uploadBtn = $('v2-btn-upload');
-if (uploadBtn) uploadBtn.onclick = () => $('composer-file')?.click();
+bindLabelKeyboard('v2-btn-upload', 'composer-file');
 
 // 全区拖拽 / 粘贴
 bindDropAndPaste($('chat-view'), (files) => handleIncomingFiles(files, store.state.composerSettings.destPath));

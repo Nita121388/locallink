@@ -310,7 +310,7 @@ export async function openFeedbackDialog({ apiFetch, me = null, onOpen, onClose 
     id: 'fb-file-input',
     type: 'file',
     multiple: 'multiple',
-    class: 'hidden',
+    class: 'sr-file-input',
     'aria-label': '选择附件文件',
   });
   fileInput.onchange = () => {
@@ -318,8 +318,9 @@ export async function openFeedbackDialog({ apiFetch, me = null, onOpen, onClose 
     fileInput.value = '';
   };
 
-  const dropzone = el('div', {
+  const dropzone = el('label', {
     id: 'fb-dropzone',
+    for: 'fb-file-input',
     class: 'fb-dropzone',
     tabindex: '0',
     role: 'button',
@@ -329,7 +330,6 @@ export async function openFeedbackDialog({ apiFetch, me = null, onOpen, onClose 
     el('div', { class: 'fb-dropzone-title', text: COPY.feedbackDropHint }),
     el('div', { class: 'muted small-text', text: `支持多张图片或任意文件 · 单文件上限 20 MB · 最多 ${MAX_FILES} 个` }),
   ]);
-  dropzone.onclick = () => fileInput.click();
   dropzone.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();

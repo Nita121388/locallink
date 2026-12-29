@@ -1805,12 +1805,74 @@ function mountMobileNav() {
       }
     });
   }
+  const MOBILE_CLIENT_KEY = 'anydoor_mobile_client_id';
+  const MOBILE_DEVICE_KEY = 'anydoor_mobile_device_id';
+  const getOrCreateMobileClientId = () => {
+    try {
+      let cid = localStorage.getItem(MOBILE_CLIENT_KEY);
+      if (!cid || !/^mob-[a-z0-9]{8,48}$/i.test(cid)) {
+        cid = 'mob-' + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : (Date.now().toString(36) + Math.random().toString(36).slice(2, 12)));
+        localStorage.setItem(MOBILE_CLIENT_KEY, cid);
+      }
+      return cid;
+    } catch {
+      return '';
+    }
+  };
+  const syncMobileIdentityUi = () => {
+    const regMobile = $('v2-register-mobile');
+    const me = store.state.me || {};
+    const myDev = me.deviceId ? (store.state.devices || []).find((d) => d.deviceId === me.deviceId) : null;
+    if (myDev && myDev.deviceKind === 'mobile') {
+      try { localStorage.setItem(MOBILE_DEVICE_KEY, myDev.deviceId); } catch {}
+      if (regMobile) {
+        regMobile.textContent = `✅ 本机已绑定手机身份：${myDev.label || '我的手机'}`;
+        regMobile.disabled = true;
+      }
+      return;
+    }
+    if (regMobile) {
+      regMobile.textContent = '📱 把本浏览器登记为手机设备（可收发）';
+      regMobile.disabled = false;
+    }
+    // 手机浏览器若因 Cookie 清理后重新用主口令登录（owner:master 无 deviceId），
+    // 自动按 localStorage 记忆的固定手机身份静默续绑，不再漂移成新设备。
+    if (isPersonal() && isMobileViewport() && me.authenticated && !me.deviceId && !document.body.dataset.mobileRebindTried) {
+      let remembered = '';
+      try { remembered = localStorage.getItem(MOBILE_DEVICE_KEY) || ''; } catch {}
+      const stillExists = remembered && (store.state.devices || []).some((d) => d.deviceId === remembered && d.deviceKind === 'mobile');
+      if (stillExists) {
+        document.body.dataset.mobileRebindTried = '1';
+        ctx.api('/api/devices/register-mobile', {
+          method: 'POST',
+          body: JSON.stringify({ clientId: getOrCreateMobileClientId(), knownDeviceId: remembered }),
+        }).then(() => {
+          location.reload();
+        }).catch(() => {});
+      }
+    }
+  };
+  store.on('devices', syncMobileIdentityUi);
+  syncMobileIdentityUi();
+
   const regMobile = $('v2-register-mobile');
   if (regMobile) {
     regMobile.addEventListener('click', async () => {
       try {
-        await ctx.api('/api/devices/register-mobile', { method: 'POST', body: JSON.stringify({ label: `我的手机` }) });
-        ctx.toast('已把本浏览器登记为手机设备（可收发）', 'info');
+        let remembered = '';
+        try { remembered = localStorage.getItem(MOBILE_DEVICE_KEY) || ''; } catch {}
+        const res = await ctx.api('/api/devices/register-mobile', {
+          method: 'POST',
+          body: JSON.stringify({
+            label: '我的手机',
+            clientId: getOrCreateMobileClientId(),
+            knownDeviceId: remembered,
+          }),
+        });
+        if (res?.deviceId) {
+          try { localStorage.setItem(MOBILE_DEVICE_KEY, res.deviceId); } catch {}
+        }
+        ctx.toast(res?.existing ? `已恢复固定手机身份（${res.label || '我的手机'}）` : '已把本浏览器登记为手机设备（可收发）', 'info');
         location.reload();
       } catch (err) {
         ctx.toast(friendlyError('登记手机设备', err), 'error');

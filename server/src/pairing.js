@@ -42,10 +42,11 @@ export class PairingManager extends EventEmitter {
 
   // ---------------------------------------------------------------- 设备登记（config.devices 热生效）
 
-  createDeviceEntry({ label, platform = '', deviceKind = 'desktop', deviceToken = null, avatarEmoji = '' }) {
+  createDeviceEntry({ label, platform = '', deviceKind = 'desktop', deviceToken = null, avatarEmoji = '', mobileClientId = '' }) {
     const deviceId = crypto.randomUUID();
     const token = deviceToken || crypto.randomBytes(32).toString('hex');
     const cleanKind = deviceKind === 'mobile' ? 'mobile' : 'desktop';
+    const cleanClientId = String(mobileClientId || '').trim().slice(0, 64);
     const entry = {
       deviceId,
       label: String(label || '').trim() || `新设备-${deviceId.slice(0, 6)}`,
@@ -53,6 +54,7 @@ export class PairingManager extends EventEmitter {
       platform: String(platform || '').toLowerCase(),
       deviceKind: cleanKind,
       ...(cleanKind === 'mobile' ? { capabilities: ['text', 'file'] } : {}),
+      ...(cleanKind === 'mobile' && cleanClientId ? { mobileClientId: cleanClientId } : {}),
       // 门禁页允许用户挑一个 emoji 作为设备头像（不传则由服务端随机分配）
       ...(avatarEmoji ? { avatar: { emoji: String(avatarEmoji).slice(0, 8), bg: '#e2e8f0' } } : {}),
       pairedAt: Date.now(),
@@ -282,8 +284,8 @@ export class PairingManager extends EventEmitter {
     };
   }
 
-  /** 手机扫码打开 /pair/:token：登记为 mobile 设备并返回会话凭证 */
-  claimQrToken(token) {
+  /** 手机扫码打开 /pair/:token：优先复用该浏览器已绑定的 mobile 身份，避免重复扫码产生幽灵手机设备 */
+  claimQrToken(token, { existingDeviceId = null, clientId = '' } = {}) {
     const sess = this.qrTokens.get(String(token || ''));
     if (!sess || Date.now() > sess.expiresAt) {
       this.qrTokens.delete(String(token || ''));
@@ -293,31 +295,76 @@ export class PairingManager extends EventEmitter {
     }
     // 一次性使用
     this.qrTokens.delete(String(token));
+    const cleanClientId = String(clientId || '').trim().slice(0, 64);
+    const existing = this._findReusableMobile({ existingDeviceId, clientId: cleanClientId });
+    if (existing) {
+      let dirty = false;
+      if (cleanClientId && existing.mobileClientId !== cleanClientId) {
+        existing.mobileClientId = cleanClientId;
+        dirty = true;
+      }
+      existing.lastSeenAt = Date.now();
+      dirty = true;
+      if (dirty) this.auth._persistConfig();
+      this.audit.write({ action: 'pair.qr_reused_mobile', deviceId: existing.deviceId });
+      return { deviceId: existing.deviceId, deviceToken: null, existing: true };
+    }
     const { deviceId, deviceToken } = this.createDeviceEntry({
       label: sess.label || `手机-${new Date().toISOString().slice(5, 10)}`,
       platform: 'mobile',
       deviceKind: 'mobile',
+      mobileClientId: cleanClientId,
     });
     this.audit.write({ action: 'pair.qr_claimed', deviceId });
     this.emit('device.added', { deviceId, label: sess.label, deviceKind: 'mobile', online: false });
-    return { deviceId, deviceToken };
+    return { deviceId, deviceToken, existing: false };
   }
 
-  /** 已认证浏览器升级登记为 mobile 设备（POST /api/devices/register-mobile） */
-  registerMobile({ label = '', existingDeviceId = null } = {}) {
+  _findReusableMobile({ existingDeviceId = null, clientId = '', knownDeviceId = '' } = {}) {
+    const devices = this.config.devices || [];
     if (existingDeviceId) {
-      const entry = this.config.devices.find((d) => d.deviceId === existingDeviceId);
-      if (entry && entry.deviceKind === 'mobile') {
-        return { deviceId: entry.deviceId, existing: true };
-      }
+      const hit = devices.find((d) => d.deviceId === existingDeviceId && d.deviceKind === 'mobile');
+      if (hit) return hit;
     }
-    const { deviceId, deviceToken } = this.createDeviceEntry({
+    if (clientId) {
+      const hit = devices.find((d) => d.deviceKind === 'mobile' && d.mobileClientId === clientId);
+      if (hit) return hit;
+    }
+    if (knownDeviceId) {
+      const hit = devices.find((d) => d.deviceId === knownDeviceId && d.deviceKind === 'mobile');
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** 已认证浏览器升级/续绑为固定 mobile 身份（POST /api/devices/register-mobile） */
+  registerMobile({ label = '', existingDeviceId = null, clientId = '', knownDeviceId = '' } = {}) {
+    const cleanClientId = String(clientId || '').trim().slice(0, 64);
+    const cleanKnownId = String(knownDeviceId || '').trim();
+    const reused = this._findReusableMobile({
+      existingDeviceId,
+      clientId: cleanClientId,
+      knownDeviceId: cleanKnownId,
+    });
+    if (reused) {
+      let dirty = false;
+      if (cleanClientId && reused.mobileClientId !== cleanClientId) {
+        reused.mobileClientId = cleanClientId;
+        dirty = true;
+      }
+      reused.lastSeenAt = Date.now();
+      dirty = true;
+      if (dirty) this.auth._persistConfig();
+      return { deviceId: reused.deviceId, label: reused.label, existing: true };
+    }
+    const { entry, deviceId, deviceToken } = this.createDeviceEntry({
       label: label || `手机-${new Date().toISOString().slice(5, 10)}`,
       platform: 'mobile',
       deviceKind: 'mobile',
+      mobileClientId: cleanClientId,
     });
-    this.audit.write({ action: 'pair.mobile_registered', deviceId, label });
-    this.emit('device.added', { deviceId, deviceKind: 'mobile', online: false });
-    return { deviceId, deviceToken, existing: false };
+    this.audit.write({ action: 'pair.mobile_registered', deviceId, label: entry.label });
+    this.emit('device.added', { deviceId, label: entry.label, deviceKind: 'mobile', online: false });
+    return { deviceId, label: entry.label, deviceToken, existing: false };
   }
 }

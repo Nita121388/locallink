@@ -1112,7 +1112,10 @@ export function createServerApp(configPathArg) {
     const isQr = token.startsWith('q-');
     if (!isQr) return res.status(410).type('text/html; charset=utf-8').send(pairExpiredHtml());
     try {
-      const { deviceId } = pairing.claimQrToken(token);
+      const curAuth = auth.authenticateRequest(req, 'read');
+      const { deviceId } = pairing.claimQrToken(token, {
+        existingDeviceId: curAuth.ok ? curAuth.deviceId : null,
+      });
       const sess = auth.createDeviceSession(deviceId, { remember: true });
       setSessionCookie(res, sess.token, sess.maxAgeSec);
       audit.write({ action: 'auth.qr_login', deviceId, ip: normalizeIp(req.socket?.remoteAddress) });
@@ -1206,19 +1209,29 @@ export function createServerApp(configPathArg) {
   app.head('/pair/:token/runtime/:file', pairRuntimeHandler);
   app.post('/pair/:token/diag', pairDiagHandler);
 
-  // ⑧ 已认证浏览器登记为手机（无 Agent 的纯 Web/PWA 设备）
+  // ⑧ 已认证浏览器登记/续绑为固定手机身份（无 Agent 的纯 Web/PWA 设备）
   app.post('/api/devices/register-mobile', ownerGuard, (req, res) => {
     if (!isPersonal) return res.status(404).json({ ok: false, code: 'E_NOFILE', msg: '当前服务未开启个人模式' });
     try {
       const data = pairing.registerMobile({
         label: String(req.body?.label || '').trim(),
         existingDeviceId: req.auth.deviceId || null,
+        clientId: String(req.body?.clientId || '').trim(),
+        knownDeviceId: String(req.body?.knownDeviceId || '').trim(),
       });
-      if (!data.existing) {
+      // 首次创建或通过 clientId/knownDeviceId 从主口令会话恢复绑定时，统一签发绑定该手机 deviceId 的 1 年 Cookie
+      if (!data.existing || req.auth.deviceId !== data.deviceId) {
         const sess = auth.createDeviceSession(data.deviceId, { remember: true });
         setSessionCookie(res, sess.token, sess.maxAgeSec);
       }
-      res.json({ ok: true, deviceId: data.deviceId, deviceToken: data.deviceToken || null, deviceKind: 'mobile' });
+      res.json({
+        ok: true,
+        deviceId: data.deviceId,
+        label: data.label || '',
+        deviceToken: data.deviceToken || null,
+        deviceKind: 'mobile',
+        existing: !!data.existing,
+      });
     } catch (err) {
       res.status(400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
     }
@@ -1725,9 +1738,17 @@ export function createServerApp(configPathArg) {
     const reuseToken = crypto.randomBytes(32).toString('hex');
     const ownDeviceId = (() => {
       const cur = auth.authenticateRequest(req, 'read');
-      if (!cur.ok || !cur.deviceId) return null;
-      const exists = (config.devices || []).some((d) => d.deviceId === cur.deviceId);
-      return exists ? cur.deviceId : null;
+      if (cur.ok && cur.deviceId) {
+        const exists = (config.devices || []).some((d) => d.deviceId === cur.deviceId);
+        if (exists) return cur.deviceId;
+      }
+      // 防连点制造幽灵设备：同一来源 IP 在 60 秒内已有未上线过的 selfEnrolled 待装记录则直接复用
+      const reqIp = normalizeIp(req.socket?.remoteAddress);
+      const now = Date.now();
+      const recentPending = (config.devices || []).find(
+        (d) => d.selfEnrolled && !d.lastSeenAt && d.enrollIp === reqIp && now - Number(d.createdAt || 0) < 60_000
+      );
+      return recentPending ? recentPending.deviceId : null;
     })();
     // 安装目录：用户在网页上自己选（默认 C:\LocalLink），不合法性直接 400
     let installBaseDir;
@@ -1776,6 +1797,7 @@ export function createServerApp(configPathArg) {
           label,
           tokenSha256: sha256Hex(deviceToken),
           selfEnrolled: true,
+          enrollIp: normalizeIp(req.socket?.remoteAddress),
           createdAt: Date.now(),
         };
         rawCfg.devices.push(entry);
