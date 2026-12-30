@@ -97,8 +97,9 @@ namespace AnyDoorAgent
                     tasks.Add(Task.Run(new Func<Task>(() => core.RunAsync(stopToken))));
                 }
 
-                // 自动更新：多网单进程也只跑一次（用默认 profile 的服务端清单）
+                // 自动更新：启动时检查一次 + 每 6 小时低频巡检（重连 hello.ok 也会带 5 分钟冷却触发）
                 SelfUpdate.KickOff(_configs[0], _log);
+                SelfUpdate.StartPeriodic(_configs[0], _log, stopToken);
 
                 try
                 {

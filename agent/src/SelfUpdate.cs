@@ -29,7 +29,11 @@ namespace AnyDoorAgent
     /// </summary>
     internal static class SelfUpdate
     {
-        private static int _started;
+        private static int _checking;
+        private static long _lastCheckTicks;
+        private static int _periodicStarted;
+        private static readonly TimeSpan ReconnectCooldown = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan PeriodicInterval = TimeSpan.FromHours(6);
         private const int HttpTimeoutMs = 30000;
 
         public static string CurrentVersion
@@ -50,31 +54,75 @@ namespace AnyDoorAgent
 
         public static void KickOff(AgentConfig cfg, AgentLogger log)
         {
-            if (cfg == null || log == null) return;
+            KickOff(cfg, log, false);
+        }
+
+        /// <summary>
+        /// 触发一次异步自更新检查：支持启动、WSS 重连（5 分钟冷却防抖）、定时任务与 agent.update 手动触发。
+        /// 同一时间只允许一个检查在跑，绝不并发写同一个 .new 文件。
+        /// </summary>
+        public static bool KickOff(AgentConfig cfg, AgentLogger log, bool force)
+        {
+            if (cfg == null || log == null) return false;
             if (!cfg.AutoUpdate)
             {
                 log.Info("自动更新：已在配置里关闭（autoUpdate=false）");
-                return;
+                return false;
             }
             // 控制台模式不真替换（调试时不能把正在跑的可执行文件换掉）；
             // 测试用 LOCALLINK_UPDATE_TEST=1 放行到「检测 + 校验」这一段，替换仍会被控制台模式之外的条件挡住。
             bool testMode = string.Equals(Environment.GetEnvironmentVariable("LOCALLINK_UPDATE_TEST"), "1", StringComparison.Ordinal);
             if (Environment.UserInteractive && !testMode)
             {
-                log.Info("自动更新：控制台模式跳过（当前版本 " + CurrentVersion + "）");
-                return;
+                if (force || Interlocked.Read(ref _lastCheckTicks) == 0)
+                {
+                    Interlocked.Exchange(ref _lastCheckTicks, DateTime.UtcNow.Ticks);
+                    log.Info("自动更新：控制台模式跳过（当前版本 " + CurrentVersion + "）");
+                }
+                return false;
             }
-            if (Interlocked.CompareExchange(ref _started, 1, 0) != 0) return;
+
+            long lastTicks = Interlocked.Read(ref _lastCheckTicks);
+            if (!force && lastTicks > 0 && (DateTime.UtcNow - new DateTime(lastTicks, DateTimeKind.Utc)) < ReconnectCooldown)
+            {
+                return false;
+            }
+            if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return false;
+            Interlocked.Exchange(ref _lastCheckTicks, DateTime.UtcNow.Ticks);
 
             Task.Run(new Func<Task>(async () =>
             {
                 try
                 {
-                    await CheckAndApplyAsync(cfg, log);
+                    await CheckAndApplyAsync(cfg, log).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     log.Warn("自动更新失败（继续用当前版本）: " + ex.Message);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _checking, 0);
+                }
+            }));
+            return true;
+        }
+
+        /// <summary>后台低频定时自检（默认每 6 小时），配合重连检查实现全网服务机无感自动升级。</summary>
+        public static void StartPeriodic(AgentConfig cfg, AgentLogger log, CancellationToken stopToken)
+        {
+            if (cfg == null || log == null || !cfg.AutoUpdate) return;
+            if (Environment.UserInteractive) return;
+            if (Interlocked.CompareExchange(ref _periodicStarted, 1, 0) != 0) return;
+
+            Task.Run(new Func<Task>(async () =>
+            {
+                while (!stopToken.IsCancellationRequested)
+                {
+                    try { await Task.Delay(PeriodicInterval, stopToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                    if (stopToken.IsCancellationRequested) break;
+                    KickOff(cfg, log, false);
                 }
             }));
         }

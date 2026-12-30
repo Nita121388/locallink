@@ -11,6 +11,19 @@ import fs from 'node:fs';
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
+function formatPluginRpcError(err) {
+  const msg = String(err?.message || '');
+  if (msg.includes('不支持的消息类型: app.') || msg.includes('不支持的消息类型: apps.')) {
+    return {
+      status: 409,
+      code: 'E_AGENT_OUTDATED',
+      msg: '该设备当前运行的 AnyDoorAgent 版本过旧（不支持插件功能），请先在该设备重启 AnyDoorAgent 服务升至新版（>= 0.2.2）后再试',
+    };
+  }
+  const status = err.status || (err.code === 'E_NOT_FOUND' ? 404 : err.code === 'E_OFFLINE' ? 503 : err.code === 'E_SHA' ? 422 : 400);
+  return { status, code: err.code || 'E_INTERNAL', msg };
+}
+
 function mapPlatform(p) {
   const s = String(p || '').toLowerCase();
   if (s.includes('win')) return 'win32';
@@ -214,8 +227,8 @@ export function registerAppsMarketplaceRoutes(
         code: err.code || 'E_INTERNAL',
         msg: err.message,
       });
-      const status = err.status || (err.code === 'E_NOT_FOUND' ? 404 : err.code === 'E_OFFLINE' ? 503 : err.code === 'E_SHA' ? 422 : 400);
-      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+      const formatted = formatPluginRpcError(err);
+      res.status(formatted.status).json({ ok: false, code: formatted.code, msg: formatted.msg });
     }
   });
 
@@ -295,8 +308,8 @@ export function registerAppsMarketplaceRoutes(
       broadcastSse('apps.request', { deviceId, request: resolved });
       res.json({ ok: true, data: { request: resolved, plugin: data?.plugin, apps: data?.apps || [] } });
     } catch (err) {
-      const status = err.status || (err.code === 'E_OFFLINE' ? 503 : 400);
-      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+      const formatted = formatPluginRpcError(err);
+      res.status(formatted.status).json({ ok: false, code: formatted.code, msg: formatted.msg });
     }
   });
 
@@ -353,8 +366,8 @@ export function registerAppsMarketplaceRoutes(
       audit.write({ action: enabled ? 'app.enable' : 'app.disable', actor: req.auth.actor, deviceId, appId });
       res.json({ ok: true, data: { plugin: data?.plugin, apps: data?.apps || [] } });
     } catch (err) {
-      const status = err.code === 'E_NOT_FOUND' ? 404 : err.code === 'E_OFFLINE' ? 503 : 400;
-      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+      const formatted = formatPluginRpcError(err);
+      res.status(formatted.status).json({ ok: false, code: formatted.code, msg: formatted.msg });
     }
   });
 
@@ -381,8 +394,8 @@ export function registerAppsMarketplaceRoutes(
       audit.write({ action: 'app.uninstall', actor: req.auth.actor, deviceId, appId });
       res.json({ ok: true, data: { uninstalled: appId, apps: data?.apps || [] } });
     } catch (err) {
-      const status = err.code === 'E_NOT_FOUND' ? 404 : err.code === 'E_OFFLINE' ? 503 : 400;
-      res.status(status).json({ ok: false, code: err.code || 'E_INTERNAL', msg: err.message });
+      const formatted = formatPluginRpcError(err);
+      res.status(formatted.status).json({ ok: false, code: formatted.code, msg: formatted.msg });
     }
   });
 

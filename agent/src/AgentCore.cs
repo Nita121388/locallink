@@ -19,7 +19,7 @@ namespace AnyDoorAgent
 {
     public class AgentCore
     {
-        public const string AgentVersion = "0.2.1";
+        public const string AgentVersion = "0.2.2";
         private const int BufferSize = 65536; // 64KB，低于 .NET 85KB LOH 阈值
 
         private readonly AgentConfig _config;
@@ -421,6 +421,8 @@ namespace AnyDoorAgent
                     }
                 });
                 if (reportTask == null) { }
+                // 重连握手成功后顺手检查一次更新（内置 5 分钟冷却防抖，控制台模式自动跳过）
+                SelfUpdate.KickOff(_config, _log);
                 return;
             }
 
@@ -537,6 +539,15 @@ namespace AnyDoorAgent
                 {
                     _plugins.CloseSession(GetStr(data, "sessionId", ""), GetStr(data, "reason", "server close"));
                     return;
+                }
+                else if (type == "agent.update")
+                {
+                    bool started = SelfUpdate.KickOff(_config, _log, true);
+                    okData = new Dictionary<string, object>
+                    {
+                        { "checking", started },
+                        { "currentVersion", SelfUpdate.CurrentVersion }
+                    };
                 }
                 else if (type == "apps.refresh")
                 {
