@@ -1315,7 +1315,7 @@ let grantReqs = [];
 let tokenReqs = [];
 let pendingPollTimer = null;
 
-async function refreshPending({ quiet = true } = {}) {
+export async function refreshPending({ quiet = true } = {}) {
   // 先按当前身份把「审批入口」的显隐刷一次，再决定要不要拉待办；
   // 否则非管理员/管理员的切换会导致铃铛一直停在 HTML 里的初始 hidden 状态。
   renderApprovalUi();
@@ -1999,6 +1999,9 @@ export function initV2(appCtx) {
     store.on('messages', saveWorkCache);
     mountEnvBox();
     mountMobileNav();
+    refreshPending();
+    pendingPollTimer = setInterval(refreshPending, 20000);
+    if (pendingPollTimer.unref) pendingPollTimer.unref();
     return;
   }
   mountEnvBox();

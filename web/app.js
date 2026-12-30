@@ -9,7 +9,7 @@ import { bindDropAndPaste } from './components/dropZone.js';
 import { renderExecCard } from './components/execCard.js';
 import { renderFileCard, renderTransferRow } from './components/fileCard.js';
 import { createInstallGuide } from './components/installGuide.js';
-import * as v2 from './v2.js';
+import * as v2 from './v2.js?v=20261230a';
 import { mountVersionBadge } from './components/versionBadge.js';
 import { GROUP_GAP_MS, groupTimeline } from './grouping.js';
 import {
@@ -1463,6 +1463,11 @@ $('btn-grant-manage').onclick = () => {
   closeSettingsMenu();
   openGrantManage();
 };
+$('v2-approval-bell')?.addEventListener('click', () => {
+  closeSettingsMenu();
+  v2.refreshPending?.();
+  openGrantManage();
+});
 $('btn-grant-incoming').onclick = () => {
   closeSettingsMenu();
   openGrantIncoming();

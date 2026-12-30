@@ -358,6 +358,7 @@ export class AuthManager {
       if (Array.isArray(this.config.devices)) raw.devices = this.config.devices;
       if (this.config.guests && typeof this.config.guests === 'object') raw.guests = this.config.guests;
       if (Array.isArray(this.config.apiTokens)) raw.apiTokens = this.config.apiTokens;
+      if (Array.isArray(this.config.grants)) raw.grants = this.config.grants;
       // 旧字段不再回写；若文件里仍残留 users/admin，原样保留不影响运行
       fs.writeFileSync(this.config.configPath, JSON.stringify(raw, null, 2) + '\n', 'utf8');
     } catch {
@@ -385,6 +386,7 @@ export class AuthManager {
       }
       if (Array.isArray(raw.apiTokens)) this.config.apiTokens = raw.apiTokens;
       if (Array.isArray(raw.devices)) this.config.devices = raw.devices;
+      if (Array.isArray(raw.grants)) this.config.grants = raw.grants;
       if (raw.guests && typeof raw.guests === 'object') this.config.guests = raw.guests;
     } catch {
       // 文件正在写入/不可读时忽略，下次再试
