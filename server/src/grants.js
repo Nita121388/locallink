@@ -533,7 +533,10 @@ export class GrantManager extends EventEmitter {
       if (req.granteeDeviceId === id || req.targetDeviceId === id) this.requests.delete(requestId);
     }
     const removed = before - this.config.grants.length;
-    if (removed > 0) this.audit.write({ action: 'grant.purged', deviceId: id, removed });
+    if (removed > 0) {
+      this.auth._persistConfig();
+      this.audit.write({ action: 'grant.purged', deviceId: id, removed });
+    }
     return removed;
   }
 
