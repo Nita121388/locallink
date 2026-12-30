@@ -603,6 +603,31 @@ function runResultCard(rec) {
   return wrap;
 }
 
+async function restartAgent(container) {
+  const dev = store.selectedDevice();
+  if (!dev) return;
+  if (!window.confirm(`确认重启「${dev.label}」的 AnyDoorAgent 服务并检查更新？\n\n连接会短暂断开约 5–10 秒，随后自动重连。`)) return;
+  const btn = container.querySelector('#apps-restart-agent');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiRequest(`/api/devices/${encodeURIComponent(dev.deviceId)}/agent/restart`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    const d = res?.data || {};
+    if (d.restarting === false) {
+      toast(d.msg || '当前运行模式不支持自动重启服务', 'info');
+    } else {
+      toast(d.msg || `已触发「${dev.label}」重启并检查更新，约 8 秒后自动刷新…`, 'info');
+      setTimeout(() => load(container, { refresh: true, silent: true }), 9000);
+    }
+  } catch (err) {
+    toast(`重启更新失败：${err.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function render(container) {
   if (!container) return;
   const dev = store.selectedDevice();
@@ -651,6 +676,11 @@ function render(container) {
   const isOwn = !!state.catalog?.isOwnDevice;
   const pendingReqs = state.catalog?.pendingRequests || [];
   const supportsApps = data?.reportedAt > 0 || data?.refreshed === true || apps.length > 0;
+  const restartBtn = container.querySelector('#apps-restart-agent');
+  if (restartBtn) {
+    const canRestart = online && dev.deviceKind !== 'mobile' && (isOwn || !!store.state.isAdmin);
+    restartBtn.classList.toggle('hidden', !canRestart);
+  }
 
   // 本机待审批的安装申请横幅（设备主权）
   if (reqHost) {
@@ -764,6 +794,8 @@ export function mountAppsView() {
   if (!container || container.dataset.bound === '1') return;
   container.dataset.bound = '1';
   container.querySelector('#apps-refresh').onclick = () => load(container, { refresh: true });
+  const restartBtn = container.querySelector('#apps-restart-agent');
+  if (restartBtn) restartBtn.onclick = () => restartAgent(container);
 }
 
 export async function renderAppsView() {

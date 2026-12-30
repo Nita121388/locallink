@@ -469,4 +469,69 @@ export function registerAppsMarketplaceRoutes(
       res.json({ ok: true, closed });
     });
   }
+
+  // 11) 远程重启设备 AnyDoorAgent 服务并触发自更新（支持本机或管理员；兼容 0.1.0 旧版在「允许远程」态下走安全降级）
+  app.post('/api/devices/:deviceId/agent/restart', auth.middleware('read'), async (req, res) => {
+    const { deviceId } = req.params;
+    if (req.auth.guestId) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '访客不能重启设备服务' });
+    }
+    if (!assertDeviceAccess(req, res, deviceId, 'read')) return;
+    const isOwn = isOwnDeviceAuth(req.auth, deviceId);
+    const isAdmin = (req.auth.scopes || []).includes('admin');
+    if (!isOwn && !isAdmin) {
+      return res.status(403).json({ ok: false, code: 'E_DENY', msg: '只有该设备本机或管理员可以重启服务' });
+    }
+    const entry = (config.devices || []).find((d) => d.deviceId === deviceId);
+    if (entry?.deviceKind === 'mobile') {
+      return res.status(403).json({ ok: false, code: 'E_UNSUPPORTED_MOBILE', msg: '手机端没有后台服务可重启' });
+    }
+    if (!hub.isOnline(deviceId)) {
+      return res.status(503).json({ ok: false, code: 'E_OFFLINE', msg: '目标设备当前离线，无法重启服务' });
+    }
+
+    try {
+      const data = await hub.sendRpc(deviceId, 'agent.restart', {}, 10000);
+      audit.write({ action: 'agent.restart', actor: req.auth.actor, deviceId, mode: data?.mode || 'native', restarting: data?.restarting !== false });
+      return res.json({ ok: true, data });
+    } catch (err) {
+      const rawMsg = String(err?.message || '');
+      if (!rawMsg.includes('不支持的消息类型: agent.restart')) {
+        return res.status(err.code === 'E_OFFLINE' ? 503 : 400).json({ ok: false, code: err.code || 'E_INTERNAL', msg: rawMsg });
+      }
+      // 兼容旧版 0.1.0.0：若为 Windows 且已开启「允许远程」，用固定字面量命令安全调度重启服务
+      const plat = mapPlatform(entry?.platform);
+      if (plat === 'win32' && hub.getPresence(deviceId) === 'available') {
+        try {
+          const psScript = [
+            "$svc = Get-Service -Name 'AnyDoorAgent' -ErrorAction SilentlyContinue",
+            "if (-not $svc) { Write-Output 'NO_SERVICE'; exit 0 }",
+            "$cmd = 'cmd.exe /c ping -n 3 127.0.0.1 >nul & sc.exe stop AnyDoorAgent >nul 2>&1 & ping -n 3 127.0.0.1 >nul & sc.exe start AnyDoorAgent >nul 2>&1'",
+            "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null",
+            "Write-Output 'RESTART_SCHEDULED'",
+          ].join('; ');
+          const execRes = await hub.sendRpc(deviceId, 'exec.run', { shell: 'powershell', script: psScript, timeoutMs: 15000 }, 20000);
+          const out = String(execRes?.stdout || '');
+          if (out.includes('NO_SERVICE')) {
+            return res.json({
+              ok: true,
+              data: { restarting: false, mode: 'console', msg: '未检测到 AnyDoorAgent Windows 服务（可能为用户态/控制台运行），请在本机手动更新或重启' },
+            });
+          }
+          audit.write({ action: 'agent.restart', actor: req.auth.actor, deviceId, mode: 'legacy-exec-fallback', restarting: true });
+          return res.json({
+            ok: true,
+            data: { restarting: true, mode: 'legacy-service', msg: '已通过兼容通道调度重启 AnyDoorAgent 服务，约 5–10 秒后自动升级并重连' },
+          });
+        } catch (execErr) {
+          return res.status(400).json({ ok: false, code: execErr.code || 'E_INTERNAL', msg: `兼容重启失败：${execErr.message}` });
+        }
+      }
+      return res.status(409).json({
+        ok: false,
+        code: 'E_AGENT_OUTDATED',
+        msg: '该设备当前为旧版 0.1.0（未内置远程重启）；请先开启该设备的「允许远程」再点重试，或在该设备运行一次 Restart-Service AnyDoorAgent',
+      });
+    }
+  });
 }

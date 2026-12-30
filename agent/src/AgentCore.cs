@@ -19,7 +19,7 @@ namespace AnyDoorAgent
 {
     public class AgentCore
     {
-        public const string AgentVersion = "0.2.2";
+        public const string AgentVersion = "0.2.3";
         private const int BufferSize = 65536; // 64KB，低于 .NET 85KB LOH 阈值
 
         private readonly AgentConfig _config;
@@ -549,6 +549,10 @@ namespace AnyDoorAgent
                         { "currentVersion", SelfUpdate.CurrentVersion }
                     };
                 }
+                else if (type == "agent.restart")
+                {
+                    okData = HandleAgentRestart();
+                }
                 else if (type == "apps.refresh")
                 {
                     okData = _plugins.GetPublicList();
@@ -794,6 +798,41 @@ namespace AnyDoorAgent
                 { "uninstalling", true },
                 { "installDir", installDir },
                 { "keepLogs", keepLogs }
+            };
+        }
+
+        /// <summary>
+        /// 远程重启本机 AnyDoorAgent 服务（启动后自动触发 SelfUpdate 检查并拉取新版）。
+        /// 控制台模式无法安全重启自身进程，返回明确提示不强杀。
+        /// </summary>
+        private Dictionary<string, object> HandleAgentRestart()
+        {
+            if (Environment.UserInteractive)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "restarting", false },
+                    { "mode", "console" },
+                    { "currentVersion", SelfUpdate.CurrentVersion },
+                    { "msg", "当前为控制台/用户态模式运行，不支持远程重启服务，请在本机手动重启进程" }
+                };
+            }
+            string cmd = "ping -n 3 127.0.0.1 >nul & sc.exe stop AnyDoorAgent >nul 2>&1 & ping -n 3 127.0.0.1 >nul & sc.exe start AnyDoorAgent >nul 2>&1";
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments = "/c " + cmd,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+            _log.Info("收到远程重启指令，将在 2 秒后重启 AnyDoorAgent 服务并检查更新");
+            return new Dictionary<string, object>
+            {
+                { "restarting", true },
+                { "mode", "service" },
+                { "currentVersion", SelfUpdate.CurrentVersion }
             };
         }
 
