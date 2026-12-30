@@ -244,8 +244,10 @@ namespace AnyDoorDesktopHelper
                 if (!GetCursorInfo(ref ci)) return;
                 if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
 
-                int x = ci.ptScreenPos.x - originX;
-                int y = ci.ptScreenPos.y - originY;
+                int hotX = ci.ptScreenPos.x - originX;
+                int hotY = ci.ptScreenPos.y - originY;
+                int x = hotX;
+                int y = hotY;
                 ICONINFO ii;
                 if (GetIconInfo(ci.hCursor, out ii))
                 {
@@ -253,6 +255,25 @@ namespace AnyDoorDesktopHelper
                     y -= ii.yHotspot;
                     if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
                     if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+                }
+                // 高对比度双色光标光环（深色外环 + 亮青内环），避免白色光标在纯白窗口上融合丢失
+                var prevSmooth = g.SmoothingMode;
+                try
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    const int r = 11;
+                    using (var fill = new SolidBrush(Color.FromArgb(32, 15, 23, 42)))
+                    using (var outerPen = new Pen(Color.FromArgb(215, 15, 23, 42), 3.6f))
+                    using (var innerPen = new Pen(Color.FromArgb(235, 56, 189, 248), 1.8f))
+                    {
+                        g.FillEllipse(fill, hotX - r, hotY - r, r * 2, r * 2);
+                        g.DrawEllipse(outerPen, hotX - r, hotY - r, r * 2, r * 2);
+                        g.DrawEllipse(innerPen, hotX - r, hotY - r, r * 2, r * 2);
+                    }
+                }
+                finally
+                {
+                    g.SmoothingMode = prevSmooth;
                 }
                 IntPtr hdc = g.GetHdc();
                 try

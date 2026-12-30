@@ -16,10 +16,10 @@
   .stage { flex: 1; display: grid; place-items: center; overflow: hidden; touch-action: none; position: relative; }
   .canvas-el { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; display: none; }
   .canvas-el.fill { width: 100%; height: 100%; object-fit: cover; }
-  .canvas-el.control { cursor: crosshair; }
+  .canvas-el.control { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 2v20M2 12h20' stroke='%23ffffff' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M12 2v20M2 12h20' stroke='%230f172a' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%2338bdf8' stroke='%230f172a' stroke-width='1.2'/%3E%3C/svg%3E") 12 12, crosshair; }
   .placeholder { color: #94a3b8; font-size: 13px; text-align: center; padding: 20px; }
-  /* 0ms 本地瞄准光点：拖动触控板时零延迟跟随，远端光标到达后自动淡出 */
-  .aim-dot { position: absolute; width: 14px; height: 14px; border-radius: 999px; border: 2px solid #38bdf8; background: rgba(56, 189, 248, 0.28); box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); pointer-events: none; transform: translate(-50%, -50%); z-index: 15; opacity: 0; transition: opacity 0.22s ease; }
+  /* 0ms 本地瞄准光点：深色外描边 + 亮青内环，纯白/纯黑背景均清晰可见 */
+  .aim-dot { position: absolute; width: 16px; height: 16px; border-radius: 999px; border: 2px solid #38bdf8; background: rgba(15, 23, 42, 0.22); box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.92), 0 0 8px rgba(15, 23, 42, 0.45); pointer-events: none; transform: translate(-50%, -50%); z-index: 15; opacity: 0; transition: opacity 0.22s ease; }
   .aim-dot.visible { opacity: 1; }
   .dock { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; width: min(540px, calc(100% - 20px)); background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 16px; padding: 10px; }
   .dock.hidden { display: none; }
