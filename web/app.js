@@ -22,7 +22,7 @@ import {
   senderRoleTag,
 } from './perspective.js';
 import { renderMessageGroup } from './components/messageGroup.js';
-import { initAppsView, mountAppsView, onAppsChangedEvent, renderAppsView, resetAppsView } from './components/appsView.js';
+import { initAppsView, mountAppsView, onAppsChangedEvent, renderAppsView, resetAppsView } from './components/appsView.js?v=20261230b';
 import { initPluginBridge, openPluginUi } from './pluginBridge.js';
 import {
   $,

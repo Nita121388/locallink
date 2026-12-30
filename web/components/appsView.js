@@ -333,7 +333,7 @@ function appCard(container, app, devOnline) {
   if (devOnline && disabled && isOwn) {
     manage.appendChild(
       el('button', {
-        class: 'btn btn-ghost small',
+        class: 'btn btn-subtle small app-btn-manage',
         type: 'button',
         text: COPY.appEnableBtn,
         onclick: () => togglePluginState(container, app, true),
@@ -342,7 +342,7 @@ function appCard(container, app, devOnline) {
   } else if (devOnline && !disabled && canTighten) {
     manage.appendChild(
       el('button', {
-        class: 'btn btn-ghost small',
+        class: 'btn btn-subtle small app-btn-manage',
         type: 'button',
         text: COPY.appDisableBtn,
         onclick: () => togglePluginState(container, app, false),
@@ -352,7 +352,7 @@ function appCard(container, app, devOnline) {
   if (devOnline && app.managed && canTighten) {
     manage.appendChild(
       el('button', {
-        class: 'btn btn-ghost small',
+        class: 'btn btn-subtle small app-btn-manage app-btn-danger',
         type: 'button',
         text: COPY.appUninstallBtn,
         onclick: () => uninstallPlugin(container, app),
@@ -360,19 +360,20 @@ function appCard(container, app, devOnline) {
     );
   }
 
+  const actions = el('div', { class: 'app-card-actions' }, [manage]);
   const foot = el('div', { class: 'app-card-foot' }, [
     el('span', {
       class: 'app-card-meta',
       text: app.ui
-        ? `独立进程插件 · ${app.runtime || 'worker'}`
+        ? `独立进程 · ${app.runtime || 'worker'}`
         : `${(app.params || []).length} 个参数 · 超时 ${app.timeoutSec >= 3600 ? app.timeoutSec / 3600 + ' 小时' : app.timeoutSec + ' 秒'}`,
     }),
-    manage,
+    actions,
   ]);
 
   if (app.ui && openPluginUiHandler) {
     const openBtn = el('button', {
-      class: 'btn btn-primary small',
+      class: 'btn btn-primary small app-btn-primary',
       text: COPY.appOpenUiBtn,
       disabled: !devOnline || disabled ? 'disabled' : null,
       type: 'button',
@@ -382,11 +383,11 @@ function appCard(container, app, devOnline) {
         if (dev) openPluginUiHandler({ device: dev, app });
       },
     });
-    foot.appendChild(openBtn);
+    actions.appendChild(openBtn);
   } else {
     const isRunning = state.running.has(app.id);
     const btn = el('button', {
-      class: 'btn btn-primary small',
+      class: 'btn btn-primary small app-btn-primary',
       text: isRunning ? '运行中…' : (app.params || []).length ? '运行' : '一键运行',
       disabled: !devOnline || disabled || isRunning ? 'disabled' : null,
       type: 'button',
@@ -401,7 +402,7 @@ function appCard(container, app, devOnline) {
       state.formOpen.set(app.id, { params: bag });
       run(container, app, bag);
     };
-    foot.appendChild(btn);
+    actions.appendChild(btn);
   }
 
   card.appendChild(foot);
@@ -434,11 +435,13 @@ function marketCard(container, item, devOnline, isOwn) {
     card.appendChild(caps);
   }
 
+  const actions = el('div', { class: 'app-card-actions' });
   const foot = el('div', { class: 'app-card-foot' }, [
     el('span', {
       class: 'app-card-meta',
       text: `${fmtBytes(item.bundleBytes)} · SHA256 ${String(item.bundleSha256 || '').slice(0, 8)}`,
     }),
+    actions,
   ]);
 
   const busy = state.busyIds.has(`install:${item.id}`) || state.busyIds.has(`req:${item.id}`);
@@ -450,9 +453,9 @@ function marketCard(container, item, devOnline, isOwn) {
         : item.installStatus === 'installed'
           ? '重装'
           : COPY.appInstallBtn;
-    foot.appendChild(
+    actions.appendChild(
       el('button', {
-        class: `btn ${item.installStatus === 'installed' ? 'btn-secondary' : 'btn-primary'} small`,
+        class: `btn ${item.installStatus === 'installed' ? 'btn-secondary' : 'btn-primary'} small app-btn-primary`,
         type: 'button',
         text: label,
         disabled: !devOnline || !item.compatible || busy ? 'disabled' : null,
@@ -461,9 +464,9 @@ function marketCard(container, item, devOnline, isOwn) {
     );
   } else {
     const hasPending = !!item.pendingRequest;
-    foot.appendChild(
+    actions.appendChild(
       el('button', {
-        class: 'btn btn-secondary small',
+        class: 'btn btn-secondary small app-btn-primary',
         type: 'button',
         text: busy ? '提交中…' : hasPending ? COPY.appRequestPending : COPY.appRequestInstallBtn,
         disabled: !item.compatible || busy || hasPending || item.installStatus === 'installed' ? 'disabled' : null,
@@ -783,7 +786,7 @@ function render(container) {
   for (const app of apps) list.appendChild(appCard(container, app, online));
 
   if (!state.runs.length) {
-    runsBox.appendChild(el('div', { class: 'muted small-text', text: '还没有运行记录。' }));
+    runsBox.appendChild(el('div', { class: 'app-runs-empty muted small-text', text: '还没有运行记录，点击插件上的「运行」或「打开控制台」后会在此留痕。' }));
   } else {
     for (const rec of state.runs) runsBox.appendChild(runResultCard(rec));
   }

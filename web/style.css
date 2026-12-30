@@ -1832,23 +1832,32 @@ body.v2-mobile .ver-badge { display: none; }
 
 /* ============================ 设备小程序视图（PRD 12-12-device-apps） ============================ */
 .apps-view { flex: 1; min-height: 0; overflow-y: auto; }
-.apps-page { max-width: 980px; margin: 0 auto; padding: 18px 22px 40px; }
-.apps-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.apps-title { margin: 0; font-size: 17px; font-weight: 800; }
-.apps-head-actions { margin-left: auto; display: flex; gap: 8px; }
-.apps-hint { margin: 6px 0 14px; line-height: 1.7; }
-.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.apps-page { max-width: 1120px; margin: 0 auto; padding: 24px 28px 48px; }
+.apps-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.apps-title { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+.apps-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.apps-head-actions .btn { white-space: nowrap; }
+.apps-hint { margin: 8px 0 18px; line-height: 1.65; }
+.apps-hint:empty { display: none; margin: 0; }
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; margin-top: 16px; }
 .app-card {
-  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-surface);
-  padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.15s, box-shadow 0.15s;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--bg-surface);
+  padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; min-height: 168px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
-.app-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-xs); }
-.app-card.offline { opacity: 0.6; }
-.app-card-head { display: flex; align-items: flex-start; gap: 9px; }
-.app-card-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--bg-subtle); display: grid; place-items: center; font-size: 18px; flex: none; }
+.app-card:hover { border-color: var(--border-strong); box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06); }
+.app-card.offline { opacity: 0.65; }
+.app-card-head { display: flex; align-items: flex-start; gap: 12px; }
+.app-card-icon {
+  width: 44px; height: 44px; border-radius: 12px;
+  background: linear-gradient(145deg, var(--bg-subtle), #f8fafc);
+  border: 1px solid var(--border);
+  display: grid; place-items: center; font-size: 21px; flex: none;
+}
 .app-card-titles { min-width: 0; flex: 1; }
-.app-card-name { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; flex-wrap: wrap; }
-.app-card-desc { color: var(--text-muted); font-size: 11.5px; line-height: 1.55; margin-top: 3px; }
+.app-card-name { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 14.5px; line-height: 1.35; flex-wrap: wrap; color: var(--text-primary); }
+.app-card-name .tag { white-space: nowrap; font-weight: 600; font-size: 11px; padding: 2px 7px; border-radius: 999px; }
+.app-card-desc { color: var(--text-secondary); font-size: 12.5px; line-height: 1.6; margin-top: 5px; }
 .app-card-form { display: flex; flex-direction: column; gap: 8px; }
 .app-card-noparam { font-size: 11.5px; color: var(--text-muted); }
 .app-field { display: flex; flex-direction: column; gap: 4px; }
@@ -1861,12 +1870,36 @@ body.v2-mobile .ver-badge { display: none; }
 }
 .app-input:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
 .app-input.invalid { border-color: var(--red); background: var(--red-soft); }
-.app-card-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 2px; }
-.app-card-meta { font-size: 11px; color: var(--text-muted); }
-.app-card-foot .btn { margin-left: auto; }
-.apps-runs-head { display: flex; align-items: center; gap: 8px; margin: 22px 0 10px; }
-.apps-runs-title { margin: 0; font-size: 13px; font-weight: 700; }
+.app-card-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.app-card-meta {
+  font-size: 11.5px; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.app-card-actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.app-card-foot .btn { margin-left: 0; white-space: nowrap; flex: none; }
+.app-card-manage { display: flex; align-items: center; gap: 6px; flex: none; }
+.app-card-foot .btn.app-btn-manage {
+  height: 32px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-surface);
+  color: var(--text-secondary); font-size: 12px; font-weight: 500;
+  white-space: nowrap; transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.app-card-foot .btn.app-btn-manage:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: var(--border-strong); }
+.app-card-foot .btn.app-btn-danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+.app-card-foot .btn.app-btn-primary {
+  height: 32px; padding: 0 15px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.apps-runs-head { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 10px; }
+.apps-runs-title { margin: 0; font-size: 13.5px; font-weight: 700; }
 .apps-runs { display: flex; flex-direction: column; gap: 8px; }
+.app-runs-empty {
+  border: 1px dashed var(--border-strong); border-radius: 12px;
+  padding: 16px 18px; background: var(--bg-subtle);
+}
 .app-run-card { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); overflow: hidden; }
 .app-run-card.error { border-color: var(--red-border); }
 .app-run-params { padding: 8px 11px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 11px; }
@@ -1888,8 +1921,8 @@ body.v2-mobile .ver-badge { display: none; }
 .app-req-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--brand-border); background: var(--brand-soft); border-radius: var(--radius-md); font-size: 12.5px; }
 .app-req-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .app-card.disabled-app { opacity: 0.72; border-style: dashed; }
-.app-card-caps { display: flex; flex-wrap: wrap; gap: 5px; }
-.app-card-manage { display: flex; align-items: center; gap: 6px; }
+.app-card-caps { display: flex; flex-wrap: wrap; gap: 6px; }
+.app-card-caps .tag { font-size: 11px; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
 .plugin-overlay { position: fixed; inset: 0; z-index: 1200; background: rgba(15, 23, 42, 0.56); display: flex; align-items: center; justify-content: center; padding: 18px; }
 .plugin-overlay.fullscreen { padding: 0; }
 .plugin-shell { width: min(1040px, 100%); height: min(740px, 92vh); background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(15, 23, 42, 0.35); }
@@ -1899,10 +1932,17 @@ body.v2-mobile .ver-badge { display: none; }
 .plugin-shell-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .plugin-iframe { flex: 1; width: 100%; border: 0; background: #0f172a; }
 @media (max-width: 768px) {
+  .apps-page { padding: 16px 14px 40px; }
+  .apps-grid { grid-template-columns: 1fr; }
   .plugin-overlay { padding: 0; }
   .plugin-shell { width: 100%; height: 100%; border-radius: 0; }
   .app-artifact-save { min-height: 44px; padding: 0 14px; }
-  .app-req-actions .btn, .app-card-foot .btn { min-height: 40px; }
+  .app-req-actions .btn, .app-card-foot .btn { min-height: 38px; }
+}
+@media (max-width: 480px) {
+  .app-card-foot { flex-wrap: wrap; }
+  .app-card-meta { width: 100%; }
+  .app-card-actions { width: 100%; justify-content: flex-end; }
 }
 
 /* ========== 建议与反馈弹窗（web/feedback.js） ========== */
